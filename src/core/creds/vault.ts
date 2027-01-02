@@ -30,6 +30,7 @@ import { dirname, join } from 'node:path';
 
 import { atomicWriteFileSync } from '../atomic-write.ts';
 import { gbrainPath } from '../config.ts';
+import type { ConnectorCredential } from '../connectors/types.ts';
 import { CredentialError } from './errors.ts';
 import { assertSecretFileUncommitted } from './git-guard.ts';
 import { backUpStoredKey, decryptVaultFile, encryptVaultFile, isRemoteSignIn, openSealed, removeStoppedWrites, replaceFile, savedKeysEncrypted, sealForSave, sealInUse, type EncryptResult, type EncryptWhen, type VaultSeal } from './vault-custody.ts';
@@ -57,6 +58,8 @@ export interface CredentialSecret {
   expiry?: string;
   /** bearer / api_key */
   token?: string;
+  /** A sign-in of Slack, ChatGPT, Claude, Fireflies or iMessage, whole (connectors/credentials.ts). `meta` holds its generation, label and check dates. */
+  sign_in?: ConnectorCredential;
 }
 
 /** One GitHub source's yes. It is for the source created at that time, not for a later one with the same id, and for private repositories by GitHub's own number, not by a name another one can take over. */
@@ -121,6 +124,8 @@ export interface CredentialMetaFields {
   last_used_at?: string;
   /** Present only on keys and logins saved by `gbrain services login`. */
   service_login?: ServiceLogin;
+  /** The digest of the readable file this sign-in replaces. A file with another one was written later, by an older gbrain or a person, and goes first. */
+  replaces_file?: string;
   /** The 1Password item whose key this is (creds/onepassword.ts). The sync changes and removes no entry without it, and a key that is set here loses it. */
   onepassword?: { vault_id: string; item_id: string };
   /** `onepassword-sync:default` only: the connected vault, and what the sync last saw of each marked item. */
@@ -1107,6 +1112,25 @@ export class FileVaultBackend implements GrantVault {
     return this.changeMeta(id, ({ use_allowed_at: on, use_declined_at: _declined, github_sources, ...meta }) => ({
       ...meta, [allowed ? 'use_allowed_at' : 'use_declined_at']: new Date().toISOString(), ...(allowed && on && github_sources ? { github_sources } : {}),
     }), expectedGeneration);
+  }
+
+  /**
+   * Changes one entry under the vault lock. `change` gets it and the highest generation its id ever had, and answers what
+   * to write: an entry, null to remove it, undefined to leave it. The caller can hold another lock, so it calls
+   * `backUpStoredKey` itself once that is free.
+   */
+  async changeEntry(id: string, change: (current: CredentialEntry | null, highest: number) => CredentialEntry | null | undefined): Promise<void> {
+    await withVaultLockAsync(this.path, async (assertHeld) => {
+      const shape = await this.read();
+      const current = shape.credentials[id] ?? null;
+      const highest = Math.max(grantGeneration(current) ?? 0, shape.grant_generations?.[id] ?? 0);
+      const next = change(current, highest);
+      if (next === undefined || (next === null && !current)) return;
+      if (next) assertSecretFileUncommitted(this.path);
+      shape.grant_generations = { ...(shape.grant_generations ?? {}), [id]: Math.max(highest, grantGeneration(next) ?? 0) };
+      setEntry(shape, id, next);
+      await this.write(shape, assertHeld);
+    });
   }
 
   /** Changes what is saved about an entry and never its secret. Same generation rules as `setProviderKeyUse`; null when there is no such entry. */

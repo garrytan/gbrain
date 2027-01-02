@@ -601,6 +601,8 @@ Nothing is set up before step 3, so you can stop and start again with a new key.
 
 For a program that calls these routes: `POST /admin/api/v1/encryption/confirm` takes `machine_key_path`, and `machine_key_exists: true` when the host has made that file. Then a missing file is refused and never made up. `new-recovery-key` takes the same two fields, so this can be checked before a key is shown.
 
+The sign-ins you already had for Slack, ChatGPT, Claude, Fireflies and iMessage are encrypted at the same moment. The page names each one that is still readable somewhere and says why; **Try again now** tries those again. It can't encrypt [what another program keeps for itself](../guides/credential-vault.md#connector-sign-ins).
+
 If the set-up was started with `gbrain custody init`, the page asks only for that recovery key, and names the copy that is still on the computer. The key is shown only on a private address. On a public one you can paste a recovery key you already have.
 
 ### Private key files
