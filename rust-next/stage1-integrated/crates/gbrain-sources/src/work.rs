@@ -10,7 +10,7 @@ use gbrain_records::rebuild::Rebuild;
 use gbrain_records::rows::{Change, Saving};
 use gbrain_records::store::{Error, Result};
 use gbrain_records::withdrawals::FOLDER;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime};
@@ -35,8 +35,8 @@ fn lines_apart(a: &[u8], b: &[u8]) -> usize {
 /// The files of those saves that a commit has, and what the last of them says there.
 fn files_in(all: &AllWaiting, saves: &[InGit]) -> BTreeMap<String, Option<Bytes>> {
     let mut out = BTreeMap::new();
-    let landed = all.values();
-    for w in landed.filter(|w| saves.iter().any(|s| s.id == w.saving.save.id)) {
+    let landed: HashSet<&String> = saves.iter().map(|s| &s.id).collect();
+    for w in all.values().filter(|w| landed.contains(&w.saving.save.id)) {
         for f in &w.saving.save.files {
             out.extend(f.from.clone().map(|from| (from, None)));
             out.insert(f.path.clone(), f.bytes.clone());
@@ -745,7 +745,7 @@ impl Inner {
         let since = at.filter(|_| !changed.anew);
         let mut h = s.head(since, to, std::mem::take(&mut changed.saves));
         self.engine
-            .look(|all| h.saves.retain(|i| beside::can_land(all, &h.source, i)));
+            .look(|all| beside::keep_what_can_land(all, &h.source, &mut h.saves));
         h.odd = std::mem::take(&mut changed.odd);
         let source = &s.place.source;
         let folders = s.kept_out();
@@ -787,7 +787,8 @@ impl Inner {
         let saved = self.engine.look(|all| files_in(all, &h.saves));
         let opened = self.engine.look(|all| {
             let mut left = all.clone();
-            left.retain(|_, w| h.saves.iter().all(|i| i.id != w.saving.save.id));
+            let landed: HashSet<&String> = h.saves.iter().map(|i| &i.id).collect();
+            left.retain(|_, w| !landed.contains(&w.saving.save.id));
             beside::opens(&left, source)
         });
         let Moved { private, facts } = self.look_for_moved(s, &mut changed, &saved, &opened)?;

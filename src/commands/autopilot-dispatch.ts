@@ -7,15 +7,10 @@
 import { readSwitch } from '../core/config-switches.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { assertNever, type BrainHealth } from '../core/types.ts';
-import { syncIntervalMinutes } from '../core/meetings/source-config.ts';
-import { COLLECTORS } from '../core/connectors/collectors.ts';
-import { MEETINGS_DEFAULT_SYNC_INTERVAL_MIN } from '../core/meetings/types.ts';
-import { SLACK_DEFAULT_SYNC_INTERVAL_MIN } from '../core/slack/types.ts';
-import { IMESSAGE_DEFAULT_SYNC_INTERVAL_MIN } from '../core/imessage/types.ts';
-import { APPLE_CONTACTS_DEFAULT_SYNC_INTERVAL_MIN } from '../core/apple-contacts/types.ts';
-import { PUBLISHED_WORKS_DEFAULT_SYNC_INTERVAL_MIN } from '../core/published-works/types.ts';
 import type { MinionQueue } from '../core/minions/queue.ts';
 import { loadAllSources, parseSourceConfig, sourceConfigHasRemoteUrl, sourceLocalPathSkipWarning, type SourceRow } from '../core/sources-load.ts';
+import { connectorSyncIntervalMs } from '../core/connectors/sync-interval.ts';
+export { connectorSyncIntervalMs };
 import { isConnectorSourceKind } from '../core/persistence/connector-identity.ts';
 import { attemptedConnectorSourceIds, type ConnectorAccountMismatch } from '../core/persistence/connector-state.ts';
 import { connectorAccountMismatches, connectorAccountMismatchSkipWarning } from '../core/persistence/connector-account-mismatch.ts';
@@ -611,27 +606,6 @@ export async function sleepWatchingHeads(
  * connector with no recorded sync attempt idle and prints the enable command once.
  */
 const rateLimitNoticePrinted = new Set<string>();
-
-/**
- * D1: how often autopilot syncs a connector source. GitHub and Google keep the base interval; a meetings or slack
- * source syncs every `sync_interval_min` minutes (default 60 for meetings, 30 for slack; floor 5).
- */
-export function connectorSyncIntervalMs(config: unknown, baseIntervalMs: number): number {
-  const parsed = parseSourceConfig(config) as Record<string, unknown> & { kind?: unknown };
-  const kind = parsed.kind;
-  if (!isConnectorSourceKind(kind)) return baseIntervalMs;
-  switch (kind) {
-    case 'google':
-    case 'github': return baseIntervalMs;
-    case 'meetings': return syncIntervalMinutes(parsed, MEETINGS_DEFAULT_SYNC_INTERVAL_MIN)! * 60_000;
-    case 'slack': return syncIntervalMinutes(parsed, SLACK_DEFAULT_SYNC_INTERVAL_MIN)! * 60_000;
-    case 'imessage': return syncIntervalMinutes(parsed, IMESSAGE_DEFAULT_SYNC_INTERVAL_MIN)! * 60_000;
-    case 'apple-contacts': return syncIntervalMinutes(parsed, APPLE_CONTACTS_DEFAULT_SYNC_INTERVAL_MIN)! * 60_000;
-    case 'published-works': return syncIntervalMinutes(parsed, PUBLISHED_WORKS_DEFAULT_SYNC_INTERVAL_MIN)! * 60_000;
-    case 'collector': return (COLLECTORS[String(parsed.service)]?.everyMinutes ?? 0) * 60_000 || baseIntervalMs;
-    default: return assertNever(kind);
-  }
-}
 
 /** Connector sources whose provider asked for a wait the last sync recorded (connectors/api-source.ts `recordRateLimit`): id → epoch ms. */
 export async function readConnectorRateLimits(engine: BrainEngine, now: number): Promise<Map<string, number>> {
