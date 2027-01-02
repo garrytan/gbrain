@@ -78,8 +78,9 @@ Without `--since` it covers the last 7 days. Anything older needs archive access
 
 ## Cost
 
-X charges the app's owner for what it hands out: on January 1, 2027, $0.005 a post and $0.01 a person, and the same one
-only once a day. The posts that yours answer or quote count as well, and the daily look reads the last days again. GBrain counts all that per month and shows it with every search. What collecting has read that day isn't counted
+X charges the app's owner for what it hands out: on January 1, 2027, $0.005 a post and $0.01 a person, and the same
+one only once a day. The posts that yours answer or quote count as well, and the daily look reads the last days again.
+GBrain counts all that per month and shows it with every search. What collecting has read that day isn't counted
 again; the same search twice is, so the count can be higher than the bill, which is at console.x.com.
 
 With `--limit-usd 50`, searching stops at $45 and collecting at $50, until the next month. So a month with many searches
