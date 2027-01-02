@@ -25,12 +25,12 @@ export interface OnePasswordClient {
   create(vaultId: string, item: { title: string; tags: string[]; key: string }): Promise<Written>;
   /** Puts `value` into one built-in field and leaves everything else in the item. Null: it isn't the version from `updated_at` any more, and nothing was changed. */
   change(vaultId: string, item: Pick<OnePasswordItem, 'id' | 'updated_at'>, field: string, value: string): Promise<Written | null>;
-  /** Into 1Password's archive, where the owner can restore it. False: as with `change`. */
-  archive(vaultId: string, item: Pick<OnePasswordItem, 'id' | 'updated_at'>): Promise<boolean>;
+  /** Into 1Password's archive, where the owner can restore it. False: as with `change`. Missing: this way to 1Password has no archive. */
+  archive?(vaultId: string, item: Pick<OnePasswordItem, 'id' | 'updated_at'>): Promise<boolean>;
 }
 export interface Written { id: string; updated_at: string }
-/** `asked` is called for each request that goes out, signing in included. */
-export type OnePasswordConnect = (token: string, asked?: () => void) => Promise<OnePasswordClient>;
+/** `asked` is called for each request that goes out to 1Password, signing in included. `server`: the owner's Connect server, which is asked instead. */
+export type OnePasswordConnect = (token: string, asked?: () => void, server?: string | null) => Promise<OnePasswordClient>;
 
 /** 1Password takes at most this many items in one request. */
 export const MOST_AT_ONCE = 50;
@@ -89,7 +89,8 @@ const iso = (at: Date | string): string => new Date(at).toISOString();
 /** An item's fields, and its notes as one more: they are looked through for what must never come in. */
 export const fieldsOf = ({ fields, notes }: { fields: readonly OnePasswordField[]; notes: string }): OnePasswordField[] => [...fields.map(({ id, value }) => ({ id, value })), { id: 'notes', value: notes ?? '' }];
 
-export const connectOnePassword: OnePasswordConnect = async (token, asked = () => {}) => {
+export const connectOnePassword: OnePasswordConnect = async (token, asked = () => {}, server = null) => {
+  if (server !== null) return (await import('./onepassword-server.ts')).connectServer(server, token);
   onRequest = asked;
   return overLibrary(await callAs(token)(async () => load().createClient({ auth: token, integrationName: 'GBrain', integrationVersion: VERSION })), token);
 };

@@ -670,10 +670,10 @@ describe('when something is in the way', () => {
     expect(await client.change('v', { id: 'i1', updated_at: at.toISOString() }, 'password', K2)).toEqual({ id: 'i1', updated_at: later.toISOString() });
     expect(calls.splice(0)).toEqual([['put', { ...item, fields: [item.fields[0], { ...item.fields[1], value: K2 }] }]]);
     expect(await client.change('v', { id: 'i1', updated_at: later.toISOString() }, 'password', K2)).toBeNull();
-    expect(await client.archive('v', { id: 'i1', updated_at: later.toISOString() })).toBe(false);
+    expect(await client.archive!('v', { id: 'i1', updated_at: later.toISOString() })).toBe(false);
     await expect(client.change('v', { id: 'i1', updated_at: at.toISOString() }, 'credential', K2)).rejects.toBeInstanceOf(WriteRefused);
     expect(calls).toEqual([]);
-    expect(await client.archive('v', { id: 'i1', updated_at: at.toISOString() })).toBe(true);
+    expect(await client.archive!('v', { id: 'i1', updated_at: at.toISOString() })).toBe(true);
     expect(await client.create('v', { title: 'OpenAI', tags: ['gbrain/openai'], key: K1 })).toEqual({ id: 'i2', updated_at: later.toISOString() });
     expect(calls).toEqual([['archive', 'v', 'i1'], ['create', { vaultId: 'v', category: 'ApiCredentials', title: 'OpenAI', tags: ['gbrain/openai'], fields: [{ id: 'credential', title: 'credential', fieldType: 'Concealed', value: K1 }] }]]);
   });

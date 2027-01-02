@@ -58,7 +58,8 @@ describe('the count', () => {
     expect(fake.calls).toEqual([]);
     const uses = (what: RegExp) => readdirSync('src', { recursive: true }).map(String).filter(file => file.endsWith('.ts') && what.test(readFileSync(join('src', file), 'utf8'))).sort();
     expect(uses(/['"]@1password\/sdk['"]/)).toEqual(['core/creds/onepassword-client.ts']);
-    expect(uses(/creds\/onepassword-client\.ts['"]|\.\/onepassword-client\.ts['"]/)).toEqual(['core/creds/onepassword.ts']);
+    expect(uses(/creds\/onepassword-client\.ts['"]|\.\/onepassword-client\.ts['"]/)).toEqual(['core/creds/onepassword-server.ts', 'core/creds/onepassword.ts']);
+    expect(uses(/\bconnectServer\b/)).toEqual(['core/creds/onepassword-client.ts', 'core/creds/onepassword-server.ts']);
   });
   test('goes on after a disconnect, leaves out what is older than a day, and is a file only its owner reads', async () => {
     fake.add('OpenAI', 'gbrain/openai', K1); await start();
