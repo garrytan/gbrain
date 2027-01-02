@@ -271,9 +271,6 @@ export interface ConnectorPage {
   onStage?: (stage: 'committed' | 'imported') => Promise<void> | void;
 }
 
-const isSameReading = (a: TextAndHeader, b: TextAndHeader) => a.compiled_truth === b.compiled_truth && (a.timeline ?? '') === (b.timeline ?? '') && isPrivacyDerivationPrivate(a) === isPrivacyDerivationPrivate(b);
-type TextAndHeader = Parameters<typeof isPrivacyDerivationPrivate>[0] & { compiled_truth: string; timeline?: string | null };
-
 const FACTS_PAIR = [{ begin: FACTS_FENCE_BEGIN, end: FACTS_FENCE_END }] as const;
 
 function markerCount(text: string, marker: string): number {
@@ -358,6 +355,8 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   let created: boolean;
   let retire: OwedRetirement | undefined;
   let keepsFacts = false;
+  type Read = Pick<Page, 'type' | 'frontmatter' | 'compiled_truth' | 'timeline'>;
+  const isSameReading = (a: Read, b: Read) => a.compiled_truth === b.compiled_truth && a.timeline === b.timeline && isPrivacyDerivationPrivate(a) === isPrivacyDerivationPrivate(b);
   const purged = managed ? null : await purgedPageOfItem(engine, sourceId, markdown, slug);
   if (purged) {
     process.stderr.write(`[${ctx.tag}] ${purgedItemSkipped(sourceId, slug, purged, ctx.tag, false)}\n`);
