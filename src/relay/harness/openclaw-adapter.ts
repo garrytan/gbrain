@@ -292,9 +292,11 @@ function ensurePrivateDir(dirPath: string): void {
   }
 }
 
-function isSavedCard(data: Buffer, opId: string): boolean {
+/** True when the file holds this very card and only its answer time is older. */
+function isSameCard(data: Buffer, card: RelayTriageCard): boolean {
   try {
-    return (JSON.parse(data.toString('utf8')) as { op_id?: unknown } | null)?.op_id === opId;
+    const saved = JSON.parse(data.toString('utf8')) as Record<string, unknown>;
+    return JSON.stringify({ ...saved, expires_at: card.expires_at }) === JSON.stringify(card);
   } catch { // silent-read-ok: an unreadable card is not one to hand over; the write error is reported instead
     return false;
   }
@@ -315,7 +317,7 @@ function writeCardFile(destPath: string, card: RelayTriageCard & { priority?: st
     renameSync(tmpPath, destPath);
   } catch (err) {
     rmSync(tmpPath, { force: true });
-    if (!saved || !isSavedCard(saved, card.op_id)) throw err;
+    if (!saved || !isSameCard(saved, card)) throw err;
   }
 }
 

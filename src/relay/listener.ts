@@ -467,15 +467,17 @@ export class RelayListener {
   }
 
   private queueCard(work: RelayUpstreamWorkItem, nowMs: number, tick: RelayListenerTickResult): void {
-    const running = this.handoffs.get(work.op_id);
-    if (running) {
-      // Leased again while its program still runs (the machine slept): keep the one hand-off, under the new lease.
-      running.work.lease_epoch = work.lease_epoch;
-      return;
-    }
+    if (this.keptRunning(work)) return;
     const firstTry = this.cardQueue.get(work.op_id)?.firstTry ?? work.lease_epoch === 1;
     this.cardQueue.set(work.op_id, { work, firstTry, nowMs, queuedAt: Date.now(), tick });
     this.startCards();
+  }
+
+  /** Leased again while its program still runs (the machine slept): keep the one hand-off, under the new lease. */
+  private keptRunning(work: RelayUpstreamWorkItem): boolean {
+    const current = this.handoffs.get(work.op_id);
+    if (current) current.work.lease_epoch = work.lease_epoch;
+    return current !== undefined;
   }
 
   private startCards(): void {
@@ -535,6 +537,7 @@ export class RelayListener {
    * a slow one still gets the card once.
    */
   private async startHandoff(work: RelayUpstreamWorkItem, nowMs: number, tick: RelayListenerTickResult): Promise<void> {
+    if (this.keptRunning(work)) return;
     try {
       const ordinary = [...this.handoffs.values()].filter((h) => h.work.intent !== CRISIS_ALERT_INTENT).length;
       if (this.running && work.intent !== CRISIS_ALERT_INTENT && ordinary >= MAX_RUNNING_HANDOFFS) {
@@ -980,7 +983,7 @@ export class RelayListener {
       await this.register();
       await this.runOnce();
     } catch (err) {
-      this.running = false;
+      await this.stop();
       throw err;
     }
     if (this.stopped) return this.stopped;

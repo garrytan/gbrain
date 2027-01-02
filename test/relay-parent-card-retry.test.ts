@@ -319,6 +319,20 @@ describe('slow and hung programs', () => {
     expect(calls()).toHaveLength(1);
   }, 30_000);
 
+  test('a listener that fails to start hands over nothing after it has stopped', async () => {
+    const now = Date.now();
+    const sent = [alert({ at: now }), alert({ at: now }), alert({ at: now })];
+    const listener = listen(program('sleep 0.3'));
+    const adapter = (listener as unknown as { adapter: OpenClawAdapter }).adapter;
+    adapter.readResolvedEntries = async () => { throw new Error('unreadable'); };
+    await expect(listener.start()).rejects.toThrow('unreadable');
+    await listener.stop();
+    const started = calls().length;
+    await Bun.sleep(600);
+    expect([started, calls().length]).toEqual([1, 1]);
+    expect(sent.map(({ id }) => statusOf(id, Date.now()))).toEqual(['awaiting_parent', 'dispatched', 'dispatched']);
+  });
+
   test('alerts are leased before older ordinary cards', () => {
     for (let i = 0; i < 3; i++) chore({ at: t0 + i });
     const message = alert({ at: t0 + 1000 });

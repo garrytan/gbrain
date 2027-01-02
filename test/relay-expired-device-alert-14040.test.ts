@@ -212,7 +212,7 @@ describe('an alert that can\'t be handed over', () => {
     await (await listen(1)).listener.runOnce(nowMs);
     const before = names();
     const brokenCard = before.find((name) => !name.startsWith('crisis-') && readFileSync(join(inbox, name), 'utf8').includes(broken.result.message_id))!;
-    writeFileSync(join(inbox, brokenCard), '{"op_id": "');
+    writeFileSync(join(inbox, brokenCard), JSON.stringify({ op_id: brokenCard.slice(0, 32) }));
     const missing = await alert(tablet.token);
     const status = (sent: typeof saved) => store.getMessageForChild('child-a', sent.result.message_id, nowMs)?.status;
 
