@@ -416,6 +416,42 @@ describe('long histories and gaps', () => {
     expect(w.pages()).toEqual(before);
   });
 
+  test('reading everything again from the start brings a day up to date that may end at X\'s reach', async () => {
+    const w = world();
+    const mention = (n: number, until: string) => many(n, T(until), 20_000, ALICE, `Until ${until} @olive_example`);
+    w.fake.posts.push(...mention(10, '2026-06-15T07:50:00Z'));
+    w.clock.now = T('2026-06-15T08:00:00Z');
+    await w.run();
+    w.fake.posts.push(...mention(600, '2026-06-15T11:50:00Z'));
+    w.clock.now = T('2026-06-15T12:00:00Z');
+    await w.forget();
+    const count = () => Object.values(w.pages()).join('\n').match(/@olive_example \d+$/gm)?.length;
+    expect((await w.run()).more).toBe(false);
+    expect(count()).toBe(610);
+    w.fake.posts.push(...mention(5, '2026-06-15T12:20:00Z'));
+    w.clock.now = T('2026-06-15T12:30:00Z');
+    await w.run();
+    expect(count()).toBe(615);
+    expect(w.fake.calls.some(call => call.startsWith('/2/tweets/search'))).toBe(false);
+  });
+
+  test('a run that stops at X\'s reach puts what lies behind it on the list once', async () => {
+    const w = world({ reach: { tweets: 2100, mentions: 800 } });
+    w.settings.start = { posts: T('2026-01-01T00:00:00Z'), mentions: null };
+    w.fake.posts.push(...many(2400, T('2026-06-15T10:00:00Z'), HOUR, OWNER, 'Early'));
+    const page = MemoryCollectorStore.prototype.withAccount;
+    for (const [i, isStopped] of [true, true, false].entries()) {
+      w.clock.now += i * HOUR;
+      w.store.withAccount = (source, work) => page.call(w.store, source, run => work({ ...run, page: async item => {
+        if (isStopped) throw new CollectorStoppedError({ reason: 'run_limit', message: 'The brain is still writing.' });
+        return run.page(item);
+      } })) as never;
+      expect((await w.run()).stopped?.reason ?? null).toBe(isStopped ? 'run_limit' : null);
+      if (isStopped) expect((await w.position('posts')).todo.filter((span: { by?: string }) => span.by === 'archive')).toHaveLength(0);
+    }
+    expect(Object.values(w.pages()).join('\n').match(/Early \d+$/gm)).toHaveLength(2400);
+  });
+
   test('an earlier start is read also when nothing was there before', async () => {
     const w = world();
     w.settings.start = { posts: T('2026-06-01T00:00:00Z'), mentions: null };

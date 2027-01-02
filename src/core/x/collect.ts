@@ -244,15 +244,20 @@ class XRun {
     const { remake } = position;
     const wanted = Math.max(span.from, Math.min(position.start ?? position.begun, remake?.from ?? Infinity), span.seen ?? 0);
     const isMore = end > wanted;
+    const until = Math.min(span.to, this.dayAfter(end));
+    // Put on the list last: a run that stops before reads this stretch again and would put it there twice.
+    const search = (from: number) => {
+      if (!position.todo.some(other => other.by === 'archive' && other.from <= from && other.to >= until)) position.todo.push({ from, to: until, above: 0, by: 'archive' });
+    };
     // What still waits further down lies behind X's reach as well.
     for (const other of position.todo) if (other !== span && !other.by && other.to <= span.to) other.above = Math.max(other.above, MAY_BE_CUT[s]);
-    if (isMore) position.todo.push({ from: this.dayStart(wanted), to: Math.min(span.to, this.dayAfter(end)), above: 0, by: 'archive' });
-    if (!held.size) return;
-    await this.finish(s, span, held, Math.min(span.to, this.dayAfter(end)));
-    // That day may have a whole page nothing is known of any more (`--full`, another time zone), which a part of it doesn't replace.
+    if (!held.size) { if (isMore) search(this.dayStart(wanted)); return; }
+    await this.finish(s, span, held, until);
+    // That day may have a whole page nothing is known of any more (`--full`, another time zone). A part of the day doesn't replace it, the search does.
     const day = dayKey(end, this.settings.timezone);
     const isKept = (isMore || !remake) && !position.days[day] && await this.run.page(xDayItem(s, day)) !== null;
     if (!isKept) await this.saveDay(s, day, [...held.values()], { isPartial: end > (span.seen ?? 0) ? true : undefined });
+    if (isMore || isKept) search(this.dayStart(Math.min(end, wanted)));
     span.to = Math.max(span.from, this.dayStart(end));
     held.clear();
   }

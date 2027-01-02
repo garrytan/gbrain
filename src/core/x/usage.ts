@@ -175,7 +175,7 @@ export class XUsage {
     try {
       const file: unknown = JSON.parse(readFileSync(this.path, 'utf8'));
       if (isUsageFile(file)) return file;
-    } catch { /* told below */ }
+    } catch { /* silent-read-ok: the error below says it */ }
     throw new Error(`x: the count of what was read (${this.path}) can't be read; move the file away to start a new count (a limit stays)`);
   }
 
@@ -184,7 +184,7 @@ export class XUsage {
     try {
       const { usd_a_month } = JSON.parse(readFileSync(this.limitPath, 'utf8')) as { usd_a_month?: unknown };
       if (isCount(usd_a_month)) return usd_a_month as number;
-    } catch { /* told below */ }
+    } catch { /* silent-read-ok: the error below says it */ }
     throw new Error(`x: the limit for a month (${this.limitPath}) can't be read; set it again with --limit-usd`);
   }
 
