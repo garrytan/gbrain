@@ -16,7 +16,7 @@ import { isCredentialError } from '../core/creds/errors.ts';
 import { credentialId, grantGeneration, isGrantVault, type CredentialEntry, type CredentialVault, type ProviderClientRecord, type ServiceLogin } from '../core/creds/vault.ts';
 import { serviceFetch } from './address.ts';
 import type { GrantedService } from './grants.ts';
-import { agentRefusal, loginCommand, ownerRefusal } from './refusal.ts';
+import { agentRefusal, appSecretRefused, loginCommand, ownerRefusal } from './refusal.ts';
 
 export type ServiceAccount = Pick<GrantedService, 'name' | 'url' | 'account'>;
 /** An access token this close to its end is renewed first, so it doesn't run out during the call. */
@@ -44,6 +44,9 @@ export function tokenEndpoint(login: ServiceLogin & { token_endpoint: string }):
 }
 
 export const clientInformation = (client: ProviderClientRecord) => ({ client_id: client.client_id, ...(client.client_secret ? { client_secret: client.client_secret } : {}) });
+
+/** The sign-in server refused the app, not the person's login. */
+export const appRefused = (e: unknown) => e instanceof InvalidClientError || e instanceof UnauthorizedClientError;
 
 const notConnected = (s: ServiceAccount) =>
   ownerRefusal('service_not_connected', `No saved login or key for ${s.name}, account ${s.account}.`, `Ask the owner to connect ${s.name}.`, loginCommand(s.name, s.account));
@@ -99,7 +102,8 @@ export async function secretFor(vault: CredentialVault, service: ServiceAccount,
         ...(login.resource ? { resource: new URL(login.resource) } : {}), fetchFn: serviceFetch(service.url),
       }));
     } catch (e) {
-      if (e instanceof InvalidGrantError || e instanceof InvalidClientError || e instanceof UnauthorizedClientError) throw expired(service);
+      if (login.own_app && appRefused(e)) throw appSecretRefused(service, client.client_id, 'The call was not sent.');
+      if (e instanceof InvalidGrantError || appRefused(e)) throw expired(service);
       throw agentRefusal('service_unavailable', `The login for ${service.name} could not be renewed right now, so the call was not sent.`, 'Try again later. Other services are not affected.');
     }
     try {

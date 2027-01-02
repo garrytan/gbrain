@@ -69,6 +69,8 @@ export interface ServiceLogin {
   token_endpoint_auth_methods?: string[];
   revocation_endpoint?: string;
   resource?: string;
+  /** The owner made the app this login was made with, so the same app is used to log in again. */
+  own_app?: true;
 }
 
 export interface CredentialMetaFields {

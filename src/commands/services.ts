@@ -11,12 +11,14 @@ import { gbrainPath } from '../core/config.ts';
 import { openBrowser, sniffHeadless } from '../core/creds/redirect.ts';
 import { OAUTH_MANAGED_PROVIDERS } from '../core/creds/redact.ts';
 import { FileVaultBackend } from '../core/creds/vault.ts';
-import { ownerWriteAgentMarker, promptLineStderr, promptYesNo } from '../core/interaction.ts';
+import { ownerWriteAgentMarker, promptLineStderr, promptYesNo, readHidden } from '../core/interaction.ts';
+import { assertSecureEndpoint } from '../core/harness/credentials.ts';
 import { opError } from '../core/ops/contract.ts';
 import { readStdinPayload } from '../core/stdin-read.ts';
 import { assertAccount, brainFor, checkChange, editRules, InputError, readRules, slotOf, UNENCRYPTED_WARNING, type Principal, type ServiceRules } from '../service-connect/grants.ts';
-import { assertMaySave, login, logout, saveKey, type LoginOptions } from '../service-connect/login.ts';
+import { assertMaySave, login, logout, ownAppOf, saveKey, type LoginOptions } from '../service-connect/login.ts';
 import { serveServices } from '../service-connect/main.ts';
+import { toolList } from '../service-connect/reading.ts';
 import { ownerRefusal } from '../service-connect/refusal.ts';
 import { withoutSecret, withService } from '../service-connect/runtime.ts';
 
@@ -24,7 +26,7 @@ const HELP = `gbrain services: connect a service once, then choose which agents 
 
   gbrain services add <service> --url <https address>       Approve a service's MCP address
   gbrain services login <service> --account <name>          Log in with OAuth and save the login in the vault
-      [--scope "<scopes>"] [--client-id <id>] [--paste]
+      [--scope "<scopes>"] [--paste]
   gbrain services tools <service> --account <name>          Show the service's tools and which ones only read
   gbrain services allow <service> --account <name> --client <agent> --tools <a,b>
                                                             Set exactly which tools one agent may use
@@ -41,6 +43,12 @@ The owner of this computer can accept saving without encryption instead, and tak
 For a service that uses a key instead of a login, pipe the key in:
   gbrain services login <service> --account <name> --key-stdin --yes
 
+For a service that needs an app you made there, with an ID and a secret:
+  gbrain services login <service> --account <name> --client-id <id> --client-secret-stdin
+      Asks for the secret without showing it, or reads it from a pipe. Logging in again later needs neither.
+      [--redirect-uri <address>]  The return address your app is registered with, if the service insists on one.
+                                  You paste back the address the browser lands on.
+
 Options
   --brain <id>   Which brain the rule belongs to. Needed when this computer has more than one.
   --user <name>  Which person the rule belongs to (default: owner, the account this runs under).
@@ -54,14 +62,14 @@ hostile program that runs under your account.
 
 const OPTIONS = {
   url: { type: 'string' }, account: { type: 'string' }, client: { type: 'string' }, tools: { type: 'string' }, user: { type: 'string' },
-  scope: { type: 'string' }, 'client-id': { type: 'string' }, paste: { type: 'boolean' }, 'key-stdin': { type: 'boolean' }, yes: { type: 'boolean' }, off: { type: 'boolean' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
+  scope: { type: 'string' }, 'client-id': { type: 'string' }, 'client-secret-stdin': { type: 'boolean' }, 'redirect-uri': { type: 'string' }, paste: { type: 'boolean' }, 'key-stdin': { type: 'boolean' }, yes: { type: 'boolean' }, off: { type: 'boolean' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
 } as const;
 type Values = ReturnType<typeof parse>['values'];
 const parse = (args: string[]) => parseArgs({ args, options: OPTIONS, allowPositionals: true, strict: true });
 
 const ALLOWED: Record<string, { usage: string; needs: Array<keyof Values>; may: Array<keyof Values> }> = {
   add: { usage: '<service> --url <https address>', needs: ['url'], may: ['yes'] },
-  login: { usage: '<service> --account <name> [--key-stdin]', needs: ['account'], may: ['scope', 'client-id', 'paste', 'key-stdin', 'yes'] },
+  login: { usage: '<service> --account <name> [--key-stdin]', needs: ['account'], may: ['scope', 'client-id', 'client-secret-stdin', 'redirect-uri', 'paste', 'key-stdin', 'yes'] },
   tools: { usage: '<service> --account <name>', needs: ['account'], may: [] },
   allow: { usage: '<service> --account <name> --client <agent> --tools <a,b>', needs: ['account', 'client', 'tools'], may: ['user', 'yes'] },
   deny: { usage: '<service> --client <agent>', needs: ['client'], may: ['user'] },
@@ -104,11 +112,23 @@ async function acceptedByOwner(): Promise<boolean> {
 async function pipedKey(): Promise<string> {
   const how = 'printf \'%s\' "$SERVICE_KEY" | gbrain services login <service> --account <name> --key-stdin --yes';
   if (process.stdin.isTTY) throw usageError('--key-stdin reads the key from a pipe.', how);
-  const read = await readStdinPayload(how, { credential: true });
-  if (!read.ok) throw usageError(`The key could not be read: ${read.message}`, how);
-  const key = read.text.replace(/\r?\n$/, '');
-  if (!/^[\x21-\x7e]+$/.test(key)) throw usageError('The key is empty or has a space, a line break or an unusual character in it.', how);
-  return key;
+  return plainSecret('key', await readStdinPayload(how, { credential: true }), how);
+}
+
+function plainSecret(what: string, read: Awaited<ReturnType<typeof readStdinPayload>>, how: string): string {
+  if (!read.ok) throw usageError(`The ${what} could not be read: ${read.message}`, how);
+  const secret = read.text.replace(/\r?\n$/, '');
+  if (!/^[\x21-\x7e]+$/.test(secret)) throw usageError(`The ${what} is empty or has a space, a line break or an unusual character in it.`, how);
+  return secret;
+}
+
+/** The secret of the owner's own app: typed without echo, so the terminal stays free for the answer that is pasted later, or piped. */
+async function appSecret(): Promise<string> {
+  const how = 'printf \'%s\' "$APP_SECRET" | gbrain services login <service> --account <name> --client-id <id> --client-secret-stdin --yes';
+  if (!process.stdin.isTTY) return plainSecret('app secret', await readStdinPayload(how, { credential: true }), how);
+  const typed = await readHidden('Secret of your app (it is not shown): ');
+  if (!typed) throw usageError('No app secret was given.', how);
+  return plainSecret('app secret', { ok: true, text: typed.toString('utf8'), raw: typed }, how);
 }
 
 async function signIn(url: URL, answer: Parameters<LoginOptions['signIn']>[1], paste: boolean): Promise<string> {
@@ -134,12 +154,13 @@ async function savedLogins(vault: FileVaultBackend): Promise<string[]> {
 
 async function listing() {
   const rules = readRules();
-  const saved = await new FileVaultBackend().list();
+  const vault = new FileVaultBackend();
+  const saved = await Promise.all((await vault.list()).filter(c => rules.services.some(s => s.name === c.provider)).map(async c => ({ ...c, app: ownAppOf(await vault.get(c.id)) })));
   return {
     ...(rules.unencrypted_logins_allowed_at ? { unencrypted_logins_allowed_at: rules.unencrypted_logins_allowed_at } : {}),
     services: rules.services.map(s => ({
       ...s,
-      accounts: saved.filter(c => c.provider === s.name).map(c => ({ account: c.account, kind: c.kind, ...(c.expiry ? { expiry: c.expiry } : {}), ...(c.scopes ? { scopes: c.scopes } : {}), renews: c.refreshable === true })),
+      accounts: saved.filter(c => c.provider === s.name).map(c => ({ account: c.account, kind: c.kind, ...(c.expiry ? { expiry: c.expiry } : {}), ...(c.scopes ? { scopes: c.scopes } : {}), renews: c.refreshable === true, ...(c.app ? { own_app: c.app } : {}) })),
     })),
     grants: rules.grants,
   };
@@ -165,13 +186,20 @@ async function run(sub: string, name: string, v: Values): Promise<{ doc: object;
       assertAccount(v.account!);
       const url = urlOf(readRules(), name);
       await assertMaySave(vault, { name, url, account: v.account! });
+      if (v['client-secret-stdin'] && !v['client-id']) throw usageError('--client-secret-stdin needs --client-id, the ID of the same app.', 'Copy both from the app you made at the service.');
+      if (v['key-stdin'] && (v['client-id'] || v['client-secret-stdin'] || v['redirect-uri'])) throw usageError('--key-stdin saves a key instead of a login, so it takes no app.', 'Leave out --key-stdin to log in with your app.');
+      const redirect = v['redirect-uri'];
+      if (redirect) {
+        try { assertSecureEndpoint(redirect); } catch (e) { throw usageError(`--redirect-uri can't be used: ${(e as Error).message}.`, 'Use the address your app at the service is registered with.'); }
+        if (!process.stdin.isTTY) throw usageError('--redirect-uri needs a terminal, because you paste back the address the browser lands on.', 'Run it in a terminal. --client-secret-stdin asks for the secret there.');
+      }
       if (v['key-stdin']) {
         await confirmed(`Save a key for ${name}, account ${v.account}, that GBrain sends to ${url}?`, v);
         const saved = await saveKey(vault, { name, url, account: v.account! }, await pipedKey());
         return { doc: { credential: saved.id, renews: false }, lines: [`Saved the key for ${name}, account ${v.account}. It goes only to ${url}.`] };
       }
       await confirmed(`Log in to ${name} at ${url} and save the login for ${v.account}?`, v);
-      const entry = await login(vault, { name, url, account: v.account! }, { scope: v.scope, clientId: v['client-id'], signIn: (page, answer) => signIn(page, answer, v.paste === true) });
+      const entry = await login(vault, { name, url, account: v.account! }, { scope: v.scope, clientId: v['client-id'], ...(v['client-secret-stdin'] ? { clientSecret: await appSecret() } : {}), redirect, signIn: (page, answer) => signIn(page, answer, v.paste === true || redirect !== undefined) });
       const scopes = entry.meta.scopes ?? [];
       return {
         doc: { credential: entry.id, scopes, renews: entry.secret.refresh_token !== undefined },
@@ -181,7 +209,8 @@ async function run(sub: string, name: string, v: Values): Promise<{ doc: object;
     }
     case 'tools': {
       assertAccount(v.account!);
-      const tools = await withService(vault, { name, url: urlOf(readRules(), name), account: v.account! }, async (_client, found, secret) => withoutSecret(found.map(t => ({ name: t.name, read_only: t.annotations?.readOnlyHint === true })), secret));
+      const url = urlOf(readRules(), name);
+      const tools = await withService(vault, { name, url, account: v.account! }, async (_client, found, secret) => withoutSecret(toolList(url, found), secret));
       return { doc: { tools }, lines: tools.map(t => `${t.read_only ? 'reads  ' : 'refused'}  ${visible(t.name)}`) };
     }
     case 'allow': {

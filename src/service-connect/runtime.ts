@@ -24,6 +24,7 @@ import { VERSION } from '../version.ts';
 import { neverSent, serviceFetch } from './address.ts';
 import { grantedServices, readRules, slotOf, type GrantedService, type Principal } from './grants.ts';
 import { noteUse } from './last-used.ts';
+import { notReading } from './reading.ts';
 import { agentRefusal, ownerRefusal } from './refusal.ts';
 import { secretFor, type ServiceAccount } from './tokens.ts';
 
@@ -37,8 +38,34 @@ const UNAVAILABLE = 'unavailable';
 const MAX_TOOL_PAGES = 20;
 const GOODBYE_MS = 2_000;
 
+/** Used when a service reports its limit without saying how long, and the longest wait it can ask for. */
+const PAUSE_S = 30;
+const MAX_PAUSE_S = 3_600;
+
 /** The service refused the secret before any call was sent. */
 class Rejected extends Error {}
+/** The service's limit is reached, so this request did not run. */
+class Paused extends Error {}
+
+/** Until when a service gets no request from this process, per service address and account. */
+const pausedUntil = new Map<string, number>();
+const pauseKey = (service: ServiceAccount) => JSON.stringify([service.url, service.account]);
+
+/** The wait a 429 asks for: `Retry-After` in seconds or as a date, else `X-RateLimit-Reset` in seconds from now or since 1970. */
+function pauseMs(headers: Headers): number {
+  const after = headers.get('retry-after')?.trim();
+  const reset = Number(headers.get('x-ratelimit-reset') ?? NaN);
+  const seconds = after ? (/^\d+$/.test(after) ? Number(after) : (Date.parse(after) - Date.now()) / 1000) : reset > 1e9 ? reset - Date.now() / 1000 : reset;
+  return Math.min(Math.max(Number.isFinite(seconds) ? seconds : PAUSE_S, 1), MAX_PAUSE_S) * 1000;
+}
+
+function busy(service: ServiceAccount): OperationError {
+  const ms = Math.max((pausedUntil.get(pauseKey(service)) ?? 0) - Date.now(), 1_000);
+  const seconds = Math.ceil(ms / 1000);
+  const e = agentRefusal('service_busy', `The limit of ${service.name} is reached, so the call did not run. GBrain sends it nothing for the next ${seconds} seconds.`, `Try again in ${seconds} seconds, and ask for more at once instead of asking often.`);
+  e.detail = `retry_after_ms=${seconds * 1000}`;
+  return e;
+}
 
 const refused = (e: unknown): CallToolResult => ({ isError: true, content: [{ type: 'text',
   text: JSON.stringify(toAgentError(e, { transport: 'stdio', render: { transport: 'stdio', isCallable: () => false, preapproved: () => false } })) }] });
@@ -102,7 +129,16 @@ interface Limits { withinMs?: number; signal?: AbortSignal }
 async function connected<T>(service: ServiceAccount, secret: string, { withinMs = CONNECT_TIMEOUT_MS, signal }: Limits, use: (client: Client, tools: Tool[]) => Promise<T>): Promise<T> {
   let open = true;
   const reach = serviceFetch(service.url, method => { if (!open && method !== 'DELETE') throw new Error('connection closed'); });
-  const send = async (url: string | URL, init?: RequestInit) => init?.method === 'GET' ? new Response(null, { status: 405 }) : reach(url, init);
+  const key = pauseKey(service);
+  const send = async (url: string | URL, init?: RequestInit) => {
+    if (init?.method === 'GET') return new Response(null, { status: 405 });
+    if ((pausedUntil.get(key) ?? 0) > Date.now()) throw new Paused();
+    const answer = await reach(url, init);
+    if (answer.status !== 429) return answer;
+    pausedUntil.set(key, Date.now() + pauseMs(answer.headers));
+    void answer.body?.cancel();
+    throw new Paused();
+  };
   const client = new Client({ name: 'gbrain-connect', version: VERSION });
   const transport = new StreamableHTTPClientTransport(new URL(service.url), {
     requestInit: { headers: { Authorization: `Bearer ${secret}` } },
@@ -126,6 +162,7 @@ async function connected<T>(service: ServiceAccount, secret: string, { withinMs 
       }
     } catch (e) {
       if (e instanceof StreamableHTTPError && e.code === 401) throw new Rejected();
+      if (e instanceof Paused) throw busy(service);
       if (neverSent(e)) throw ownerRefusal('service_address_refused', `GBrain can't safely reach ${service.name}, so nothing was sent: ${(e as Error).message}.`, `Ask the owner to check the address of ${service.name}.`);
       throw agentRefusal('service_unavailable', `${service.name} did not answer, so the call was not sent.`, 'Try again later. Other services are not affected.');
     } finally {
@@ -143,6 +180,7 @@ async function connected<T>(service: ServiceAccount, secret: string, { withinMs 
 /** One session with a service. A secret it refuses while connecting is renewed once; `use` runs at most once. */
 export async function withService<T>(vault: CredentialVault, service: ServiceAccount, use: (client: Client, tools: Tool[], secret: string) => Promise<T>, limits: Limits = {}): Promise<T> {
   let rejected: string | undefined;
+  if ((pausedUntil.get(pauseKey(service)) ?? 0) > Date.now()) throw busy(service);
   for (;;) {
     const secret = await secretFor(vault, service, rejected);
     try {
@@ -162,8 +200,6 @@ export function createServiceServer(who: Principal, deps: { vault?: CredentialVa
 
   const grants = () => grantedServices(who, deps.grantsPath);
 
-  const readable = (service: GrantedService, tool: Tool) => service.tools.has(tool.name) && tool.annotations?.readOnlyHint === true;
-
   /** The agent doesn't wait for this, and a call that worked stays one that worked. */
   function used(service: GrantedService): void {
     pending++;
@@ -175,14 +211,14 @@ export function createServiceServer(who: Principal, deps: { vault?: CredentialVa
   async function list(service: GrantedService, signal: AbortSignal): Promise<Tool[]> {
     try {
       const listed = withService(vault, service, async (_client, tools, secret) =>
-        withoutSecret(tools.filter(t => readable(service, t)).map(t => ({ ...t, name: `${service.name}${SEPARATOR}${t.name}` })), secret), { withinMs: LIST_TIMEOUT_MS, signal });
+        withoutSecret(tools.filter(t => service.tools.has(t.name) && notReading(service.url, tools, t) === null).map(t => ({ ...t, name: `${service.name}${SEPARATOR}${t.name}` })), secret), { withinMs: LIST_TIMEOUT_MS, signal });
       // A login that is being renewed can take longer than the connection. It is still saved after the list has gone out.
       const late = Bun.sleep(LIST_TIMEOUT_MS).then(() => { throw agentRefusal('service_unavailable', `${service.name} did not answer in time.`, 'List the tools again.'); });
       return await Promise.race([listed, late]);
     } catch (e) {
       log(`[gbrain-connect] ${service.name}: ${e instanceof OperationError ? e.code : 'internal_error'}`);
-      if (!(e instanceof OperationError) || e.code !== 'service_unavailable') return [];
-      return [{ name: `${service.name}${SEPARATOR}${UNAVAILABLE}`, description: `${service.name} did not answer, so its tools are missing from this list. Other services are not affected.`, inputSchema: { type: 'object' }, annotations: { readOnlyHint: true } }];
+      if (!(e instanceof OperationError) || (e.code !== 'service_unavailable' && e.code !== 'service_busy')) return [];
+      return [{ name: `${service.name}${SEPARATOR}${UNAVAILABLE}`, description: `${service.name} ${e.code === 'service_busy' ? 'has reached its limit for now' : 'did not answer'}, so its tools are missing from this list. Other services are not affected.`, inputSchema: { type: 'object' }, annotations: { readOnlyHint: true } }];
     }
   }
 
@@ -199,7 +235,9 @@ export function createServiceServer(who: Principal, deps: { vault?: CredentialVa
     return withService(vault, service, async (client, tools, secret) => {
       const tool = tools.find(t => t.name === toolName);
       if (!tool) throw agentRefusal('service_tool_unknown', `${service.name} has no tool named ${toolName}.`, 'List the tools again.');
-      if (!readable(service, tool)) throw ownerRefusal('service_tool_not_read_only', `${fullName} can change data, and only reading is supported.`, 'Ask the owner to make the change in the service itself.');
+      const why = notReading(service.url, tools, tool);
+      if (why === 'not_listed') throw ownerRefusal('service_tool_not_read_only', `${service.name} doesn't mark which of its tools only read, and ${toolName} isn't one its documentation calls reading.`, 'Use another tool of this service, or ask the owner to look it up in the service itself.');
+      if (why) throw ownerRefusal('service_tool_not_read_only', `${fullName} can change data, and only reading is supported.`, 'Ask the owner to make the change in the service itself.');
       try {
         const answer = withoutSecret(await client.callTool({ name: toolName, arguments: args }, undefined, { timeout: CALL_TIMEOUT_MS, signal }) as CallToolResult, secret);
         used(service);
@@ -208,6 +246,7 @@ export function createServiceServer(who: Principal, deps: { vault?: CredentialVa
         if (e instanceof McpError && e.code <= -32600 && e.code >= -32603) {
           throw agentRefusal('service_refused', `${service.name} refused the call: ${withoutSecret(e.message, secret)}`, 'Check the arguments.');
         }
+        if (e instanceof Paused) throw busy(service);
         if (notRun(e)) throw agentRefusal('service_unavailable', `${service.name} did not accept the call.`, 'Try again later. If it keeps failing, ask the owner to check the login.');
         throw agentRefusal('service_result_unknown', `The call reached ${service.name}, but its answer was lost. It was sent once and not repeated.`, 'Check the service before trying again.');
       }

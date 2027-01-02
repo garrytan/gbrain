@@ -16,4 +16,9 @@ export function agentRefusal(code: RegistryCode, message: string, suggestion: st
   return opError(code, message, suggestion, { fix: { argv, consent: [], actor: 'agent', why: suggestion, verify: { argv: LIST }, requires_exclusive: false } });
 }
 
+/** The owner's own app stopped working at the service; another browser sign-in with the same secret would not help. */
+export const appSecretRefused = (service: { name: string; account: string }, clientId: string, outcome: string) =>
+  ownerRefusal('service_app_secret_refused', `${service.name} doesn't accept the ID or secret of the app that ${service.account} signs in with. ${outcome}`,
+    `Ask the owner to check the app at ${service.name}, then to log in again with its current ID and secret.`, [...loginCommand(service.name, service.account), '--client-id', clientId, '--client-secret-stdin']);
+
 export const loginCommand = (service: string, account: string) => ['gbrain', 'services', 'login', service, '--account', account];

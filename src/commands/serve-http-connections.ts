@@ -444,6 +444,7 @@ export function mountAdminConnections(
           save_unverified: true,
           oauth_completion_ticket: true,
           connected_services: true,
+          service_own_app: true,
           idempotency_key: true,
           show_saved_key: true,
           edit_details: true,

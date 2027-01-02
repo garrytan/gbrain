@@ -12,14 +12,18 @@ import { credentialId, grantGeneration, type CredentialEntry, type FileVaultBack
 import { OperationError } from '../core/ops/contract.ts';
 import { neverSent, resolveServiceAddress, serviceFetch } from './address.ts';
 import { assertAccount, readRules } from './grants.ts';
-import { ownerRefusal } from './refusal.ts';
-import { clientInformation, tokenFields, type ServiceAccount } from './tokens.ts';
+import { appSecretRefused, ownerRefusal } from './refusal.ts';
+import { appRefused, clientInformation, tokenFields, type ServiceAccount } from './tokens.ts';
 
 interface AppOptions {
   scope?: string;
+  /** The app the owner made at the service, for one that registers none by itself. */
   clientId?: string;
+  clientSecret?: string;
 }
 export interface LoginOptions extends AppOptions {
+  /** The return address the owner's app is registered with. Nothing listens there, so the owner pastes the answer. */
+  redirect?: string;
   /** Shows the owner the sign-in page and returns the code: the one that arrives, or `pasted` when the browser is on another computer. `codeGoesTo` is the host that receives it. */
   signIn(url: URL, answer: { code: Promise<string>; pasted: (text: string) => string; codeGoesTo: string }): Promise<string>;
 }
@@ -121,12 +125,30 @@ async function signInAndSave(vault: FileVaultBackend, service: ServiceAccount, o
   };
   const listener = startLoopback({ state, issuerMatches });
   try {
-    const { url, codeGoesTo, finish } = await open(listener.redirectUri);
+    const { url, codeGoesTo, finish } = await open(opts.redirect ?? listener.redirectUri);
     return await finish(await opts.signIn(url, { code: listener.codePromise, pasted, codeGoesTo }));
   } finally {
     listener.close();
   }
 }
+
+/**
+ * The owner's own app: the one given now, or the one this account's login was made with.
+ * A saved secret goes only to the service and the sign-in server it was saved for.
+ */
+async function ownApp(vault: FileVaultBackend, service: ServiceAccount, existing: CredentialEntry | null, tokenEndpoint: string, given: AppOptions): Promise<{ client_id: string; client_secret?: string } | null> {
+  const login = existing?.meta.service_login;
+  const savedId = ownAppOf(existing);
+  const useSaved = given.clientSecret === undefined && (given.clientId === undefined || given.clientId === savedId);
+  if (savedId && useSaved && login?.service_url === service.url && login.token_endpoint === tokenEndpoint) {
+    const client = await vault.getClientById(service.name, savedId, service.account);
+    if (client?.account === service.account) return clientInformation(client);
+  }
+  return given.clientId ? { client_id: given.clientId, ...(given.clientSecret ? { client_secret: given.clientSecret } : {}) } : null;
+}
+
+/** The ID of the app the owner made for this login, or null. The ID is not a secret. */
+export const ownAppOf = (entry: CredentialEntry | null): string | null => (entry?.meta.service_login?.own_app && entry.meta.client_id) || null;
 
 async function findServer(vault: FileVaultBackend, service: ServiceAccount, opts: AppOptions): Promise<FoundServer> {
   const { id, existing } = await slotFor(vault, service);
@@ -142,8 +164,9 @@ async function findServer(vault: FileVaultBackend, service: ServiceAccount, opts
   }
   // Before the browser opens: these pages are the service's choice, and the browser can reach this computer's own network.
   for (const address of [server.authorization_endpoint, server.token_endpoint]) await resolveServiceAddress(address, service.url);
-  if (!opts.clientId && !server.registration_endpoint) {
-    throw loginRefused(service, "it doesn't register new apps by itself", 'Create an app at the service, then pass its ID with --client-id.');
+  const own = await ownApp(vault, service, existing, server.token_endpoint, opts);
+  if (!own && !server.registration_endpoint) {
+    throw loginRefused(service, "it doesn't register new apps by itself, and no app of yours is saved for it", 'Create an app at the service, then pass its ID with --client-id and its secret with --client-secret-stdin.');
   }
 
   const state = randomBytes(32).toString('base64url');
@@ -153,12 +176,12 @@ async function findServer(vault: FileVaultBackend, service: ServiceAccount, opts
 
   const open = async (redirect: string): Promise<OpenLogin> => {
     let refused = false;
-    const client = opts.clientId ? { client_id: opts.clientId } : await registerClient(info.authorizationServerUrl, {
+    const client = own ?? await registerClient(info.authorizationServerUrl, {
       metadata: server, fetchFn: async (url, init) => { const res = await fetchFn(url, init); refused = [400, 401, 403, 422].includes(res.status); return res; }, ...(opts.scope ? { scope: opts.scope } : {}),
       clientMetadata: { client_name: 'GBrain Connect', redirect_uris: [redirect], grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'], token_endpoint_auth_method: 'none' },
     }).catch((e: unknown) => {
       if (!refused) throw e;
-      throw ownerRefusal('service_app_refused', `${service.name} doesn't accept GBrain as an app that returns to ${new URL(redirect).origin}. Nothing was saved.`, `Ask ${service.name} which apps it accepts, or create one there and pass its ID with --client-id.`);
+      throw ownerRefusal('service_app_refused', `${service.name} doesn't accept GBrain as an app that returns to ${new URL(redirect).origin}. Nothing was saved.`, `Ask ${service.name} which apps it accepts, or create one there and pass its ID with --client-id and its secret with --client-secret-stdin.`);
     });
     const resource = await selectResourceURL(service.url, {} as OAuthClientProvider, info.resourceMetadata);
     const { authorizationUrl, codeVerifier } = await startAuthorization(info.authorizationServerUrl, {
@@ -171,13 +194,13 @@ async function findServer(vault: FileVaultBackend, service: ServiceAccount, opts
     await assertMaySave(vault, service);
     const tokens = await exchangeAuthorization(info.authorizationServerUrl, {
       metadata: server, clientInformation: client, authorizationCode: code, codeVerifier, redirectUri: redirect, fetchFn, ...(resource ? { resource } : {}),
-    });
+    }).catch((e: unknown) => { throw own && appRefused(e) ? appSecretRefused(service, own.client_id, 'Nothing was saved.') : e; });
     const now = new Date().toISOString();
     const revocation = 'revocation_endpoint' in server && typeof server.revocation_endpoint === 'string' ? server.revocation_endpoint : undefined;
     const serviceLogin: ServiceLogin = {
       service_url: service.url, token_endpoint: server.token_endpoint,
       ...(server.token_endpoint_auth_methods_supported ? { token_endpoint_auth_methods: server.token_endpoint_auth_methods_supported } : {}),
-      ...(revocation ? { revocation_endpoint: revocation } : {}), ...(resource ? { resource: resource.href } : {}),
+      ...(revocation ? { revocation_endpoint: revocation } : {}), ...(resource ? { resource: resource.href } : {}), ...(own ? { own_app: true as const } : {}),
     };
     const granted = tokens.scope ?? opts.scope;
     await assertMaySave(vault, service);
@@ -209,7 +232,7 @@ export async function logout(vault: FileVaultBackend, name: string, account: str
   const headers = new Headers({ 'content-type': 'application/x-www-form-urlencoded' });
   if (client.client_secret) {
     const method = selectClientAuthMethod(clientInformation(client), saved.token_endpoint_auth_methods ?? []);
-    if (method === 'client_secret_basic') headers.set('authorization', `Basic ${btoa(`${encodeURIComponent(client.client_id)}:${encodeURIComponent(client.client_secret)}`)}`);
+    if (method === 'client_secret_basic') headers.set('authorization', `Basic ${btoa(`${client.client_id}:${client.client_secret}`)}`); // spelled as in the SDK's token requests, which this service accepted
     else body.set('client_secret', client.client_secret);
   }
   const answer = await serviceFetch(saved.service_url)(saved.revocation_endpoint, { method: 'POST', headers, body: body.toString() })

@@ -18,7 +18,8 @@ import { assertSecureEndpoint } from '../core/harness/credentials.ts';
 import { OperationError } from '../core/ops/contract.ts';
 import { assertAccount, brainFor, editRules, InputError, readRules, slotOf, UNENCRYPTED_WARNING, type ServiceRules } from '../service-connect/grants.ts';
 import { keepLastUsed, readLastUsed } from '../service-connect/last-used.ts';
-import { logout, saveKey, startLogin } from '../service-connect/login.ts';
+import { logout, ownAppOf, saveKey, startLogin } from '../service-connect/login.ts';
+import { toolList } from '../service-connect/reading.ts';
 import { withoutSecret, withService } from '../service-connect/runtime.ts';
 import { CONNECTIONS_API_VERSION, hashSessionId } from './serve-http-connections-service.ts';
 
@@ -72,8 +73,9 @@ function toProblem(e: unknown, correlationId: string, secrets: string[]): Proble
   if (!(e instanceof OperationError)) return normalizeConnectionError(e, { correlationId, secrets, upstream: 'vault', sideEffects: 'none' });
   const known = CODES[e.code as keyof typeof CODES] as { class: string; summary: string } | undefined;
   const retryable = known?.class === 'retryable';
+  const waitMs = Number(/^retry_after_ms=(\d+)$/.exec(e.detail ?? '')?.[1] ?? 30_000);
   return {
-    ...buildProblemDetails({ code: 'INVALID_REQUEST', title: known?.summary, detail: e.message, status: retryable ? 503 : known?.class === 'server' ? 502 : 409, correlationId, secrets, retryable, retryAfter: retryable ? 30 : null, sideEffects: 'none', reconcileHint: null, fix: e.suggestion ?? null }),
+    ...buildProblemDetails({ code: 'INVALID_REQUEST', title: known?.summary, detail: e.message, status: retryable ? 503 : known?.class === 'server' ? 502 : 409, correlationId, secrets, retryable, retryAfter: retryable ? Math.ceil(waitMs / 1000) : null, sideEffects: 'none', reconcileHint: null, fix: e.suggestion ?? null }),
     type: `https://gbrain.dev/problems/${e.code.replace(/_/g, '-')}`, code: e.code,
   };
 }
@@ -105,11 +107,11 @@ export function mountAdminServices(app: Express, deps: Deps): void {
     const name = param(req, 'name');
     return { name, account, url: urlOf(readRules(), name) };
   };
-  const toolsOf = (service: ReturnType<typeof at>) => withService(vault(), service, async (_client, found, secret) => withoutSecret(found.map(t => ({ name: t.name, read_only: t.annotations?.readOnlyHint === true })), secret));
+  const toolsOf = (service: ReturnType<typeof at>) => withService(vault(), service, async (_client, found, secret) => withoutSecret(toolList(service.url, found), secret));
 
   app.get('/admin/api/v1/services', requireAdmin, connectionsLimit, answer(async req => {
     const rules = readRules();
-    const saved = await vault().list();
+    const saved = await Promise.all((await vault().list()).filter(c => rules.services.some(s => s.name === c.provider)).map(async c => ({ ...c, own_app: ownAppOf(await vault().get(c.id)) })));
     await keepLastUsed().catch(() => deps.log('[services] the times of use can\'t be kept'));
     const used = readLastUsed();
     const allowedAt = rules.unencrypted_logins_allowed_at ?? null;
@@ -118,7 +120,7 @@ export function mountAdminServices(app: Express, deps: Deps): void {
       unencrypted_logins: { needed: allowedAt === null && !await vault().encrypted(), allowed_at: allowedAt, sentence: UNENCRYPTED_WARNING },
       services: rules.services.map(s => ({
         ...s,
-        accounts: saved.filter(c => c.provider === s.name).map(c => ({ account: c.account, kind: c.kind === 'oauth2' ? 'login' : 'key', connected_at: c.connected_at ?? null, scopes: c.scopes ?? null, renews: c.refreshable === true })),
+        accounts: saved.filter(c => c.provider === s.name).map(c => ({ account: c.account, kind: c.kind === 'oauth2' ? 'login' : 'key', connected_at: c.connected_at ?? null, scopes: c.scopes ?? null, renews: c.refreshable === true, own_app: c.own_app })),
         agents: rules.grants.filter(g => g.service === s.name).map(g => ({ client: g.client, user: g.user, brain: g.brain, account: g.account, tools: g.tools, last_used_at: used.get(slotOf(g)) ?? null })),
       })),
     };
@@ -157,10 +159,15 @@ export function mountAdminServices(app: Express, deps: Deps): void {
     return { removed: true, saved_logins: (await vault().list({ provider: name })).map(c => c.account) };
   }, false));
 
-  app.post('/admin/api/v1/services/:name/accounts/:account/login/start', requireAdmin, connectionsLimit, guardMutation, answer(async (req, body) => {
+  app.post('/admin/api/v1/services/:name/accounts/:account/login/start', requireAdmin, connectionsLimit, guardMutation, answer(async (req, body, secrets) => {
+    const clientSecret = text(body, 'client_secret');
+    if (clientSecret !== undefined) secrets.push(clientSecret);
+    const clientId = text(body, 'client_id');
+    if (clientSecret !== undefined && clientId === undefined) throw new InputError('client_secret needs client_id, the ID of the same app');
+    for (const [field, value] of [['client_id', clientId], ['client_secret', clientSecret]] as const) if (value !== undefined && !KEY.test(value)) throw new InputError(`${field} has a space, a line break or an unusual character in it`);
     const service = at(req);
     const redirect = returnAddress(body);
-    const started = await startLogin(vault(), service, redirect, { scope: text(body, 'scope'), clientId: text(body, 'client_id') });
+    const started = await startLogin(vault(), service, redirect, { scope: text(body, 'scope'), clientId, clientSecret });
     for (const [state, login] of open) if (login.expiresAt <= now() || open.size >= MAX_OPEN_LOGINS) open.delete(state);
     const expiresAt = now() + LOGIN_MS;
     open.set(started.state, { ...service, session: hashSessionId(sessionOf(req)), expiresAt, finish: started.finish });
