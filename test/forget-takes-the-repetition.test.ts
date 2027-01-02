@@ -307,6 +307,16 @@ for (const backend of testBackends()) describe(backend, () => {
     }
   }, holdingBrain(holdingPage));
 
+  scenario('forgetting a fact once more strikes the row of its repetition, when its own row was struck before', async b => {
+    const { own } = await repeated(b);
+    await b.forgottenBefore();
+    await b.byHand(b.text().replace(`| 1 | ${TEA} |`, `| 1 | ~~${TEA}~~ |`));
+    expect(b.text()).toContain(`| 2 | ${TEA} |`);
+    await b.forget(own);
+    expect(b.text()).toContain(`| 2 | ~~${TEA}~~ |`);
+    await staysGone(b, ['night', 'edit', 'night', 'sync']);
+  }, holdingBrain(holdingPage));
+
   for (const how of ['forget', 'purge'] as const) scenario(`${how} takes a repetition along whose row still has the name from before the person had a page`, async b => {
     const { own } = await repeated(b);
     await settleManagedGitEffects(b.engine);

@@ -223,7 +223,7 @@ export async function readForgetTarget(engine: BrainEngine, id: number, sourceId
 async function otherHeldRows(engine: BrainEngine, own: PageSnapshot, entity: string, plan: Pick<FactWithdrawalPlan, 'labels' | 'fact_hash'>): Promise<number[]> {
   const page = await materializedPage(engine, own.page);
   const rows = [page.compiled_truth, page.timeline ?? ''].flatMap(text => parseFactsFenceFor(text, { slug: page.slug }).facts).filter(f => f.active && f.entity != null);
-  if (rows.length < 2) return [];
+  if (!rows.length) return [];
   const found = await engine.executeRaw<{ row_num: number }>(`SELECT r.row_num FROM jsonb_to_recordset($3::text::jsonb) AS r(row_num integer, claim text, visibility text, entity_slug text)
     WHERE gbrain_fact_fingerprint(r.claim)=$5 AND (r.entity_slug=$4 OR ${unbackedEntitySql('r', '$1')}) AND (r.visibility=ANY($6::text[]) OR EXISTS (SELECT 1 FROM facts f
       WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.row_num=r.row_num AND f.fact=r.claim AND f.entity_slug=$4 AND f.visibility=ANY($6::text[])))`,
