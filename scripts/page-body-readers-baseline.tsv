@@ -700,9 +700,15 @@ src/core/persistence/page-input.ts	normalizeSubagentPageInput	call:serializeMark
 src/core/persistence/page-move.ts	targetFile	call:serializePageToMarkdown	INLINE	#295631: writes the moved page's file; planPage refused a segmented page and the publication pins the planned revision
 src/core/persistence/page-move.ts	textOf	field	INLINE	#295631: hashes the text a preview showed; planPage refuses a segmented page (page_too_large) before it
 src/core/persistence/page-mutations.ts	unquotedPutContent	field	SEGW	counts the stored inline body's literal tool-call summaries through readStoredBody; a segmented page reads NULL, so a summarized remote round trip is refused and nothing is written
+src/core/persistence/label-mark-text.ts	reading	field	NONE	compares the parsed parts of a file before and after its label line changed; no row of pages is read
+src/core/persistence/label-mark.ts	applyLabelMark	call:contentHash	INLINE	an inline page or the parsed parts of its file; a segmented page is hashed by segmentedContentHash
+src/core/persistence/label-mark.ts	applyLabelMark	field	INLINE	the inline row read under the page lock; a segmented page is hashed by segmentedContentHash
+src/core/persistence/label-mark.ts	applyLabelMark	sql	INLINE	the inline row for its content_hash; a segmented row holds no body and is hashed by segmentedContentHash
+src/core/persistence/label-mark.ts	labelMarkContent	call:serializePageToMarkdown	INLINE	inline pages only: a page with an unread body is streamed by unreadPageFile
 src/core/persistence/page-prepare.ts	canonical	field	SEGW	lane 1d file; segmented page: getter throws page_body_segmented
 src/core/persistence/page-prepare.ts	fileSnapshotDifference	field	SEGW	lane 1d file; segmented page: getter throws page_body_segmented
 src/core/persistence/page-prepare.ts	frontmatterDriftWrite	field	SEGW	#8109: called only for an inline page (bodyUnread excluded at the call site); compares the file's parsed body with the snapshot body
+src/core/persistence/page-prepare.ts	labelMarkFile	call:serializePageToMarkdown	NONE	serializes the header with an empty body, to compare the secrets the header shows; no page body is read
 src/core/persistence/page-prepare.ts	prepareInlineOrSegmentedMutation	call:serializePageToMarkdown	SEGW	lane 1d file
 src/core/persistence/page-prepare.ts	prepareInlineOrSegmentedMutation	field	SEGW	lane 1d file: keepHiddenText reads the snapshot body; segmented page: getter throws page_body_segmented
 src/core/persistence/page-prepare.ts	remoteCoreMarkingKept	call:serializePageToMarkdown	SEGW	lane 1d file: the remote core-marking carry moved out of prepareInlineOrSegmentedMutation (GST-2518, function size); same read as before
@@ -863,7 +869,6 @@ src/core/repair/visibility.ts	applyFactItem	field	INLINE	inline pages only: a se
 src/core/repair/visibility.ts	planAliases	sql	META	
 src/core/repair/visibility.ts	planEvents	sql	META	
 src/core/repair/visibility.ts	planLineage	sql	META	
-src/core/repair/visibility.ts	visibilityWrite	call:serializePageToMarkdown	SEGW	
 src/core/rules/record.ts	renderRulePage	call:serializeMarkdown	NONE	serializes a new rule page from its own short fields; reads no stored body
 src/core/schema-migrations/v091-pages-generation-trigger-and-bookmark.ts	v091	sql	NONE	not the page body: historical generation trigger
 src/core/schema-migrations/v123-configurable-fts-language.ts	v123	sql	NONE	not the page body: historical
