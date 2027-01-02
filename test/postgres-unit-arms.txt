@@ -637,6 +637,7 @@ test/forget-door-landed-gst2517.test.ts
 test/forget-large-source-13271.test.ts
 test/forget-one-id-9738.test.ts
 test/forgotten-claim-after-speaker-correction-12768.test.ts
+test/forgotten-fact-history.test.ts
 test/forgotten-facts-in-answers.test.ts
 test/forgotten-facts-older-pieces.test.ts
 test/frontmatter-reserved-keys-6454.test.ts

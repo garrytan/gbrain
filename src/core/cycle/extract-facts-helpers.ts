@@ -4,6 +4,7 @@ import {
   type SupersessionChain,
 } from '../facts/supersede-resolve.ts';
 import type { FenceExtractedFact } from '../facts/extract-from-fence.ts';
+import { WITHDRAWN_MARKER } from '../facts-fence.ts';
 
 export interface ExistingPageFact {
   id: number | string;
@@ -52,7 +53,14 @@ export function reconciledContext(stored: ExistingPageFact, desired: FenceExtrac
   const cell = /^superseded by #\d+(?: \| ([\s\S]+))?$/i.exec(desired.context ?? '');
   const marker = stored.expired_at != null && desired.expired_at != null && stored.superseded_by != null
     && cell !== null && (cell[1] === undefined || cell[1] === stored.context?.trim());
-  return marker ? stored.context ?? null : desired.context ?? null;
+  return marker || onlyWithdrawnMarker(stored, desired) ? stored.context ?? null : desired.context ?? null;
+}
+
+/** The same for a forgotten row, whose cell holds a fixed note: taking it over drops the reason `forget` stored and restamps the row with the page's tier. */
+function onlyWithdrawnMarker(stored: ExistingPageFact, desired: FenceExtractedFact): boolean {
+  if (stored.expired_at == null || desired.expired_at == null || !desired.context?.startsWith(WITHDRAWN_MARKER)) return false;
+  const rest = desired.context.slice(WITHDRAWN_MARKER.length), kept = ` | ${stored.context?.trim()}`;
+  return rest === '' || rest === kept || kept.startsWith(`${rest} | forgotten: `);
 }
 
 /**
