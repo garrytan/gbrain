@@ -17,7 +17,9 @@ export async function runCollectorSync(engine: BrainEngine, sourceId: string, co
   if (!listed) throw new OperationError('invalid_params', `This version of gbrain has no collector for ${service}, so the source ${sourceId} was not read. Its pages stay.`,
     'Run gbrain upgrade, then gbrain sync --source ' + sourceId + '.');
   const collector = await listed.load();
-  const { signal, ...options } = opts;
+  const { signal: cancel, deadlineAtMs, ...options } = opts;
+  const signals = [...(cancel ? [cancel] : []), ...(deadlineAtMs === undefined ? [] : [AbortSignal.timeout(Math.max(0, deadlineAtMs - Date.now()))])];
+  const signal = signals.length ? AbortSignal.any(signals) : undefined;
   const { result, summary, failure, deferred } = await new BrainCollectorStore(engine, options).run(sourceId, run => collector.collect(run), signal);
   const lockId = collectorLockId({ service, id: accountId });
   if (result.stopped?.reason === 'busy') throw new SyncLockBusyError(await formatLockBusyMessage(engine, lockId), lockId);
