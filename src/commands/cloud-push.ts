@@ -14,7 +14,6 @@ import { readManifest, readReceiptState } from '../core/bootstrap/format.ts';
 import { detectExecutionEnvironment } from '../core/execution-env.ts';
 import { realpathOrResolve } from '../core/path-confine.ts';
 import { isManagedFilesystemPath } from '../core/persistence/filesystem-guard.ts';
-import { readPushStatusForRoot } from '../core/workspace-push.ts';
 import { ensureGbrainHome, resolveGbrainHome } from '../core/gbrain-home.ts';
 
 /** The initialized agent workspace `dir` is in, found from files alone: git must not run in a checkout nobody vouched for (#8427). */
@@ -32,9 +31,9 @@ export interface CloudPushProbes {
 }
 
 /**
- * #13412: in a cloud session, why this workspace's work is not being pushed, or that it goes to a branch of its own
- * (#13529), and the command that changes it; null when it goes to origin's default branch, or when this is no agent
- * workspace. Unpushed work there is gone with the machine. Without a receipt for the workspace this reads files only (#8427).
+ * #13412: in a cloud session, why this workspace's work is not being pushed and the command that changes it; null when it
+ * is, or when this is no agent workspace. Unpushed work there is gone with the machine. Without a receipt for the
+ * workspace this reads files only (#8427).
  */
 export async function cloudPushOffNote(ws: string, { exec, repoPhaseComplete }: CloudPushProbes, opts: { atStart?: boolean } = {}): Promise<string | null> {
   try {
@@ -65,14 +64,6 @@ export async function cloudPushOffNote(ws: string, { exec, repoPhaseComplete }: 
     }
     if (opts.atStart && process.env.GBRAIN_STOP_PUSH === '0') {
       return `Pushes after each turn are off (GBRAIN_STOP_PUSH=0), so work is lost if this cloud machine is removed mid-session. Run \`gbrain sources push --path ${dir}\` to push now, or remove the variable.`;
-    }
-    const ref = (await exec('git', ['-C', root, 'symbolic-ref', '--quiet', 'HEAD']))?.replace(/^refs\/heads\//, '');
-    const main = (await exec('git', ['-C', root, 'symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD']))?.replace(/^refs\/remotes\/origin\//, '');
-    // A push that failed has its own notice, one that still runs isn't done, and work that is on the default branch by now needs none.
-    const only = ref && main && ref !== main && readPushStatusForRoot(root)?.ok !== false
-      ? await exec('git', ['-C', root, 'rev-list', '--count', 'HEAD', '--not', `refs/remotes/origin/${main}`]) : null;
-    if (ref && main && only && only !== '0' && await exec('git', ['-C', root, 'for-each-ref', '--contains', 'HEAD', '--count', '1', ...['remotes', 'gbrain/had', 'worktree/gbrain/had'].map(kind => `refs/${kind}/origin/${ref}`)])) {
-      return `Your work in this cloud session is pushed to the branch ${ref}, not to ${main}, so a later session that starts from ${main} does not have it. Ask the user whether it belongs on ${main}: merge it there, or run \`gbrain sources push --path ${dir} --branch ${shellQuote(main)}\`.`;
     }
     return null;
   } catch { // silent-read-ok: a hook fails open; the push itself keeps its own checks
