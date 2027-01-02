@@ -802,7 +802,7 @@ export async function maybeDispatchConnectorSyncs(
     authErrorAtKey,
     readConnectorState,
     syncFloorMinKey,
-    unattendedSource,
+    sourceOfSignIn,
     sourceNotChosen,
     isTruthy,
     isConnectorSyncStale,
@@ -829,7 +829,7 @@ export async function maybeDispatchConnectorSyncs(
   }
 
   for (const { provider, account, savedAt } of saved) {
-    const ref = connectorRef(provider, account), sourceId = await unattendedSource(engine, ref);
+    const ref = connectorRef(provider, account), sourceId = await sourceOfSignIn(engine, ref);
     if (sourceId === null) {
       if (opts.jsonMode) emit(JSON.stringify({ event: 'connector_sync_skipped', provider, account, reason: 'no_source_yet' }));
       else log(`[dispatch] skipped connector-sync ${ref}: ${sourceNotChosen(ref)}`);

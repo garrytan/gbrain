@@ -20,7 +20,7 @@ import { isFailedConnectorSync, runConnectorSync } from '../../core/connectors/s
 import type { ConnectorSyncResult } from '../../core/connectors/sync.ts';
 import { connectorProviderNames, isConnectorProviderName } from '../../core/connectors/registry.ts';
 import { listConnectorAccounts, SIGN_INS_LOCKED, signInStatus } from '../../core/connectors/credentials.ts';
-import { autoSyncKey, connectorRef, connectorRefArgs, isTruthy, sourceIdKey, sourceNotChosen, unattendedSource } from '../../core/connectors/config-keys.ts';
+import { autoSyncKey, chooseSourceOfSignIn, connectorRef, connectorRefArgs, isTruthy, sourceIdKey, sourceNotChosen, sourceOfSignIn } from '../../core/connectors/config-keys.ts';
 import { MAX_CONNECTOR_REQUESTS_PER_RUN } from '../../core/connectors/client.ts';
 import { parseDurationSeconds } from '../../core/sync-concurrency.ts';
 import type { ConnectorProviderName } from '../../core/connectors/types.ts';
@@ -123,7 +123,7 @@ export async function runConnectorSyncCmd(engine: BrainEngine, argv: string[], d
     for (const p of credentialed) {
       if (isTruthy(await engine.getConfig(autoSyncKey(p)))) {
         for (const { account: name } of listConnectorAccounts(p)) {
-          const ref = connectorRef(p, name), last = await unattendedSource(engine, ref);
+          const ref = connectorRef(p, name), last = await sourceOfSignIn(engine, ref);
           if (ref === p) targets.push({ provider: p, account: name });
           else if (last === null) console.error(`Skipped ${ref}: ${sourceNotChosen(ref)}`);
           else if (flags.source && flags.source !== last) console.error(`Skipped ${ref}: its conversations go to the source ${last}, not to ${flags.source}.`);
@@ -132,7 +132,9 @@ export async function runConnectorSyncCmd(engine: BrainEngine, argv: string[], d
       } else console.error(`Skipped ${p}: connectors.${p}.auto_sync is off (\`gbrain connectors sync ${p}\` syncs it explicitly).`);
     }
   } else if (isConnectorProviderName(provider)) {
-    targets = [{ provider, account }];
+    const ref = connectorRef(provider, account);
+    if (flags.source && !flags.dryRun) await chooseSourceOfSignIn(engine, ref, flags.source);
+    targets = [{ provider, account, sourceId: flags.source ?? await sourceOfSignIn(engine, ref) ?? undefined }];
   } else {
     const names = connectorProviderNames();
     throw syncUsageError(provider ? `Unknown connector provider '${provider}'; expected ${names.join(', ')} or --all.` : `Name a connector provider (${names.join(', ')}) or pass --all.`, {

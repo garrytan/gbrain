@@ -201,12 +201,18 @@ describe('with encryption on', () => {
     writeFileSync(own, JSON.stringify({ ...SLACK, accessToken: 'fake-slack-bot-999999999999' }));
     expect((await inEnv(m, () => store.resolveApiToken('slack')))?.token).toBe('fake-slack-bot-999999999999');
     await inEnv(m, async () => {
+      const used = store.loadCredential('slack')!;
+      await store.commitConnectorCredentialAsync({ ...used, lastVerifiedAt: at }, { preserveGeneration: true });
+      expect(lstatSync(plain(m, 'slack')).isSymbolicLink()).toBe(true);
       await store.commitConnectorCredentialAsync({ ...SLACK, accessToken: 'fake-slack-bot-777777777777', savedAt: '2026-07-01T00:00:00.000Z' });
       expect(store.resolveApiToken('slack')?.token).toBe('fake-slack-bot-777777777777');
       await store.connectorSignInWorked('slack');
     });
     expect(lstatSync(plain(m, 'slack')).isSymbolicLink()).toBe(true);
     expect(await why(m)).toEqual({ slack: 'linked' });
+    rmSync(own);
+    await inEnv(m, () => store.commitConnectorCredentialAsync({ ...SLACK, accessToken: 'fake-slack-bot-666666666666', savedAt: '2026-08-01T00:00:00.000Z' }));
+    expect(lstatSync(plain(m, 'slack')).isSymbolicLink()).toBe(true);
   });
 
   test('a file written by hand with only a token is used and taken over', async () => {

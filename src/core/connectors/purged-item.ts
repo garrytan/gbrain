@@ -106,14 +106,12 @@ export async function purgedPageOfChat(engine: BrainEngine, sourceId: string, pa
   return purge?.slug ?? null;
 }
 
-/** Whether a chat's pages were deleted here and none of it is left. The nightly cleanup erases a deleted page later; the owner's kept copy still has its name. */
+/** Whether a chat's pages were deleted here and none of it is left. The nightly cleanup erases a deleted page later; the owner's kept copy still has its header. */
 export async function deletedPageOfChat(engine: BrainEngine, sourceId: string, partId: string): Promise<boolean> {
-  const [, pages, hash] = CHAT_PAGE.exec(partId)!;
-  const label = pages!.slice(0, -'0123456789abcdef-p'.length);
+  const pages = CHAT_PAGE.exec(partId)![1]!;
   const [row] = await engine.executeRaw<{ was: boolean }>(`SELECT NOT EXISTS (SELECT 1 FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND starts_with(frontmatter->>'id', $2))
     AND (EXISTS (SELECT 1 FROM pages WHERE source_id=$1 AND deleted_at IS NOT NULL AND starts_with(frontmatter->>'id', $2))
-      OR EXISTS (SELECT 1 FROM kept_pages WHERE source_id=$1 AND restored_at IS NULL AND slug ~ $3 AND (slug !~ '^conversations/sessions/' OR slug ~ $4))) AS was`,
-  [sourceId, pages, `-${hash}(-p[0-9]+)?$`, `-${label}${hash}(-p[0-9]+)?$`]);
+      OR EXISTS (SELECT 1 FROM kept_pages k JOIN kept_page_rows r ON r.kept_id=k.id AND r.tbl='pages' WHERE k.source_id=$1 AND k.restored_at IS NULL AND starts_with(r.data->'frontmatter'->>'id', $2))) AS was`, [sourceId, pages]);
   return row!.was;
 }
 

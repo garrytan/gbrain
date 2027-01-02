@@ -19,7 +19,7 @@
  *   GBRAIN_CONNECTOR_<PROVIDER>_COOKIE / _TOKEN
  */
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { atomicWriteFileSync, validateAtomicStagingPath } from '../atomic-write.ts';
@@ -90,7 +90,8 @@ function writeCredentialAtomic(target: string, cred: ConnectorCredential, assert
 /** Where the readable file really is, when its name is a link. Another program may keep that one, so GBrain neither takes it over nor removes it, and names it. */
 function linkedFile(provider: CredentialProviderName, gbrainHome?: string): string | null {
   const path = credentialPath(provider, gbrainHome);
-  try { return lstatSync(path).isSymbolicLink() ? realpathSync(path) : null; } catch { return null; } // silent-read-ok: no such file, or a link to none
+  try { if (!lstatSync(path).isSymbolicLink()) return null; } catch { return null; } // silent-read-ok: no such file
+  try { return realpathSync(path); } catch { return resolve(dirname(path), readlinkSync(path)); } // silent-read-ok: that file is away, and can come back
 }
 
 function unlinkCredentialFile(target: string): boolean {
@@ -402,7 +403,7 @@ export async function commitConnectorCredentialAsync(
         lastUsedAt: cred.lastUsedAt ?? existing.lastUsedAt, label: cred.label ?? existing.label,
       });
       const next: ConnectorCredential = { ...existing, ...known, grantGeneration: currentGen! };
-      if (found.from === 'file') writeCredentialAtomic(target, next, assertHeld, gbrainHome);
+      if (found.from === 'file') { if (!linkedFile(provider, gbrainHome)) writeCredentialAtomic(target, next, assertHeld, gbrainHome); }
       else await vault.changeEntry(id, current => current && isDeepStrictEqual(current.secret, found.entry!.secret) ? { ...current, meta: { ...current.meta, ...defined({
         verification_status: known.verificationStatus, last_verified_at: known.lastVerifiedAt, last_used_at: known.lastUsedAt, label: known.label,
       }) } } : undefined);

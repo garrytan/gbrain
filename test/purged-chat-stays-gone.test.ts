@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { makeContext } from '../src/cli/main.ts';
 import { fmtSummary } from '../src/commands/transcripts.ts';
 import { commitConnectorCredentialAsync, saveCredential } from '../src/core/connectors/credentials.ts';
-import { purgedPageOfChat } from '../src/core/connectors/purged-item.ts';
+import { deletedPageOfChat, purgedPageOfChat } from '../src/core/connectors/purged-item.ts';
 import { runConnectorSync } from '../src/core/connectors/sync.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { operationsByName } from '../src/core/operations.ts';
@@ -189,12 +189,15 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     };
     const [gone, kept] = made.map(chat => `${chat.id}x`) as [string, string], account = `later-${n}`;
     await sync(`first-${n}`);
+    if (cleaned && !managed) await engine.updateSlug(await slugOf(gone), `notes/renamed-${n}`, { sourceId: SOURCE });
     const slug = await slugOf(gone);
     await call('delete_page', { slug, expected_revision: (await call('get_page', { slug })).revision });
+    const parts = { deleted: transcriptPartId({ harness: 'chatgpt', sessionId: made[0]!.id }, 1), other: transcriptPartId({ harness: 'claude-export', sessionId: made[0]!.id }, 1) };
     if (cleaned) {
       await purgeDeletedPagesCoordinated(engine, 0);
       expect(await engine.executeRaw('SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2', [SOURCE, slug])).toEqual([]);
     }
+    expect([await deletedPageOfChat(engine, SOURCE, parts.deleted), await deletedPageOfChat(engine, SOURCE, parts.other), await deletedPageOfChat(engine, 'default', parts.deleted)]).toEqual([true, false, false]);
     expect(await sync(account)).toMatchObject({ unresolved: 0, ingest: { deleted: 1, errored: 0 } });
     expect(await live(gone)).toEqual([]);
     expect(await live(kept)).toHaveLength(1);

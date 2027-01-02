@@ -145,8 +145,8 @@ function printFirstRun(provider: ConnectorProviderName, account?: string): void 
       `  gbrain connectors sync ${named}                # import everything`,
       '',
       ...(named === provider ? [] : [
-        `Each reader of a source can read its conversations. Name the source for this account with --source <id>; without it, they go to the same one as your other ${provider} conversations.`,
-        `After that first sync, automatic syncs of ${provider} include this account and use the same source.`, '']),
+        `Each reader of a source can read its conversations. Name one for this account with --source <id>, and every later sync uses it. Without it, they go to the same one as your other ${provider} conversations.`,
+        `Automatic syncs of ${provider} include this account once you named its source.`, '']),
       `To keep it synced automatically (opt-in; polls your account on a schedule):`,
       `  gbrain config set connectors.${provider}.auto_sync true`,
       `  gbrain autopilot --install`,

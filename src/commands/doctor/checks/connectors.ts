@@ -36,7 +36,7 @@ import {
   isTruthy,
   listErrorKey,
   readConnectorState,
-  sourceIdKey, unattendedSource, sourceNotChosen,
+  sourceIdKey, sourceOfSignIn, sourceNotChosen,
 } from '../../../core/connectors/config-keys.ts';
 
 export async function connectorsHealthCheck(engine: BrainEngine): Promise<Check> {
@@ -60,7 +60,7 @@ export async function connectorsHealthCheck(engine: BrainEngine): Promise<Check>
     return { ...saved, provider, ref, args: connectorRefArgs(ref).join(' ') };
   }))) {
     anyCredential = true;
-    const chosen = await unattendedSource(engine, ref), sourceId = chosen ?? scheduled;
+    const chosen = await sourceOfSignIn(engine, ref), sourceId = chosen ?? scheduled;
 
     const failed = Object.values(await readFailedLedger(engine, ref, sourceId));
     if (failed.length > 0) {
