@@ -11,7 +11,7 @@
  * effects, zero capacity/persistence-journal inspection, zero long-polling, and
  * zero large-scan buffer needs are admitted below.
  *
- * Explicitly excluded after per-op audit (11 of 27 non-read `mutating: false` ops):
+ * Explicitly excluded after per-op audit (11 of 28 non-read `mutating: false` ops):
  * - `get_page_upload` (calls `settleLapse`, which settles lapsed upload state)
  * - `get_write_request`, `list_write_requests`, `list_watches` (persistence journal / write-scope state)
  * - `run_doctor`, `get_status_snapshot`, `get_skill_retention` (capacity / sync-status / full diagnostic checks)
@@ -38,6 +38,7 @@ export const AUDITED_ONESHOT_READ_NON_READ_SCOPE_OPS: ReadonlySet<string> = new 
   'get_agent_job',
   'get_job_stats',
   'list_page_purges',
+  'x_search',
 ]);
 
 export function isOneShotReadOperation(
