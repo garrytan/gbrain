@@ -519,7 +519,7 @@ export async function sweepCalendar(
       const ev = await calendar.getEvent(deps.cfg.account, deps.cfg.calendarId, eventId, deps.opts.signal ? { signal: deps.opts.signal } : {});
       if (ev) return applyEvent(deps, ev, range, sweepCtx, tally);
       const owned = await calendarPageRelPathByEventId(deps, eventId);
-      if (owned) await deletePageByRelPath(deps, owned, summary);
+      if (owned && await calendar.isSignedInAs(deps.cfg.account, deps.opts.signal ? { signal: deps.opts.signal } : {})) await deletePageByRelPath(deps, owned, summary);
     });
   }
   if (tally.outside > 0) {
