@@ -16,7 +16,7 @@ import {
   type ExtractedInternalLink,
 } from '../output/validators/link.ts';
 import type { WriteRequest } from './model.ts';
-import type { TimelineRowsRemoved } from './canonical-projections.ts';
+import type { TimelineRowsKept, TimelineRowsRemoved } from './canonical-projections.ts';
 import { revertArgv } from './timeline-cut.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { prepareFactsBackstop } from './effect-facts.ts';
@@ -1450,6 +1450,15 @@ export function timelineRowsRemovedAdvisory(row: WriteRequest, removed: Timeline
     warning: `This write deleted ${removed.count} timeline row(s) of ${row.slug} dated ${removed.earliest}${removed.latest !== removed.earliest ? ` to ${removed.latest}` : ''}, because the content dropped their bullets.`,
     fix: readFix(`Lists ${row.slug}'s recent versions, read-only. If the rows were removed by mistake, revert_version with the id of the version before this write restores them (as new rows).`,
       { mcp: { tool: 'get_versions', arguments: { slug: row.slug, limit: 5, include_body: false } } }) };
+}
+
+/** Stored timeline rows this write meant to change and matched none of (a table that lost its key, or a row changed in between). Counts only. */
+export function timelineRowsKeptAdvisory(row: WriteRequest, kept: TimelineRowsKept): Record<string, unknown> {
+  const what = [kept.removed && `${kept.removed} entry(ies) whose line the text no longer has are still stored`, kept.changed && `${kept.changed} entry(ies) keep their earlier detail`,
+    kept.not_in_page && `${kept.not_in_page} stored entry(ies) that the text lacks were left out of it`].filter(Boolean);
+  return { ...kept,
+    warning: `The page is saved, but not every stored timeline entry of ${row.slug} could be matched: ${what.join('; ')}. The usual cause is a timeline table that lost its key.`,
+    fix: readFix('Shows, read-only, whether a main table lost its key or another rule (table_rules). If it did, gbrain repair table-rules on the brain host previews the repair.', { argv: ['gbrain', 'doctor', '--json'] }) };
 }
 
 /** GST-3064: the private fact rows the owner's own remote write left out or reworded, kept as stored. Counts only. */

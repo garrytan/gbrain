@@ -104,6 +104,18 @@ for (const kind of testBackends()) {
       expect(segmentedPassWork.bytes).toBeLessThanOrEqual(bodyBytes);
     }, 300_000);
 
+    test('a bullet whose row the table repair numbered is carried over with the detail the large page has', async () => {
+      const snapshot = (await engine.readPageSnapshot(SLUG, { sourceId: 'default' }))!;
+      const summary = 'Met acme-example about item 3 and the widget plan';
+      const [row] = await engine.executeRaw<{ id: number }>("UPDATE timeline_entries SET detail='Older detail.', created_at='1970-01-01 00:00:00+00' WHERE page_id=$1 AND summary=$2 RETURNING id", [snapshot.page.id, summary]);
+      try {
+        const carried = await materializeTimeline(engine, { compiled_truth: 'A new truth.', timeline: '' }, SLUG, snapshot, 'editing', { section: 'omitted', drop: false, preserveOmitted: true });
+        expect(carried.materialized).toBe(KEPT_ROWS);
+        expect(carried.timeline).toContain(summary);
+        expect(carried.timeline).not.toContain('Older detail.');
+      } finally { await engine.executeRaw("UPDATE timeline_entries SET detail='', created_at=now() WHERE id=$1", [row!.id]); }
+    }, 300_000);
+
     test('while the prior view is alive the heap holds no copy of the prior timeline', async () => {
       const parsed = parseMarkdown(page(DROPPED, BULLETS - DROPPED), SLUG);
       const warm = (await engine.readPageSnapshot(SLUG, { sourceId: 'default' }))!;

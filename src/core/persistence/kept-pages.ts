@@ -17,6 +17,8 @@ import { folderRestrictedSql, originAllowedSql, privacyAliasSql, privacyPartSql 
 import { ContentHashStream } from '../page-body/content-hash-stream.ts';
 import type { PageInput } from '../types.ts';
 import { contentHash } from '../utils.ts';
+import { dropSetAsideOfErased, dropSetAsideOfSource, renumberSetAside } from '../set-aside.ts';
+import { dropRowsPagesLost, lostValue } from '../table-rules.ts';
 import { raisePageLabelGuard } from '../trust/page-write.ts';
 import { opError } from '../ops/contract.ts';
 import { CREATED_SQL } from '../engine-sql/facts-purge.ts';
@@ -139,13 +141,16 @@ const copyKeySql = (k: string) => `(${k}.source_id || '/' || ${k}.slug || ' ' ||
  */
 export async function dropKeptPages(tx: Sql, sourceId: string, which: { slugs?: readonly string[]; pageIds?: readonly number[]; ids?: readonly number[]; rowsOf?: { slugs: readonly string[]; pageIds: readonly number[] } }): Promise<{ copies: number; rows: number; files: DroppedFile[]; dropped: string[]; cut: string[] }> {
   const slugs = which.slugs ?? [], pageIds = which.pageIds ?? [];
-  const dropped = await tx.executeRaw<{ id: number; key: string }>(`SELECT k.id, ${copyKeySql('k')} AS key FROM kept_pages k WHERE ${keptAnywhereSql('k', '$1', '$2::text[]', '$3::bigint[]')} OR k.id = ANY($4::bigint[]) FOR UPDATE`,
+  const dropped = await tx.executeRaw<{ id: number; page_id: number; key: string }>(`SELECT k.id, k.page_id, ${copyKeySql('k')} AS key FROM kept_pages k WHERE ${keptAnywhereSql('k', '$1', '$2::text[]', '$3::bigint[]')} OR k.id = ANY($4::bigint[]) FOR UPDATE`,
     [sourceId, [...slugs], [...pageIds], [...which.ids ?? []]]), gone = dropped.map(row => Number(row.id));
   const files = !gone.length ? [] : await tx.executeRaw<DroppedFile & { needed: boolean }>(`SELECT r.data->>'storage_path' AS path, r.data->'metadata' AS metadata, r.data->>'content_hash' AS content_hash,
       EXISTS (SELECT 1 FROM files f WHERE f.storage_path = r.data->>'storage_path')
       OR EXISTS (SELECT 1 FROM kept_page_rows o WHERE o.tbl = 'files' AND o.kept_id <> ALL($1::bigint[]) AND o.data->>'storage_path' = r.data->>'storage_path') AS needed FROM kept_page_rows r WHERE r.kept_id = ANY($1::bigint[]) AND r.tbl = 'files'
     AND r.data->>'storage_path' <> ''`, [gone]);
   if (gone.length) await tx.executeRaw('DELETE FROM kept_pages WHERE id = ANY($1::bigint[])', [gone]);
+  const erased = [...new Set([...pageIds, ...which.rowsOf?.pageIds ?? [], ...dropped.map(copy => Number(copy.page_id))])].filter(id => id > 0);
+  await dropRowsPagesLost(tx, erased);
+  await dropSetAsideOfErased(tx, [...erased, ...gone.map(id => -id)]);
   await passOn(tx, files.filter(file => file.needed));
   const from = which.rowsOf ?? { slugs, pageIds };
   const rows = from.slugs.length || from.pageIds.length ? await tx.executeRaw<{ key: string }>(`DELETE ${KEPT_FROM_PAGES_SQL} RETURNING (SELECT ${copyKeySql('k')} FROM kept_pages k WHERE k.id = kept_id) AS key`, keptFromPagesParams(sourceId, from.slugs, from.pageIds)) : [];
@@ -199,6 +204,7 @@ export async function dropReplayedCopies(tx: Sql, sourceId: string, purge: { slu
 
 /** A deleted source takes its sentences and events out of the copies of other sources; its own copies go with its row. */
 export async function dropKeptFromSource(tx: Sql, sourceId: string): Promise<void> {
+  await dropSetAsideOfSource(tx, sourceId);
   await tx.executeRaw(`DELETE FROM kept_page_rows r WHERE ${Object.entries(OTHER_PAGES).map(([tbl, columns]) => `(r.tbl = '${tbl}' AND (${columns.map(column => `starts_with(r.data->'named'->>'${column}', $1)`).join(' OR ')}))`).join(' OR ')}`, [`${sourceId}/`]);
 }
 
@@ -249,14 +255,14 @@ export async function readKeptRows(engine: Sql, id: number): Promise<Record<stri
   return out;
 }
 
-/** Inserts the copied rows of `tbl` with `set` laid over each; columns the table has gained since keep their default. Returns the new `returning` values. */
+/** Inserts the copied rows of `tbl` with `set` laid over each; columns the table has gained since keep their default, and one the copied row lost with its table's default gets what the repair gives it (table-rules.ts). Returns the new `returning` values. */
 async function putRows(tx: Sql, keptId: number, tbl: string, set: Record<string, unknown>, opts: { omit?: readonly string[]; where?: string; data?: string; order?: string; returning?: string } = {}): Promise<unknown[]> {
   const data = opts.data ?? 'k.data || $2::text::jsonb', where = `k.kept_id = $1 AND k.tbl = '${tbl}'${opts.where ? ` AND ${opts.where}` : ''}`;
-  const columns = (await tx.executeRaw<{ name: string }>(`SELECT quote_ident(a.attname) AS name FROM pg_attribute a WHERE a.attrelid = '${tbl}'::regclass AND a.attnum > 0 AND NOT a.attisdropped
+  const columns = (await tx.executeRaw<{ name: string; raw: string }>(`SELECT quote_ident(a.attname) AS name, a.attname AS raw FROM pg_attribute a WHERE a.attrelid = '${tbl}'::regclass AND a.attnum > 0 AND NOT a.attisdropped
     AND a.attgenerated = '' AND a.attname <> ALL($2::text[]) AND EXISTS (SELECT 1 FROM kept_page_rows k WHERE k.kept_id = $1 AND k.tbl = '${tbl}' AND k.data ? a.attname) ORDER BY a.attnum`,
-  [keptId, [...opts.omit ?? []]])).map(row => row.name);
+  [keptId, [...opts.omit ?? []]])).map(({ name, raw }) => { const lost = lostValue(tbl, raw); return { name, value: lost ? `coalesce(r.${name}, ${lost})` : `r.${name}` }; });
   if (!columns.length) return [];
-  return (await tx.executeRaw<{ value: unknown }>(`INSERT INTO ${tbl} (${columns.join(', ')}) SELECT ${columns.map(name => `r.${name}`).join(', ')}
+  return (await tx.executeRaw<{ value: unknown }>(`INSERT INTO ${tbl} (${columns.map(column => column.name).join(', ')}) SELECT ${columns.map(column => column.value).join(', ')}
     FROM kept_page_rows k, jsonb_populate_record(NULL::${tbl}, ${data}) r WHERE ${where} ORDER BY ${opts.order ?? 'k.id'} ON CONFLICT DO NOTHING RETURNING ${opts.returning ?? 'NULL'} AS value`, [keptId, JSON.stringify(set)])).map(row => row.value);
 }
 
@@ -408,6 +414,7 @@ export async function putKeptPageBack(tx: BrainEngine, keptId: number, slug: str
   if (!back) throw new Error(`The copy ${keptId} did not come back, so nothing was changed.`);
   await tx.executeRaw('UPDATE pages SET content_hash = $2 WHERE id = $1', [pageId, back.page.body_storage === 'segmented' ? await rehashSegments(tx, pageId, back.page, back.tags) : contentHash({ ...back.page, tags: back.tags })]);
   await tx.executeRaw('UPDATE kept_pages SET restored_at = now(), page_id = $2 WHERE id = $1', [keptId, pageId]);
+  await renumberSetAside(tx, { id: keptId, page_id: Number(kept.page_id) }, pageId);
   await tx.executeRaw(`DELETE FROM kept_page_rows WHERE kept_id = $1 AND tbl = 'now_at' AND (data->>'page')::bigint = $2::bigint`, [keptId, pageId]);
   await tx.executeRaw(`INSERT INTO kept_page_rows (kept_id, tbl, data) VALUES ($1, 'now_at', jsonb_build_object('page', $2::bigint, 'slug', $3::text))`, [keptId, pageId, slug]);
   await followRename(tx, pageId);

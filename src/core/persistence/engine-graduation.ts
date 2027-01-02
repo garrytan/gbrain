@@ -55,6 +55,7 @@ import {
   dropGraduationFence, graduationFenceStatus, installGraduationFence, readGraduationRow, setSourceState, setTargetState,
   withGraduationRun,
 } from './graduation-schema.ts';
+import { copySetAsideRows } from '../set-aside.ts';
 import { assertRelationSet, copyOrder, fkClosure, GRADUATION_INVENTORY } from './graduation-inventory.ts';
 import { CHUNK_FTS_SEED_CONFIG_KEYS } from '../search/chunk-fts-config.ts';
 import { VECTOR_HALFVEC_SEED_CONFIG_KEYS } from '../search/vector-halfvec-index.ts';
@@ -848,6 +849,8 @@ async function stepCopy(run: Run): Promise<void> {
     await boundary(run, 'table_copied', { relation: entry.relation });
   }
   await run.deps.copySequences(engines, { runId: run.m.runId });
+  const setAside = await copySetAsideRows(run.source!, run.main!, run.m.runId);
+  if (setAside) progress(run, { phase: 'copy', message: `${setAside} row(s) an earlier repair set aside carried over (gbrain_repair.set_aside)` });
   phase(run, 'indexes');
   await run.deps.buildDeferredIndexes(run.ddl!, { runId: run.m.runId, log: line => progress(run, { phase: 'index', message: line }) });
   const disabled = run.m.tables.filter(t => t.disabledTriggers).map(t => t.relation);

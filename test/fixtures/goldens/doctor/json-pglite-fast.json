@@ -130,6 +130,44 @@
           },
           {
             "budget_ms": "<volatile>",
+            "check": "table_rules",
+            "code": "doctor_alert_unknown",
+            "fix": {
+              "actor": "agent",
+              "argv": [
+                "gbrain",
+                "doctor",
+                "--only",
+                "table_rules",
+                "--budget-ms",
+                "0",
+                "--json",
+                "--brain",
+                "host"
+              ],
+              "command": "gbrain doctor --only table_rules --budget-ms 0 --json --brain host",
+              "consent": [],
+              "docs": "https://github.com/garrytan/gbrain/blob/master/docs/guides/troubleshooting.md#doctor-alert",
+              "next": "run",
+              "requires_exclusive": false,
+              "verify": {
+                "argv": [
+                  "gbrain",
+                  "doctor",
+                  "--only",
+                  "table_rules",
+                  "--json",
+                  "--brain",
+                  "host"
+                ]
+              },
+              "why": "Measures only this check now, with no overall budget; read-only."
+            },
+            "message": "table_rules did not run (the database checks did not run, or this tier or report skips it), so its health is unknown, not clear. Measure it with gbrain doctor --only table_rules --budget-ms 0 --json --brain host, run the full tier (gbrain doctor --alert --tier standard --json) or raise the alert budget (--budget-ms).",
+            "reason": "not_run"
+          },
+          {
+            "budget_ms": "<volatile>",
             "check": "persistence_terminal_failures",
             "code": "doctor_alert_unknown",
             "fix": {

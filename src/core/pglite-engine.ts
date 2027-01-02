@@ -1340,6 +1340,7 @@ export class PGLiteEngine implements BrainEngine {
       }
       const { applied } = await runMigrations(this);
       if (applied > 0) process.stderr.write(`  ${applied} migration(s) applied\n`);
+      await (await import('./table-rules.ts')).repairTableRulesOnInit(this); // engine-dynamic-import-ok: initSchema only
     });
     await registerManagedFilesystemEngine(this, this._savedConfig?.database_path);
   }

@@ -91,6 +91,7 @@ import { renameIdentityRepair, RENAME_IDENTITY_CONSENT_TEXT } from './rename-ide
 import { slugSpellingRepair, SLUG_SPELLING_CONSENT_TEXT } from './slug-spelling.ts';
 import { overwrittenEditsRepair } from './overwritten-edits.ts';
 import { missingTablesRepair } from './missing-tables.ts';
+import { tableRulesRepair } from './table-rules.ts';
 import { urlCloneFencesRepair } from './url-clone-fences.ts';
 import { segmentedMirrorRepair } from './segmented-mirror.ts';
 import { segmentedTilingRepair } from './segmented-tiling.ts';
@@ -654,6 +655,13 @@ const SPECS: Record<RepairKind, Omit<RepairKindSpec, 'kind'>> = {
       + 'has (#6911), so the coordinated purge and search caching work again. A missing table that holds user data is listed for a restore, never '
       + 'recreated. DDL only (IF NOT EXISTS), no journal admission. The preview prints a hash; --apply --expect <hash> recreates exactly that set. '
       + 'Runs only when named; never on upgrade. Brain-wide.',
+  },
+  'table-rules': {
+    handler: tableRulesRepair, embeds: 'none', checks: ['table_rules'],
+    summary: 'Give a main table (pages, chunks, links, tags, raw data, timeline, versions, files, facts, takes) back what it lost when it was copied and swapped by hand: '
+      + 'its primary key, its number and time defaults, NOT NULL and its links to other tables. Rows without a number get one. No row is deleted: rows of a page that no longer exists, and timeline entries '
+      + 'that had been taken out of their page, go into gbrain_repair.set_aside, where no reader looks. One transaction per table, with a count before and after; saving waits meanwhile. '
+      + 'Every upgrade does this by itself. No journal admission. Brain-wide.',
   },
   'url-clone-fences': {
     handler: urlCloneFencesRepair, embeds: 'none', checks: [], explicit_only: true, preview_bound: true, consent: 'destructive',

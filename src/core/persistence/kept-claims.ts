@@ -9,6 +9,7 @@ import { mirrorDetailSql } from '../engine-sql/timeline.ts';
 import { escapeFenceCell } from '../fence-shared.ts';
 import { dropPurgedFenceRows } from '../facts/purge-overlay.ts';
 import { reasonNeedle } from '../facts/purge-verify.ts';
+import { hasSetAside, setAsideOfSourceSql } from '../set-aside.ts';
 
 type Sql = Pick<BrainEngine, 'executeRaw'>;
 
@@ -121,6 +122,7 @@ async function cutSegments(tx: Sql, keptId: number, needles: readonly string[]):
  * text wherever a copy quotes it. The purge's tombstones must be written first. Returns the copied rows it changed or removed.
  */
 export async function redactKeptClaims(tx: BrainEngine, sourceId: string, claims: readonly string[]): Promise<number> {
+  await redactSetAside(tx, sourceId, claims);
   if (!claims.length || !(await tx.executeRaw('SELECT 1 FROM kept_pages WHERE source_id = $1 LIMIT 1', [sourceId])).length) return 0;
   const needles = needleForms(claims);
   const removed = await tx.executeRaw<{ kept_id: number }>(`DELETE FROM kept_page_rows r USING kept_pages k WHERE k.id = r.kept_id AND k.source_id = $1 AND r.tbl IN ('facts', 'takes', 'erased_claims')
@@ -149,9 +151,33 @@ export async function redactKeptClaims(tx: BrainEngine, sourceId: string, claims
   return changed;
 }
 
+const SET_ASIDE_CLAIM = "COALESCE(s.row_data->>'fact', s.row_data->>'claim', s.row_data->>'summary')";
+/** The rows a repair set aside (set-aside.ts) that state one of the claims, for the redaction and the receipt. */
+export const setAsideClaimsSql = (claims: readonly string[]) => ({
+  sql: `SELECT s.id, s.row_data FROM gbrain_repair.set_aside s WHERE ${setAsideOfSourceSql('$1')}
+    AND (gbrain_fact_fingerprint(${SET_ASIDE_CLAIM}) IN (SELECT gbrain_fact_fingerprint(c) FROM unnest($2::text[]) AS c) OR ${statesSql('s.row_data::text', '$3')})`,
+  params: (sourceId: string) => [sourceId, [...claims], searched(needleForms(claims).map(likeJson))],
+});
+
+/** Takes purged claims out of the rows a repair set aside: a fact, take, entry or chunk that states one goes, every other row keeps the rest of its words. */
+export async function redactSetAside(tx: Sql, sourceId: string, claims: readonly string[]): Promise<number> {
+  if (!claims.length || !await hasSetAside(tx)) return 0;
+  const { sql, params } = setAsideClaimsSql(claims), needles = needleForms(claims);
+  const gone = await tx.executeRaw(`DELETE FROM gbrain_repair.set_aside d USING (${sql}) f WHERE d.id = f.id AND (d.table_name = 'content_chunks'
+    OR gbrain_fact_fingerprint(${SET_ASIDE_CLAIM.replaceAll('s.', 'd.')}) IN (SELECT gbrain_fact_fingerprint(c) FROM unnest($2::text[]) AS c)) RETURNING 1`, params(sourceId));
+  const rest = await tx.executeRaw<{ id: string; row_data: Record<string, unknown> }>(sql, params(sourceId));
+  for (const row of rest) {
+    const next = Object.fromEntries(Object.entries(row.row_data).map(([name, value]) => [name, /embedding|vector/.test(name) ? null : cutClaimsDeep(value, needles)]));
+    await tx.executeRaw('UPDATE gbrain_repair.set_aside SET row_data = $2::text::jsonb WHERE id = $1::text::bigint', [String(row.id), JSON.stringify(next)]);
+  }
+  return gone.length + rest.length;
+}
+
 /** Removes from the copies the timeline entries linked to purged facts, as the purge does in the live timeline: their wording can differ from the claim's. */
 export async function dropKeptLinkedEntries(tx: Sql, sourceId: string, factIds: readonly number[]): Promise<number> {
   const details = mirroredFactTimelineDetails(factIds);
+  if (details.length && await hasSetAside(tx)) await tx.executeRaw(`DELETE FROM gbrain_repair.set_aside s WHERE ${setAsideOfSourceSql('$1')} AND s.table_name = 'timeline_entries'
+    AND strpos(s.row_data->>'detail', 'fact_id=') > 0 AND ${mirrorDetailSql("s.row_data->>'detail'")} = ANY($2::text[])`, [sourceId, details]);
   return !details.length ? 0 : (await tx.executeRaw(`DELETE FROM kept_page_rows r USING kept_pages k WHERE k.id = r.kept_id AND k.source_id = $1 AND r.tbl = 'timeline_entries'
     AND strpos(r.data->>'detail', 'fact_id=') > 0 AND ${mirrorDetailSql("r.data->>'detail'")} = ANY($2::text[]) RETURNING 1`, [sourceId, details])).length;
 }

@@ -19,7 +19,8 @@
  * as `gbrain: purge fact <hash8>`; verification then probes each store.
  */
 
-import { dropKeptLinkedEntries, listKeptStatements, redactKeptClaims, type KeptCopyRef, type KeptStatement } from '../persistence/kept-claims.ts';
+import { dropKeptLinkedEntries, listKeptStatements, redactKeptClaims, redactSetAside, type KeptCopyRef, type KeptStatement } from '../persistence/kept-claims.ts';
+import { SET_ASIDE } from '../set-aside.ts';
 import { closeKeptDerived } from '../persistence/kept-pages.ts';
 import { assertPreviewNamed } from '../persistence/purge-params.ts';
 import { randomUUID } from 'node:crypto';
@@ -876,6 +877,7 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
       const answers = await discardAnswersOfClaim(tx, p.sourceId, current.fact, pageIds);
       const ledger = await (await import('../generations/ledger-scrub.ts')).scrubGenerationLedger(tx, p.sourceId, { needles: [current.fact] });
       prose = versions.prose;
+      const setAside = await redactSetAside(tx, p.sourceId, [current.fact]);
       const keptRows = await redactKeptClaims(tx, p.sourceId, [current.fact]) + await dropKeptLinkedEntries(tx, p.sourceId, ids);
       await closeKeptDerived(tx, [...ids.map(id => ({ table: 'facts', id })), ...plan.takes.map(t => ({ table: 'takes', id: t.id })), ...plan.derived.rows]);
       const segments = await purgeSegmentStorage(tx, p.sourceId, current.fact, plan, [...new Set([...bodies.segmented, ...versions.segmentedPages])],
@@ -892,7 +894,7 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
         targets: pages.map(page => ({ slug: page.slug, page_id: Number(page.id), revision: page.knowledge_revision })) })]);
       counts = { facts, takes, mirrored_timeline_entries: mirroredTimeline.timelineIds.length, chunks, page_versions: versions.redacted, pages: rewritten.length, persistence_requests: intents, persistence_effects: effectReasons,
         reason_purge_tombstones: reasonTombstones,
-        query_cache: cache, decide_review: review + mirroredTimeline.trustProposals.length, open_loops: loops, take_proposals: proposals, core_edit_notices: notices, model_batch_items: answers, kept_page_rows: keptRows, ...ledger,
+        query_cache: cache, decide_review: review + mirroredTimeline.trustProposals.length, open_loops: loops, take_proposals: proposals, core_edit_notices: notices, model_batch_items: answers, kept_page_rows: keptRows, ...(setAside ? { [SET_ASIDE]: setAside } : {}), ...ledger,
         write_gate_holds: holdIds.length, write_gate_receipts: gateReceipts + mirroredTimeline.gateReceipts.length, page_segment_texts: segments.texts, page_segment_derivations: bodies.derivations,
         page_body_stagings: segments.stagings, page_body_staging_parts: segments.parts, persistence_requests_cancelled: segments.cancelled,
         derived_hidden: Object.values(derived.hidden).reduce((a, b) => a + b, 0) };

@@ -1652,6 +1652,7 @@ test/sync-waiver-run-imports.test.ts
 test/sync-working-tree-sparse-checkout.test.ts
 test/sync-written-drift-hold-14929.test.ts
 test/synthesis-refresh-hold-13989.test.ts
+test/table-rules.test.ts
 test/tags-versions-parity.test.ts
 test/take-resolution-survives-publish.test.ts
 test/take-vector-resize-resume-12857.test.ts

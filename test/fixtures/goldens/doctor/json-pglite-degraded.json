@@ -1396,6 +1396,14 @@
         {
           "category": "meta",
           "elapsed_ms": "<volatile>",
+          "message": "The main tables have their keys, defaults and links.",
+          "name": "table_rules",
+          "priority": "p0",
+          "status": "ok"
+        },
+        {
+          "category": "meta",
+          "elapsed_ms": "<volatile>",
           "message": "Every function this gbrain's schema defines has its body",
           "name": "schema_function_bodies",
           "priority": "hygiene",

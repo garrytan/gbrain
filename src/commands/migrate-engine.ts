@@ -43,6 +43,7 @@ import { announceLeftBehind, assertReadRulesCanMove, copyDeletedAt, copySlugHist
 import { assertCopyUnchanged, assertTakesCanMove, changedSinceCopied, clearCopyRun, COPY_RUN_KEY, copyTakesAndSwitch, emptyRefilledTables, markCopyRun, occupiedTargetTable, pageDigest, purgeCount, resumeConflict, takesSummary, type MigrateTakesResult } from './migrate-takes.ts';
 import { clearTargetKeepingCopy } from './migrate-force.ts';
 import { copyMigrationSources } from './migrate-sources.ts';
+import { copySetAsideRows } from '../core/set-aside.ts';
 export { copyMigrationSources };
 import {
   copyMigrationFiles,
@@ -1150,7 +1151,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
   let loopSuppressionsResult: MigrateSimpleTableResult = { copied: 0, failed: [], table_missing: true };
   let takesResult: MigrateTakesResult | null = null;
   let filesResult: MigrateSimpleTableResult = { copied: 0, failed: [], table_missing: true };
-  let loopRowsFailed = 0, filesRowsFailed = 0, keptCopied = 0, projectionsFailed = 0, configSwitched = false, copyFinished = false;
+  let loopRowsFailed = 0, filesRowsFailed = 0, keptCopied = 0, setAsideCopied = 0, projectionsFailed = 0, configSwitched = false, copyFinished = false;
   let configResult: { copied: number; skipped: string[] } = { copied: 0, skipped: [] };
   try {
     await announceLeftBehind(sourceEngine);
@@ -1227,6 +1228,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
     progress.finish();
     filesRowsFailed = reportFileRowFailures(filesResult, opts);
     keptCopied = await copyMigrationKeptPages(sourceEngine, targetEngine);
+    setAsideCopied = await copySetAsideRows(sourceEngine, targetEngine, manifest!.run ?? manifest!.started_at);
     if (factsResult.failed.length > 0) {
       console.error(`\n${factsResult.failed.length} fact row(s) FAILED to copy:`);
       for (const f of factsResult.failed.slice(0, 10)) {
@@ -1344,6 +1346,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
   loopsRow('loop suppressions', loopSuppressionsResult);
   summaryRow('files', formatFilesSummaryDetail(filesResult));
   if (keptCopied) summaryRow('deleted-page copies', String(keptCopied));
+  if (setAsideCopied) summaryRow('set-aside rows', `${setAsideCopied} (gbrain_repair.set_aside)`);
   summaryRow('config rows', configResult.skipped.length > 0
     ? `${configResult.copied} (skipped engine-local: ${configResult.skipped.join(', ')})`
     : String(configResult.copied));

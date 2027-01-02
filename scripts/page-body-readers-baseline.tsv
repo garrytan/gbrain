@@ -922,6 +922,7 @@ src/core/timeline-extract.ts	retractCoordinated	sql	STREAM
 src/core/timeline-extract.ts	retractRemovedTimelineEntries	field	STREAM	
 src/core/timeline-extract.ts	retractRemovedTimelineEntries	sql	STREAM	
 src/core/timeline-extract.ts	retractStoredPage	field	STREAM	
+src/core/timeline-extract.ts	unkeyedTimelineRowsTakenOut	sql	INLINE	inline pages only (body_storage = 'inline'); a segmented page goes through segmentedTimelineText in the same function
 src/core/timeline-order.ts	orderTimeline	field	SEGW	pure text core; its only caller (repair/timeline-order.ts) passes inline pages
 src/core/timeline-write-through.ts	writeTimelineEntryThrough	field	SEGW	assertInlineBody before the file or row is touched
 src/core/timeline-write-through.ts	writeTimelineEntryThrough	sql	SEGW	assertInlineBody before the file or row is touched

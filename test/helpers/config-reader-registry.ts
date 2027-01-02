@@ -29,6 +29,7 @@ export const INTERNAL_CONFIG_STATE: readonly InternalConfigState[] = [
   { key: 'dedupe.exa_spent_usd', reason: 'the running total gbrain dedupe --exa has paid Exa (entities/evidence/exa.ts); the total cap dedupe.exa_total_cap_usd is checked against it' },
   { key: 'dedupe.exa_cache.', prefix: true, reason: 'one cached Exa answer per query hash (entities/evidence/exa.ts), so a query is never paid for twice' },
   { key: 'dedupe.auto.', prefix: true, reason: 'the per-class switch gbrain dedupe auto --off/--on writes (entities/evidence/auto.ts, dedupe.auto.c2 and dedupe.auto.c7); planAutoLinks reads it' },
+  { key: 'table_rules.tried_at', reason: 'when initSchema last tried to give a main table its lost rules back (table-rules.ts); it waits a day before it tries again' },
   { key: 'version', reason: 'schema version stamp written by migrate.ts' },
   { key: 'code_graph.pending.', prefix: true, reason: 'one mark per stored code page whose call graph the database refused (core/code-chunks.ts), so the next import writes the graph; written and removed only by imports and repair-jsonb' },
   { key: 'correct.lease.', prefix: true, reason: 'the per-rule and per-connection leases correct, gbrain rules approve and retire hold while they write (rules/correct.ts); a lease older than five minutes is taken over' },

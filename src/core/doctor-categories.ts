@@ -630,6 +630,7 @@ export const META_CHECK_NAMES: ReadonlySet<string> = new Set([
   'schema_function_bodies',
   // #6911: tables the applied migrations created that are missing (repair missing-tables recreates rebuildable caches).
   'schema_missing_tables',
+  'table_rules',
   'schema_pack_active',
   'schema_pack_consistency',
   'schema_pack_source_drift',
@@ -694,6 +695,7 @@ export const PAGE_CHECK_LEVELS: ReadonlyMap<string, 'warn' | 'fail'> = new Map([
   ['connection', 'fail'],
   ['schema_version', 'warn'],
   ['schema_missing_tables', 'fail'],
+  ['table_rules', 'fail'],
   ['minions_migration', 'warn'],
   ['persistence_terminal_failures', 'warn'],
   ['persistence_write_stall', 'warn'],
