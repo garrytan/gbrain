@@ -6,6 +6,7 @@
  */
 
 import { listRecipes, getRecipe } from '../core/ai/recipes/index.ts';
+import { embeddingDimsForModel } from '../core/ai/model-resolver.ts';
 import { configureGateway, embedOne, isAvailable as gwIsAvailable, chat as gwChat } from '../core/ai/gateway.ts';
 import { buildGatewayConfig } from '../core/ai/build-gateway-config.ts';
 import { probeOllama, probeLMStudio } from '../core/ai/probes.ts';
@@ -241,7 +242,7 @@ async function runTest(args: string[]): Promise<void> {
     // null on first-time install, matching the old behavior for that case).
     const baseGatewayConfig = cfg ? buildGatewayConfig(cfg) : { env: { ...process.env } };
     if (tpArg === 'embedding') {
-      const dims = recipe?.touchpoints.embedding?.default_dims ?? 1536;
+      const dims = recipe?.touchpoints.embedding ? embeddingDimsForModel(recipe, modelId) : 1536;
       configureGateway({
         ...baseGatewayConfig,
         embedding_model: modelArg,
@@ -254,7 +255,6 @@ async function runTest(args: string[]): Promise<void> {
         chat_model: modelArg,
       });
     }
-    void modelId; // intentionally unused but preserved for readability
   }
 
   if (!gwIsAvailable(tpArg)) {
