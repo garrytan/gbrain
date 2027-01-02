@@ -272,8 +272,8 @@ export const repairedMarker = (tier: TrustTier): TrustTier | null => compareTrus
 
 const ACTION_NAMES: Record<OwnerPageIntent['mode'], string> = { confirm: 'its confirmation', revert: 'the revert', repair_marker: 'the marker repair', restore_provenance: 'the provenance restore',
   write_labels: 'the label change', claim_origin: 'the confirmation of its fact' };
-/** GST-2518: the keys an owner page intent may write as labels. */
-const LABEL_KEYS = ['visibility', 'access', 'confidentiality', 'readable_by'];
+/** GST-2518: the keys an owner page intent may write as labels; the last three keep a page from being read by a model. */
+const LABEL_KEYS = ['visibility', 'access', 'confidentiality', 'readable_by', 'facts_backstop', 'extract_atoms', 'conversation_parseable'];
 
 /**
  * GST-2518: writes `input.labels` on the page at the revision the owner saw, with the page at most at `tier` and its

@@ -29,14 +29,14 @@ type Sealed = Place & { in_pieces: boolean };
 export const sealedOf = (tx: BrainEngine, ids: number[]): Promise<Sealed[]> => tx.executeRaw<Sealed>("SELECT id, slug, source_id AS source, body_storage = 'segmented' AS in_pieces FROM pages WHERE id = ANY($1::int[]) AND deleted_at IS NULL AND text_projection_revision = knowledge_revision ORDER BY id FOR UPDATE", [ids]);
 export const sealAgain = (tx: BrainEngine, page: Sealed): Promise<void> => (page.in_pieces ? tx.sealSegmentedPage(page.id) : sealPageTextProjection(tx, page.slug, page.source));
 
-/** The mark alone, on the row: a deleted page and one that is stored in pieces take it too. */
-export async function closePages(engine: BrainEngine, ids: number[]): Promise<void> {
+/** The mark alone (or `marks`), on the row: a deleted page and one that is stored in pieces take it too. */
+export async function closePages(engine: BrainEngine, ids: number[], marks: Record<string, unknown> = { visibility: 'private' }): Promise<void> {
   for (let at = 0; at < ids.length; at += AT_ONCE) {
     const some = ids.slice(at, at + AT_ONCE);
     await writeRows(engine, async tx => {
-      const open = (await tx.executeRaw<{ id: number }>("SELECT id FROM pages WHERE id = ANY($1::int[]) AND frontmatter->>'visibility' IS DISTINCT FROM 'private' ORDER BY id FOR UPDATE", [some])).map(p => p.id);
+      const open = (await tx.executeRaw<{ id: number }>("SELECT id FROM pages WHERE id = ANY($1::int[]) AND NOT COALESCE(frontmatter, '{}'::jsonb) @> $2::text::jsonb ORDER BY id FOR UPDATE", [some, JSON.stringify(marks)])).map(p => p.id);
       const sealed = await sealedOf(tx, open);
-      await tx.executeRaw(`UPDATE pages SET frontmatter = COALESCE(frontmatter, '{}'::jsonb) || '{"visibility": "private"}'::jsonb WHERE id = ANY($1::int[])`, [open]);
+      await tx.executeRaw("UPDATE pages SET frontmatter = COALESCE(frontmatter, '{}'::jsonb) || $2::text::jsonb WHERE id = ANY($1::int[])", [open, JSON.stringify(marks)]);
       for (const page of sealed) await sealAgain(tx, page);
     });
   }

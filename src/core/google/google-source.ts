@@ -31,6 +31,7 @@ import { connectorDryRunResult } from '../connectors/api-source.ts';
  * sources.config, which stores only the account pointer.
  */
 
+import { existsSync, readFileSync } from 'node:fs';
 import { relative } from 'node:path';
 
 import type { BrainEngine } from '../engine.ts';
@@ -48,7 +49,8 @@ import { closePages } from '../brain-copy/bring-close.ts';
 import { LockStolenError } from '../db-lock.ts';
 import { readPageTrustState, writePageLabels } from '../trust/page-handlers.ts';
 import { canHandOver, keptApart, storedConnectorPage } from '../connectors/fence-carry.ts';
-import { serializePageToMarkdown } from '../markdown.ts';
+import { parseMarkdownHead, serializePageToMarkdown } from '../markdown.ts';
+import { resolvePageWriteTarget } from '../write-through.ts';
 import { emptyGoogleState as emptyState, googleStateFile, importRendered, isUsageLimit, loadPrivateSenders, markPartial, myAddressSet, readGoogleState, writeGoogleState, type ActivePack, type GoogleSyncDeps, type GoogleSyncSummary } from './sweep-shared.ts';
 import { ownerAddressSet } from './loops-owner-addresses.ts';
 import { sourceSpeakerOwnerStamp } from '../identity/speaker-owner.ts';
@@ -65,7 +67,7 @@ import {
   type GmailReader,
 } from './google-clients.ts';
 import { GbrainioGmailReader } from './gbrainio-gmail.ts';
-import { applyTierFrontmatter, classifyThreadTier, entryHash, isPrivateThread, type IngestTier, type PrivateSenders } from './ingest-tiers.ts';
+import { applyTierFrontmatter, classifyThreadTier, entryHash, hasPrivatePageMarks, isPrivateThread, PRIVATE_PAGE_MARKS, type IngestTier, type PrivateSenders } from './ingest-tiers.ts';
 import { renderThreadPage, threadRelPath } from './google-render.ts';
 import { gmailRedactionOn, redactThreadBodies } from './gmail-redact.ts';
 import {
@@ -802,13 +804,12 @@ async function retierPrivatePages(g: GmailSweep): Promise<'aborted' | void> {
   if (list.hashes.length === banked.size && list.hashes.every((h) => banked.has(h))) return;
   const addresses = [...list.addresses].filter((a) => !banked.has(entryHash(a)));
   const domains = [...list.domains].filter((d) => !banked.has(entryHash('@' + d)));
-  let rows: Array<{ slug: string; source_path: string | null; tid: string | null; is_private: boolean; own: boolean }> = [];
+  let rows: Array<{ slug: string; source_path: string | null; tid: string | null; settled: boolean; own: boolean }> = [];
   if (addresses.length > 0 || domains.length > 0) {
     rows = (await deps.engine.executeRaw<Omit<(typeof rows)[number], 'own'>>(
-      `SELECT slug, source_path, frontmatter->>'thread_id' AS tid, COALESCE(frontmatter->>'visibility', '') = 'private' AS is_private FROM pages
+      `SELECT slug, source_path, frontmatter->>'thread_id' AS tid, COALESCE(frontmatter->>'visibility', '') = 'private' AND COALESCE(frontmatter->>'extract_atoms', '') = 'false'
+              AND COALESCE(frontmatter->>'facts_backstop', '') = 'false' AS settled FROM pages
         WHERE source_id = $1 AND deleted_at IS NULL
-          AND NOT (COALESCE(frontmatter->>'visibility', '') = 'private' AND COALESCE(frontmatter->>'extract_atoms', '') = 'false'
-                   AND COALESCE(frontmatter->>'facts_backstop', '') = 'false')
           AND jsonb_typeof(frontmatter->'participants') = 'array'
           AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(frontmatter->'participants') a
                        WHERE lower(a) = ANY($2::text[]) OR split_part(lower(a), '@', 2) = ANY($3::text[]))
@@ -819,32 +820,37 @@ async function retierPrivatePages(g: GmailSweep): Promise<'aborted' | void> {
     for (const row of rows) row.own = own.has(row.slug) && /^[A-Za-z0-9]{1,128}$/.test(row.tid ?? '');
   }
   const byThread = new Map<string, Array<{ slug: string; source_path: string | null }>>();
-  for (const r of rows) if (r.own) byThread.set(r.tid!, [...(byThread.get(r.tid!) ?? []), { slug: r.slug, source_path: r.source_path }]);
+  for (const r of rows) if (r.own && !r.settled) byThread.set(r.tid!, [...(byThread.get(r.tid!) ?? []), { slug: r.slug, source_path: r.source_path }]);
   let failed = 0;
   let limited = false;
   let failure: string | null = null;
   let rewritten = 0;
   let unsettled = 0;
-  // A page of somebody's own has the sender's words too. It gets the private mark and stays as it is otherwise, wherever it is and whatever was purged.
-  for (const { slug } of rows.filter((r) => !r.own && !r.is_private)) {
+  // A page of somebody's own has the sender's words too. It gets the marks of a private page and stays as it is otherwise, wherever it is and whatever was purged.
+  for (const { slug } of rows.filter((r) => !r.own)) {
     if (deps.opts.signal?.aborted) return 'aborted';
     try {
       const page = await readPageTrustState(deps.engine, deps.sourceId, slug);
       if (!page) continue;
-      let refused = 'the page could not be saved';
-      try {
-        await writePageLabels(deps.engine, { sourceId: deps.sourceId, slug, expectedRevision: page.revision, tier: page.tier, labels: { visibility: 'private' }, confirmation: { via: 'preview_hash' }, inFile: true });
-      } catch (e) {
-        if (e instanceof LockStolenError) throw e;
-        refused = e instanceof Error ? e.message : String(e);
+      if (!hasPrivatePageMarks(page.snapshot.page.frontmatter)) {
+        let refused = 'the page could not be saved';
+        try {
+          await writePageLabels(deps.engine, { sourceId: deps.sourceId, slug, expectedRevision: page.revision, tier: page.tier, labels: PRIVATE_PAGE_MARKS, confirmation: { via: 'preview_hash' }, inFile: true });
+        } catch (e) {
+          if (e instanceof LockStolenError) throw e;
+          refused = e instanceof Error ? e.message : String(e);
+        }
+        const after = await readPageTrustState(deps.engine, deps.sourceId, slug);
+        if (after && !hasPrivatePageMarks(after.snapshot.page.frontmatter)) {
+          // Its file has an edit that isn't in the brain yet, or the page can't be saved as it is, say. Who may read it doesn't wait for that.
+          await closePages(deps.engine, [after.pageId], PRIVATE_PAGE_MARKS);
+          deps.log(`[google] ${slug} is private now in this brain, but its file doesn't say so: ${refused}`);
+        }
+        rewritten++;
       }
-      const after = await readPageTrustState(deps.engine, deps.sourceId, slug);
-      if (after && after.snapshot.page.frontmatter.visibility !== 'private') {
-        // Its file has an edit that isn't in the brain yet, or the page can't be saved as it is, say. Who may read it doesn't wait for that.
-        await closePages(deps.engine, [after.pageId]);
-        deps.log(`[google] ${slug} is private now in this brain, but its file doesn't say so: ${refused}`);
-      }
-      rewritten++;
+      // An import of a file without the marks would open the page again, so the new entries aren't done with before the file has them.
+      const file = await resolvePageWriteTarget(deps.engine, slug, deps.sourceId);
+      if (file.ok && existsSync(file.filePath) && !hasPrivatePageMarks(parseMarkdownHead(readFileSync(file.filePath, 'utf8')).frontmatter)) unsettled++;
     } catch (e) {
       if (deps.managed) rethrowConnectorWriteError(e);
       failed++;

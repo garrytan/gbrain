@@ -814,7 +814,13 @@ The private-senders file holds one address or `@domain` per line (`#` starts
 a comment). If the file is missing, unreadable or empty, the sync stops before
 writing anything. When you add someone, the next sync rewrites their existing
 pages as private (up to 200 threads per sync; the rest follow on later syncs);
-on a git-backed brain, earlier commits still hold the old text. A page whose
+on a git-backed brain, earlier commits still hold the old text. Your own pages
+with that person's mail get the same marks, and their text stays as it is. If
+the file of such a page has an edit that isn't imported yet, or gbrain may not
+write it (a read-only mirror, `sync.write_through` off), only the brain's copy
+is marked. Importing that file opens the page again until the next sync marks
+it, so run a sync after the import. As long as the file has no marks, each sync
+checks the page, also when you opened it yourself. A page whose
 thread is gone from Gmail is never deleted for that: it keeps its tier, the
 sync log names it and retries it, and `gbrain delete <slug>` removes it. Otherwise a thread's tier is set when
 its newest message is read: starring it or creating a person page later
