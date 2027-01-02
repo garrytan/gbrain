@@ -378,7 +378,8 @@ class PersonRun {
     const markdown = await this.shelf.page(slackPagePath(chat, day), chat, day);
     if (markdown === null) return [];
     const start = this.startOf(day);
-    const stored = slackStoredMessages(parseMarkdown(markdown), start, slackDayMessages({ messages, replies, users: this.position.people, skip: this.settings.skip }));
+    const { compiled_truth: text, frontmatter } = parseMarkdown(markdown);
+    const stored = slackStoredMessages({ text, ids: frontmatter.slack_ids }, start, slackDayMessages({ messages, replies, users: this.position.people, skip: this.settings.skip }));
     if (!stored.length) return await this.aging.isAged(chat, start) ? null : [];
     return this.aging.agedOut(chat, stored, [...messages, ...[...replies.values()].flat()]);
   }

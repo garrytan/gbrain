@@ -1,0 +1,120 @@
+/**
+ * Slack read as the person, saved in a brain, on every engine, with and without the write journal: `gbrain sync` on two
+ * workspaces side by side, who can read the pages, a start without history, and days that Slack shows only in part.
+ * PGLite here; Postgres through test/e2e/slack-collector-postgres.test.ts.
+ */
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { commitConnectorCredentialAsync } from '../src/core/connectors/credentials.ts';
+import { runCollectorSync } from '../src/core/connectors/collector-sync.ts';
+import { BrainCollectorStore } from '../src/core/connectors/saving-brain.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { activatePersistence } from '../src/core/persistence/activation.ts';
+import { registerLocalWriter } from '../src/core/persistence/identity.ts';
+import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
+import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { collectSlackPerson } from '../src/core/slack/collector.ts';
+import { slackPersonSpec } from '../src/core/slack/person-add.ts';
+import { dispatchToolCall } from '../src/mcp/dispatch.ts';
+import { connectTemplateBrain } from './helpers/brain-template.ts';
+import { options } from './helpers/connector-fixture.ts';
+import { cleanMachines, machine, type Machine } from './helpers/custody-home.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { slackFetch, slackTs, type FakeSlack, type FakeSlackMessage } from './helpers/slack-fixture.ts';
+import { testBackends } from './helpers/test-backends.ts';
+import { withEnv } from './helpers/with-env.ts';
+
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+const NOW = Date.parse('2026-06-15T12:00:00Z');
+const say = (when: number, text: string, more: Partial<FakeSlackMessage> = {}): FakeSlackMessage => ({ ts: slackTs(when), user: 'UALICE0001', text, ...more });
+let workspaces = 0;
+const workspace = (...messages: FakeSlackMessage[]): FakeSlack => ({ teamId: `TEXAMPLE${String(++workspaces).padStart(2, '0')}`, person: 'UOWNER0001', calls: [],
+  users: { UOWNER0001: { name: 'Olive Example' }, UALICE0001: { name: 'Alice Example' } },
+  channels: [{ id: 'DALICE0001', name: '', with: 'UALICE0001', messages: [say(NOW - DAY, 'The harbour ledger is ready.')] }, { id: 'CGENERAL01', name: 'general', messages }] });
+
+for (const backend of testBackends()) for (const managed of [false, true]) describe(`Slack as the person in a brain: ${backend}, ${managed ? 'with' : 'without'} the write journal`, () => {
+  let engine: BrainEngine, home: Machine;
+  let close = async () => {};
+  const inHome = <T>(work: () => Promise<T>) => withEnv({ ...home.env, GBRAIN_CONNECTOR_SLACK_TOKEN: undefined }, work);
+  beforeAll(async () => {
+    home = machine();
+    if (backend === 'pglite') engine = await connectTemplateBrain(`${home.home}/database`);
+    else ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
+    if (managed) await inHome(async () => { await registerLocalWriter(engine, 'cli'); await activatePersistence(engine, { confirmQuiesced: true }); });
+  }, 120_000);
+  afterAll(async () => {
+    await disposePersistenceConsumer(engine);
+    await engine.disconnect();
+    await close();
+    cleanMachines();
+  });
+
+  const added = async (fake: FakeSlack, flags: Record<string, string> = {}) => {
+    const account = `name-${fake.teamId.toLowerCase()}`;
+    await commitConnectorCredentialAsync({ provider: 'slack', account, strategy: 'api-token', accessToken: `${account}-key`, accountKind: 'user', savedAt: new Date(NOW).toISOString() });
+    const source = await new BrainCollectorStore(engine, options).openSource(await slackPersonSpec({ account, ...flags }, { fetchImpl: slackFetch(fake), log: () => {} }));
+    const config = async () => (await engine.executeRaw<{ config: Record<string, unknown> }>('SELECT config FROM sources WHERE id=$1', [source.id]))[0]!.config;
+    return { source, sync: async (after = 0, more: Record<string, unknown> = {}) => runCollectorSync(engine, source.id, await config(), { ...options, sourceId: source.id, ...more }, { slack: { everyMinutes: 15,
+      load: async () => ({ service: 'slack', collect: run => collectSlackPerson(run, { fetchImpl: slackFetch(fake), sleep: async () => {}, now: () => NOW + after }) }) } }),
+    pages: async () => Object.fromEntries((await engine.executeRaw<{ slug: string; body: string }>('SELECT slug, compiled_truth AS body FROM pages WHERE source_id=$1 AND deleted_at IS NULL ORDER BY slug', [source.id])).map(p => [p.slug, p.body])) };
+  };
+  const here = (name: string, work: () => Promise<void>) => test(name, () => inHome(work), 120_000);
+
+  here('two workspaces side by side: each its own source, and nobody but the owner reads a page, from the first one on', async () => {
+    const one = workspace(say(NOW - 2 * DAY, 'Morning.')), two = workspace(say(NOW - 2 * DAY, 'The widget is ready.'));
+    const first = await added(one), second = await added(two);
+    expect(first.source.id).not.toBe(second.source.id);
+    expect(await first.sync()).toMatchObject({ status: 'synced', added: 2 });
+    expect(await second.sync()).toMatchObject({ status: 'synced', added: 2 });
+    expect(JSON.stringify(await first.pages())).not.toContain('widget');
+    expect(await first.sync(HOUR)).toMatchObject({ status: 'up_to_date' });
+    const slugs = Object.keys(await first.pages());
+    expect(slugs).toHaveLength(2);
+    const ask = async (name: string, params: Record<string, unknown>, remote: boolean) =>
+      (await dispatchToolCall(engine, name, params, { remote, sourceId: first.source.id })).content.map(part => part.text).join('');
+    for (const slug of slugs) {
+      expect(await ask('get_page', { slug, source_id: first.source.id }, false)).toMatch(/harbour ledger|Morning/);
+      expect(await ask('get_page', { slug, source_id: first.source.id, include_deleted: true }, true)).not.toMatch(/harbour ledger|Morning/);
+    }
+    for (const [name, params] of [['list_pages', { limit: 50 }], ['search', { query: 'harbour ledger' }], ['query', { query: 'harbour ledger', expand: false }]] as const) {
+      expect(await ask(name, { ...params }, true)).not.toMatch(/harbour ledger|alice0001|Alice Example/i);
+    }
+    expect(await ask('search', { query: 'harbour ledger' }, false)).toContain('harbour ledger');
+    const [row] = await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM pages WHERE source_id=ANY($1) AND COALESCE(frontmatter->>'visibility','')<>'private'`, [[first.source.id, second.source.id]]);
+    expect(row!.n).toBe(0);
+    const stored = JSON.stringify([await engine.executeRaw('SELECT config FROM sources'), await engine.executeRaw('SELECT * FROM op_checkpoints')]);
+    expect(stored).not.toMatch(/name-texample\d+-key/);
+  });
+
+  here('with a start nothing older is read, and moved back later what lies between comes in', async () => {
+    const fake = workspace(say(NOW - 90 * DAY, 'Before everything.'), say(NOW - 20 * DAY, 'In between.'), say(NOW - HOUR, 'New.'));
+    const { source, sync, pages } = await added(fake, { start: new Date(NOW - 2 * HOUR).toISOString() });
+    await sync();
+    expect(Object.keys(await pages())).toEqual(['slack/cgeneral01/2026-06-15']);
+    await new BrainCollectorStore(engine, options).configure(source, { ...source.settings, start: NOW - 40 * DAY });
+    await sync(HOUR);
+    const all = JSON.stringify(await pages());
+    for (const text of ['In between.', 'New.', 'harbour ledger']) expect(all).toContain(text);
+    expect(all).not.toContain('Before everything.');
+  });
+
+  here('a day of which Slack dropped the older part keeps it, with the notes the owner added; what someone deletes goes', async () => {
+    const fake = workspace(say(NOW - 3 * DAY, 'Oldest.'), say(NOW - 3 * DAY + HOUR, 'Second.'), say(NOW - HOUR, 'A slip.'));
+    const { source, sync, pages } = await added(fake);
+    await sync();
+    const slug = 'slack/cgeneral01/2026-06-12', { page, revision } = (await engine.readPageSnapshot(slug, { sourceId: source.id }))!;
+    const header = Object.entries({ type: page.type, title: page.title, ...page.frontmatter }).map(([key, value]) => `${key}: ${JSON.stringify(value)}\n`).join('');
+    await submitPageMutation({ engine, sourceId: source.id, config: { engine: engine.kind }, remote: false, dryRun: false, logger: { info() {}, warn() {}, error() {} } } as never,
+      { operation: 'put_page', params: { slug, expected_revision: revision, content: `---\n${header}---\n\n${page.compiled_truth}\n\nI called her about it.\n` } } as never);
+    fake.hiddenBefore = (NOW - 3 * DAY + 1) / 1000;
+    fake.channels[1]!.messages[1]!.text = 'Second, corrected.';
+    fake.channels[1]!.messages.pop();
+    for (const hours of [1, 2, 30]) await sync(hours * HOUR);
+    const now = await pages();
+    for (const text of ['Oldest.', 'Second, corrected.', 'I called her about it.']) expect(now[slug]!.split(text)).toHaveLength(2);
+    expect(Object.keys(now)).toEqual([slug, 'slack/dalice0001/2026-06-14']);
+    fake.hiddenBefore = NOW / 1000;
+    for (const hours of [31, 32]) await sync(hours * HOUR);
+    expect(await pages()).toEqual(now);
+  });
+});
