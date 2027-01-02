@@ -644,7 +644,7 @@ console.log(JSON.stringify(await commitAndPush({ repo: ${JSON.stringify(reader)}
   test('an attachment that nothing could judge while its download failed is not forgotten', async () => {
     store('bash /not-installed'); git(reader, 'config', 'filter.store.clean', 'tr A-Z a-z');
     noteOfKilled();
-    writeFileSync(at('z.bin'), 'V'); rmSync(at('long.md'));
+    git(reader, 'fetch', '-q'); writeFileSync(at('z.bin'), 'V'); rmSync(at('long.md'));
     put(reader, 'mine.md', 'My own note.\n');
     fullDiskFor('checkout-index');
     commitInChild('mine.md');

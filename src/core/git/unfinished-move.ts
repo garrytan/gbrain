@@ -302,7 +302,7 @@ export function startMove(root: string, target: string): () => Unfinished | null
   if (cut.length) throw cutShort(top, cut);
   const changed = moves && changedHere(top, from, to);
   if (!changed) return () => null;
-  const waiting = new Set(left), mine = changed.filter(file => !waiting.has(file.path)), deleted = (file: Changed) => file.missing && !file.removed;
+  const waiting = new Set([...left, ...readNote(root)?.waiting ?? []]), mine = changed.filter(file => !waiting.has(file.path)), deleted = (file: Changed) => file.missing && !file.removed;
   const move: Move = { from, to, own: mine.filter(file => !deleted(file)).map(file => file.path), gone: mine.filter(deleted).map(file => file.path) };
   try { writeNote(root, move); } catch (error) {
     throw stopped(`gbrain could not write in the Git folder of ${top} (${(error as Error).message}), so it did not start to update the files there. Nothing was changed.`,
