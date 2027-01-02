@@ -3,13 +3,13 @@
  * as expendable and replaces it when the incoming commit holds a file at that path; `--no-overwrite-ignore` makes it
  * refuse instead, as it does for any other local file. A git that does not know the option refuses too.
  */
-import { lstatSync, readlinkSync } from 'node:fs';
+import { closeSync, constants, fchmodSync, fstatSync, lstatSync, openSync, readlinkSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
-import { literalPathspecs } from '../git-env.ts';
+import { GIT_READ_ENV, literalPathspecs } from '../git-env.ts';
 import { sha256 } from '../persistence/digest.ts';
 import { atOnce, holdFiles } from '../replace-file.ts';
-import { git, type GitRun } from './git-run.ts';
-import { withIndexRetry } from './index-restore.ts';
+import { git, gitOk, type GitRun } from './git-run.ts';
+import { indexEntries, putEntries, withIndexRetry } from './index-restore.ts';
 
 /** Fast-forward to a commit, or refuse. */
 export const FAST_FORWARD = ['merge', '--ff-only', '--no-overwrite-ignore'] as const;
@@ -18,7 +18,7 @@ export const FAST_FORWARD = ['merge', '--ff-only', '--no-overwrite-ignore'] as c
 export interface BlockedFiles {
   /** On this machine only (ignored or never added to Git), at a path the incoming commits also hold with other content. */
   local_only: string[];
-  /** In Git, with a change that is not committed. */
+  /** In Git, with a change that is not committed (a file deleted here included). */
   edited: string[];
 }
 
@@ -32,23 +32,47 @@ export function behindTarget(root: string, target: string): Behind {
 
 const PATHS_PER_CALL = 200;
 const chunks = (paths: string[]) => Array.from({ length: Math.ceil(paths.length / PATHS_PER_CALL) }, (_, i) => paths.slice(i * PATHS_PER_CALL, (i + 1) * PATHS_PER_CALL));
-const topOf = (root: string) => git(root, ['rev-parse', '--show-toplevel']).stdout.replace(/\r?\n$/, '') || root;
-/** The paths git lists, one per tab-indented line, when it refuses to move a checkout. */
-const refusedPaths = (stderr: string) => [...new Set([...stderr.matchAll(/^\t(.+)$/gm)].map(m => m[1]!.replace(/(.)\/$/, '$1')))];
+export const topOf = (root: string) => git(root, ['rev-parse', '--show-toplevel']).stdout.replace(/\r?\n$/, '') || root;
+/** Git prints at most 4 KiB of each list, and then cuts it in the middle of a path. */
+const CUT_AT = 4_000;
+/** The paths git lists, one per tab-indented line, when it refuses to move a checkout, and whether a list was cut. */
+function refusedPaths(stderr: string): { paths: string[]; cut: boolean } {
+  let cut = false;
+  const paths = stderr.split(/^(?=error: )/m).flatMap(list => {
+    const lines = [...list.matchAll(/^\t(.+)$/gm)].map(m => m[1]!.replace(/(.)\/$/, '$1'));
+    if (!list.startsWith('error: ') || Buffer.byteLength(list.slice(0, list.indexOf('\n', list.lastIndexOf('\n\t') + 1))) < CUT_AT) return lines;
+    cut = true;
+    return lines.slice(0, -1);
+  });
+  return { paths: [...new Set(paths)], cut };
+}
 
 function trackedAmong(top: string, paths: string[]): Set<string> {
   return new Set(chunks(paths).flatMap(some => git(top, ['ls-files', '-z', '--', ...literalPathspecs(some)]).stdout.split('\0')));
 }
 
-/** Those of `paths` that hold exactly what `target` holds there, as `<mode> <oid>\t<path>` index records. */
-function sameAsIncoming(top: string, paths: string[], target: string): Map<string, string> {
-  const incoming = new Map<string, { mode: string; oid: string }>();
+interface Entry { mode: string; oid: string }
+/** What a commit holds at those of `paths` that are files (or links) in it. */
+export function entriesAt(top: string, commit: string, paths: string[]): Map<string, Entry> {
+  const found = new Map<string, Entry>();
   for (const some of chunks(paths)) {
-    for (const line of git(top, ['ls-tree', '-z', '--full-tree', target, '--', ...some]).stdout.split('\0')) {
+    for (const line of git(top, ['ls-tree', '-z', '--full-tree', commit, '--', ...some]).stdout.split('\0')) {
       const m = /^(\d+) blob ([0-9a-f]+)\t([\s\S]+)$/.exec(line);
-      if (m) incoming.set(m[3]!, { mode: m[1]!, oid: m[2]! });
+      if (m) found.set(m[3]!, { mode: m[1]!, oid: m[2]! });
     }
   }
+  return found;
+}
+
+const isSparse = (root: string) => git(root, ['config', '--type=bool', '--get', 'core.sparseCheckout']).stdout.trim() === 'true';
+
+/**
+ * Those of `paths` that hold exactly what `target` holds there, as `<mode> <oid>\t<path>` index records. Content counts as
+ * Git would store it (line endings and clean filters applied), because the file itself stays as it is; a sparse checkout
+ * may take the file off the disk, so there every byte has to match.
+ */
+function sameAsIncoming(top: string, paths: string[], target: string): Map<string, string> {
+  const incoming = entriesAt(top, target, paths);
   const same = new Map<string, string>();
   const files: string[] = [];
   const keep = (path: string, oid: string) => { const at = incoming.get(path)!; if (at.oid === oid.trim()) same.set(path, `${at.mode} ${at.oid}\t${path}`); };
@@ -61,41 +85,129 @@ function sameAsIncoming(top: string, paths: string[], target: string): Map<strin
     }
   }
   if (files.length) {
-    const hashed = git(top, ['hash-object', '--stdin-paths'], { input: files.map(p => `${p}\n`).join(''), timeoutMs: 120_000 });
+    const hashed = git(top, ['hash-object', ...(isSparse(top) ? ['--no-filters'] : []), '--stdin-paths'], { input: files.map(p => `${p}\n`).join(''), timeoutMs: 120_000 });
     if (hashed.code === 0) hashed.stdout.split('\n').forEach((oid, i) => { if (files[i]) keep(files[i]!, oid); });
   }
   return same;
 }
 
+/** `ls-files -s` lines by path; a path in a merge conflict has several, so none is kept for it. */
+function stagedAt(top: string, paths: string[]): Map<string, Entry | null> {
+  const staged = new Map<string, Entry | null>();
+  for (const line of chunks(paths).flatMap(some => indexEntries(top, some))) {
+    const m = /^(\d+) ([0-9a-f]+) (\d)\t([\s\S]+)$/.exec(line);
+    if (m) staged.set(m[4]!, m[3] === '0' ? { mode: m[1]!, oid: m[2]! } : null);
+  }
+  return staged;
+}
+
+const sameEntry = (a: Entry | null | undefined, b: Entry | undefined) => !!a && !!b && a.mode === b.mode && a.oid === b.oid;
+
+/**
+ * Those of `paths` where the move has nothing to write and nothing to lose, as index records: the file, in Git or not,
+ * holds what `target` holds there, and nothing else is staged for it (a third version, its removal, or files in a folder of
+ * that name).
+ */
+function alreadyIncoming(top: string, paths: string[], target: string): Map<string, string> {
+  const same = sameAsIncoming(top, paths, target);
+  const held = [...same.keys()];
+  if (!held.length) return same;
+  const staged = stagedAt(top, held), before = entriesAt(top, 'HEAD', held), incoming = entriesAt(top, target, held);
+  const folders = new Set([...staged.keys()].flatMap(p => p.split('/').slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join('/'))));
+  for (const path of held) {
+    const clean = folders.has(path) ? false : staged.has(path) ? sameEntry(staged.get(path), before.get(path)) || sameEntry(staged.get(path), incoming.get(path)) : !before.has(path);
+    if (!clean) same.delete(path);
+  }
+  return same;
+}
+
+/** Those of `paths` that do not keep a checkout from moving to `target`, because they already hold what it holds there. */
+export const withIncomingContent = (root: string, paths: string[], target: string): Set<string> => new Set(alreadyIncoming(topOf(root), paths, target).keys());
+
+const isGone = (top: string, path: string) => { try { lstatSync(join(top, path)); return false; } catch { return true; } };
+
+/** Sorts files that are in the way of a move to `target`, leaving out those that already hold the incoming content (all of them stay named when nothing else is in the way). */
+function sortBlocked(top: string, paths: string[], target: string): BlockedFiles {
+  const same = alreadyIncoming(top, paths, target);
+  const differing = paths.filter(p => !same.has(p)), named = differing.length ? differing : paths;
+  const tracked = trackedAmong(top, named), before = entriesAt(top, 'HEAD', named);
+  const inGit = (p: string) => tracked.has(p) || (before.has(p) && isGone(top, p));
+  return { local_only: named.filter(p => !inGit(p)), edited: named.filter(inGit) };
+}
+
+/** Every file a move to `target` has to get past, read without trying the move: what git refuses over, and the ignored files gbrain keeps. Those that already hold the incoming content are included. */
+function inTheWay(top: string, target: string, timeoutMs = 60_000): string[] {
+  const list = (...args: string[]) => gitOk(top, [...args, '-z', '--no-renames'], args[0]!, { env: GIT_READ_ENV, timeoutMs }).split('\0').filter(Boolean);
+  const status = list('diff', '--name-status', 'HEAD', target);
+  const change = new Map(status.flatMap((s, i) => i % 2 ? [] : [[status[i + 1]!, s] as const]));
+  const dirty = [...new Set([...list('diff', '--name-only', 'HEAD'), ...list('diff', '--cached', '--name-only', 'HEAD')])].filter(p => change.has(p));
+  const staged = stagedAt(top, dirty), before = entriesAt(top, 'HEAD', dirty), incoming = entriesAt(top, target, dirty);
+  const edited = dirty.filter(p => staged.has(p) ? !sameEntry(staged.get(p), incoming.get(p)) && !(isGone(top, p) && sameEntry(staged.get(p), before.get(p))) : incoming.has(p) && isGone(top, p));
+  return [...new Set([...edited, ...untrackedAt(top, [...change.keys()].filter(p => !staged.has(p) && (change.get(p) === 'A' || dirty.includes(p))))])];
+}
+
 /** The files named by a refused move to `target`, or null when git refused for another reason. */
 export function blockedFiles(root: string, stderr: string, target: string): BlockedFiles | null {
-  const paths = refusedPaths(stderr);
+  const { paths, cut } = refusedPaths(stderr);
   if (!paths.length) return null;
   const top = topOf(root);
-  const tracked = trackedAmong(top, paths);
-  const local = paths.filter(p => !tracked.has(p));
-  const same = sameAsIncoming(top, local, target);
-  const differing = local.filter(p => !same.has(p));
-  const edited = paths.filter(p => tracked.has(p));
-  return differing.length || edited.length ? { local_only: differing, edited } : { local_only: local, edited };
+  return sortBlocked(top, cut ? [...new Set([...paths, ...inTheWay(top, target)])] : paths, target);
+}
+
+/** The files that would keep the checkout from moving to `target`, read without trying the move; null when nothing would. */
+export function wouldBlock(root: string, target: string, timeoutMs?: number): BlockedFiles | null {
+  const top = topOf(root), paths = inTheWay(top, target, timeoutMs), same = alreadyIncoming(top, paths, target);
+  const differing = paths.filter(p => !same.has(p));
+  return differing.length ? sortBlocked(top, differing, target) : null;
+}
+
+/** Sets the permissions of a file (never of what a link points to) to `to` of what they are; null when it can't or `to` is null. Returns what they were. */
+function setMode(file: string, to: (now: number) => number | null): number | null {
+  let fd: number | undefined;
+  try {
+    fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    const now = fstatSync(fd).mode & 0o7777, mode = to(now);
+    if (mode === null) return null;
+    fchmodSync(fd, mode);
+    return now;
+  } catch { // silent-read-ok: the bit then shows as a local change, as git shows it
+    return null;
+  } finally { if (fd !== undefined) closeSync(fd); }
+}
+
+/** Gives a file whose content came in already the executable bit the incoming commit sets, unless the bit itself was changed here. Returns the undo. */
+function adoptModes(top: string, records: Map<string, string>, before: Map<string, Entry>): () => void {
+  const undo: Array<() => void> = [];
+  for (const [path, record] of records) {
+    const mode = record.slice(0, 6), was = before.get(path)?.mode, file = join(top, path);
+    if (!was || was === mode || mode === '120000' || was === '120000') continue;
+    const old = setMode(file, now => ((now & 0o100) !== 0) !== (was === '100755') ? null : mode === '100755' ? now | ((now & 0o444) >> 2) : now & ~0o111);
+    if (old !== null) undo.push(() => { setMode(file, () => old); });
+  }
+  return () => undo.forEach(back => back());
 }
 
 /**
- * Git refuses an untracked or ignored file even when it already holds the incoming content. When that is all that blocks
- * the move, put those files in the index as the incoming commit has them, so the move has nothing left to write there.
- * Returns the undo, or null when something else blocks.
+ * Git refuses a file that differs from the checkout's own commit, or that it does not track, even when the file already
+ * holds the incoming content. When that is all that blocks the move, put those files in the index as the incoming commit
+ * has them, so the move has nothing left to write there. An edit made meanwhile stays an edit: git keeps a file whose index
+ * entry is the incoming one. Returns the undo, or null when something else blocks.
  */
 export function adoptSameContent(root: string, stderr: string, target: string): (() => void) | null {
-  const paths = refusedPaths(stderr);
-  if (!paths.length) return null;
+  const refused = refusedPaths(stderr);
+  if (!refused.paths.length) return null;
   const top = topOf(root);
-  const tracked = trackedAmong(top, paths);
-  if (paths.some(p => tracked.has(p))) return null;
-  const same = sameAsIncoming(top, paths, target);
-  if (same.size !== paths.length) return null;
-  const undo = () => { withIndexRetry(top, ['update-index', '--force-remove', '-z', '--stdin'], 'checkout advance', undefined, paths.map(p => `${p}\0`).join('')); };
-  if (withIndexRetry(top, ['update-index', '--add', '-z', '--index-info'], 'checkout advance', undefined, [...same.values()].map(r => `${r}\0`).join('')).code !== 0) { undo(); return null; }
-  return undo;
+  const same = alreadyIncoming(top, refused.cut ? [...new Set([...refused.paths, ...inTheWay(top, target)])] : refused.paths, target);
+  if (refused.paths.some(p => !same.has(p))) return null;
+  const paths = [...same.keys()];
+  const staged = chunks(paths).flatMap(some => indexEntries(top, some)), had = new Set(staged.map(line => line.slice(line.indexOf('\t') + 1)));
+  const flagged = chunks(paths).flatMap(some => git(top, ['ls-files', '-v', '-z', '--', ...literalPathspecs(some)]).stdout.split('\0').filter(Boolean));
+  const none = `0 ${'0'.repeat([...same.values()][0]!.split(/[ \t]/)[1]!.length)}`;
+  const entries = () => putEntries(top, [...paths.filter(p => !had.has(p)).map(p => `${none}\t${p}`), ...staged], flagged);
+  if (withIndexRetry(top, ['update-index', '--add', '-z', '--index-info'], 'checkout advance', undefined, [...same.values()].map(r => `${r}\0`).join('')).code !== 0) { entries(); return null; }
+  try { putEntries(top, [], flagged); } catch (error) { entries(); throw error; }
+  const modes = adoptModes(top, same, entriesAt(top, 'HEAD', paths));
+  return () => { modes(); entries(); };
 }
 
 /**
@@ -103,7 +215,7 @@ export function adoptSameContent(root: string, stderr: string, target: string): 
  * say. So gbrain looks first: what git would have printed to refuse, or null when the move loses nothing.
  */
 export function sparseRefusal(root: string, target: string): string | null {
-  if (git(root, ['config', '--type=bool', '--get', 'core.sparseCheckout']).stdout.trim() !== 'true') return null;
+  if (!isSparse(root)) return null;
   const top = topOf(root);
   const added = git(top, ['diff', '--name-only', '--diff-filter=A', '-z', '--no-renames', 'HEAD', target]);
   if (added.code !== 0) return added.stderr || 'git diff failed';
@@ -141,7 +253,7 @@ function moveOver(root: string, target: string, move: () => GitRun): GitRun {
 }
 
 /** What stands on this machine where `path` would be written: the path itself, or a file or link in place of one of its folders. */
-function occupiedAt(root: string, path: string): string | null {
+export function occupiedAt(root: string, path: string): string | null {
   const parts = path.split('/');
   for (let i = 1; i <= parts.length; i++) {
     const at = parts.slice(0, i).join('/');
@@ -150,13 +262,17 @@ function occupiedAt(root: string, path: string): string | null {
   return null;
 }
 
+/** What this machine has at `added` (paths the checkout's HEAD does not hold) that Git does not track. */
+function untrackedAt(top: string, added: string[]): string[] {
+  const present = [...new Set(added.flatMap(p => occupiedAt(top, p) ?? []))];
+  if (!present.length) return [];
+  const tracked = trackedAmong(top, present);
+  return present.filter(p => !tracked.has(p));
+}
+
 /** Those of `added` (paths `target` holds and the checkout's HEAD does not) where a local file with other content is. */
 export function localOnlyAt(root: string, added: string[], target: string): string[] {
-  const present = [...new Set(added.flatMap(p => occupiedAt(root, p) ?? []))];
-  if (!present.length) return [];
-  const tracked = trackedAmong(root, present);
-  const local = present.filter(p => !tracked.has(p));
-  const same = sameAsIncoming(root, local, target);
+  const local = untrackedAt(root, added), same = sameAsIncoming(root, local, target);
   return local.filter(p => !same.has(p));
 }
 
@@ -174,7 +290,7 @@ export function blockedReason(b: BlockedFiles): string {
 /** That the checkout stays where it is, how far behind that is, and what ends it. */
 export function staysBehind(b: BlockedFiles, behind: Behind): string {
   const files = [...b.local_only, ...b.edited];
-  const ends = [
+  const ends = files.length > 3 ? `all ${files.length} are dealt with` : [
     ...(b.local_only.length ? [`${nameFiles(b.local_only)} ${b.local_only.length === 1 ? 'is' : 'are'} moved or renamed`] : []),
     ...(b.edited.length ? [`the local edits in ${nameFiles(b.edited)} are committed or put back`] : []),
   ].join(' and ');

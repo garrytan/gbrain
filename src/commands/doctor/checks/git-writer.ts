@@ -1,12 +1,16 @@
 /**
  * #7381 (GBRA-180): writer-safety checks for the Git checkouts the brain's
  * sources live in, next to `git_convergence`. They never fetch, so "behind"
- * is as of the last fetch, and every git call is time-bounded.
+ * is as of the last fetch (named with its age), and every git call is time-bounded.
  *
  *   checkout_lagging            the checkout is behind its upstream and the
- *                               oldest commit it lacks is over an hour old (a
- *                               dirty file blocking the fast-forward, or no
- *                               writer has pulled); the fix is the locked pull.
+ *                               oldest commit it lacks is over an hour old. With
+ *                               no file in the way the fix is the locked pull;
+ *                               else each file is named with its next step
+ *                               (core/git/behind.ts). It fails, and so pages
+ *                               `doctor --alert`, once files have been in the
+ *                               way for 6 hours, or after 12 hours whatever
+ *                               the reason.
  *   dirty_age                   write-through files gbrain wrote but could not
  *                               commit (the pending ledger) older than 30
  *                               minutes, and staged-but-uncommitted files that
@@ -28,6 +32,7 @@ import { join, relative, sep } from 'node:path';
 import type { Check } from '../../doctor.ts';
 import { isManagedFilesystemPath } from '../../../core/persistence/filesystem-guard.ts';
 import { configuredSourceRoots, localCommitsOutsideRoots, pendingWriteThroughStillDirty, readQuarantine } from '../../../core/git/commit-push.ts';
+import { ageMs, ageText, BEHIND_ASK_MS, BEHIND_LIMIT_MS, behindNotice, blockingLines, lagBehind, lastFetched } from '../../../core/git/behind.ts';
 import { connectedEngine, entryChecks, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { doctorVerify } from '../check-fix.ts';
 import { sourceRoots } from './git-convergence.ts';
@@ -36,6 +41,7 @@ import { relativeEscapesRoot } from '../../../core/path-confine.ts';
 export const CHECKOUT_LAG_WARN_MS = 60 * 60_000;
 export const DIRTY_AGE_WARN_MS = 30 * 60_000;
 const GIT_TIMEOUT_MS = 5_000;
+const DIFF_TIMEOUT_MS = 20_000;
 const MAX_ROOTS = 50;
 const MAX_LISTED = 20;
 
@@ -67,21 +73,29 @@ async function checkouts(ctx: DoctorContext): Promise<Checkout[]> {
 const list = (items: string[]) => `${items.slice(0, 5).join(', ')}${items.length > 5 ? ', ...' : ''}`;
 
 function lagging(found: Checkout[], now: number): Omit<Check, 'name'> {
+  const fetchedText = (at: Date | null) => at ? `${ageText(Math.max(0, now - at.getTime()))} ago` : 'at an unknown time';
   const behind = found.flatMap(c => {
-    const count = Number(git(c.top, ['rev-list', '--count', 'HEAD..@{u}'])?.trim() ?? 0);
-    if (!count) return [];
-    const times = (git(c.top, ['log', '--format=%ct', 'HEAD..@{u}']) ?? '').split('\n').filter(Boolean).map(Number);
-    const oldest = times.length ? Math.min(...times) * 1000 : now;
-    return now - oldest > CHECKOUT_LAG_WARN_MS ? [{ root: c.top, source_ids: c.source_ids, behind: count, oldest_missing_at: new Date(oldest).toISOString() }] : [];
-  });
-  const details = { checkouts: behind, warn_after_minutes: CHECKOUT_LAG_WARN_MS / 60_000, fetched: false };
-  if (!behind.length) return { status: 'ok', details, message: `${found.length} Git checkout(s) are not behind their last fetched upstream by more than ${CHECKOUT_LAG_WARN_MS / 60_000} minutes.` };
+    const lag = lagBehind(c.top, '@{u}', DIFF_TIMEOUT_MS);
+    if (!lag || ageMs(lag.behind, now) <= CHECKOUT_LAG_WARN_MS) return [];
+    const blocking = lag.blocking ?? [], age = ageMs(lag.behind, now);
+    return [{ root: c.top, source_ids: c.source_ids, behind: lag.behind.commits, oldest_missing_at: lag.behind.since, hours: Math.floor(age / 3_600_000), last_fetched: lastFetched(c.top)?.toISOString() ?? null,
+      late: age >= BEHIND_LIMIT_MS || (blocking.length > 0 && age >= BEHIND_ASK_MS), blocking: blocking.slice(0, MAX_LISTED), blocking_count: blocking.length, ...(lag.unread ? { unread: true } : {}),
+      lines: blockingLines(c.top, blocking), notice: behindNotice(c.top, lag.behind, blocking, now) }];
+  }).sort((a, b) => Number(b.late) - Number(a.late) || b.hours - a.hours);
+  const details = { checkouts: behind.map(({ lines: _lines, notice: _notice, ...rest }) => rest), warn_after_minutes: CHECKOUT_LAG_WARN_MS / 60_000, fail_after_hours: { files_in_the_way: BEHIND_ASK_MS / 3_600_000, any: BEHIND_LIMIT_MS / 3_600_000 }, fetched: false };
+  if (!behind.length) {
+    const oldest = found.map(c => lastFetched(c.top)).sort((a, b) => (a?.getTime() ?? 0) - (b?.getTime() ?? 0))[0];
+    return { status: 'ok', details, message: `${found.length} Git checkout(s) are not behind their last fetched upstream by more than ${CHECKOUT_LAG_WARN_MS / 60_000} minutes. The ${found.length > 1 ? 'oldest ' : ''}last fetch was ${fetchedText(oldest ?? null)}.` };
+  }
   const first = behind[0]!;
-  return { status: 'warn', details,
-    message: `Git checkouts are behind their upstream: ${behind.map(b => `${b.root}: ${b.behind} commit(s), the oldest from ${b.oldest_missing_at}`).join(' | ')}. Writers there edit files older than the remote's, and a commit made around gbrain can revert the newer remote work. The locked pull fast-forwards (or merges in memory) and never moves a file with a local edit; it names any file that blocks it. This compares with the last fetch.`,
-    fix: { argv: ['gbrain', 'git', 'commit-push', '--pull', '--path', first.root], consent: [], actor: 'agent', requires_exclusive: false,
-      why: `${first.root} lacks ${first.behind} upstream commit(s); the pull takes the checkout's commit lock and never rebases, stashes or overwrites a local edit.${behind.length > 1 ? ` ${behind.length - 1} other checkout(s) need the same, see details.checkouts.` : ''}`,
-      verify: doctorVerify('checkout_lagging') } };
+  const described = behind.map(b => `${b.root}: ${b.behind} commit(s), the oldest from ${b.oldest_missing_at} (${ageText(now - Date.parse(b.oldest_missing_at!))} ago); last fetched ${fetchedText(b.last_fetched ? new Date(b.last_fetched) : null)}; `
+    + (b.blocking_count ? `${b.blocking_count} file(s) in the way. ${b.lines.join(' ')}` : b.unread ? 'git could not say in time whether files are in the way; the pull names them' : 'no file is in the way, so the pull below catches it up'));
+  const message = `Git checkouts are behind their upstream: ${described.join(' | ')}. Writers there edit files older than the remote's, and a commit made around gbrain can revert the newer remote work. The locked pull fast-forwards (or merges in memory) and never moves a file with a local edit. This compares with the last fetch.`;
+  const more = behind.length > 1 ? ` ${behind.length - 1} other checkout(s) are behind too, see details.checkouts.` : '';
+  const pull = { argv: ['gbrain', 'git', 'commit-push', '--pull', '--path', first.root], consent: [], actor: 'agent' as const, requires_exclusive: false, verify: doctorVerify('checkout_lagging') };
+  return { status: first.late ? 'fail' : 'warn', details, message,
+    fix: first.notice ? { ...first.notice.fix!, why: `${first.notice.fix!.why}${more}`, then: { ...pull, why: 'Moves the checkout once no file is in the way.' } }
+      : { ...pull, why: `${first.root} lacks ${first.behind} upstream commit(s); the pull takes the checkout's commit lock and never rebases, stashes or overwrites a local edit.${more}` } };
 }
 
 function dirtyAge(found: Checkout[], now: number): Omit<Check, 'name'> {

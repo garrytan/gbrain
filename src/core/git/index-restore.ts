@@ -60,7 +60,8 @@ export function restoreIndex(root: string, rel: string[], before: string[], flag
 
 const entryPath = (line: string) => line.slice(line.indexOf('\t') + 1);
 
-function putEntries(root: string, records: string[], flagged: string[], env?: NodeJS.ProcessEnv): void {
+/** Write `records` (`ls-files -s` lines, or mode 0 for no entry) into the index and set the flags of `flagged` (`ls-files -v` lines) again. */
+export function putEntries(root: string, records: string[], flagged: string[], env?: NodeJS.ProcessEnv): void {
   if (records.length) withIndexRetry(root, ['update-index', '-z', '--index-info'], 'index restore', env, records.map(l => `${l}\0`).join(''));
   for (const [option, pattern] of [['--skip-worktree', /^[sS] /], ['--assume-unchanged', /^[a-z] /]] as const) {
     const paths = flagged.filter(entry => pattern.test(entry)).map(entry => `${entry.slice(2)}\0`);

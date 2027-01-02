@@ -84,9 +84,11 @@ another writer has half-written.
    file there without a word, and in a sparse checkout any file it does not
    track, whatever the options say; there gbrain looks for such files itself
    before it moves anything.) A file that already holds exactly the incoming
-   content blocks nothing. The push has still landed; the checkout
+   content blocks nothing, whether Git tracks it or not, unless something
+   else is staged for it. The push has still landed; the checkout
    lags (`pushed_checkout_lagging`) until the file in the way is committed, put
-   back or moved.
+   back or moved. gbrain names each such file with its next step, and asks
+   after 6 hours ([a checkout that stays behind](#checkout_behind)).
 5. **Stops on a real conflict.** When both sides changed the same file, it
    changes nothing and asks you which version wins
    ([conflicts](#conflicts)).
@@ -268,7 +270,7 @@ Follow the error's `fix.next` as the
 | `push_deferred` | 0 | Only with `--require-clean` (the post-commit hook): another push was running in this checkout and was asked to publish HEAD too when it finishes. Nothing to do. |
 | `nothing_to_commit` | 0 | The paths had no change. Any earlier local commit on the branch was still pushed, so nothing is waiting (with `no_remote: true` or `managed: true`, nothing is pushed; a managed checkout's `unpublished` counts the commits still waiting). |
 | `committed_local` | 0 | A managed canonical worktree, or a checkout with no Git remote (`no_remote: true`): the paths were committed locally and nothing was pushed (a managed result's `unpublished` counts the commits waiting). Report the commit; it reaches a remote on the owner's next publish, or after a remote is added and `--push-only` runs. |
-| `pushed_checkout_lagging` | 0 | The push landed but this checkout was not advanced; a `[gbrain notice]` says why. When it names files with local edits, it also says how many commits the checkout is behind and since when. The checkout stays behind, and later pushes and pulls stop at the same files, until those edits are committed or put back; ask whoever made them. With any other reason, change nothing: the next commit-push or `--pull` tries again. Never stash or reset to "fix" it. |
+| `pushed_checkout_lagging` | 0 | The push landed but this checkout was not advanced; a `[gbrain notice]` says why. When files with local edits are in the way, it also says how many commits the checkout is behind, since when, and the next step for each file ([a checkout that stays behind](#checkout_behind)). The checkout stays behind, and later pushes and pulls stop at the same files, until those edits are committed or put back; ask whoever made them. With any other reason, change nothing: the next commit-push or `--pull` tries again. Never stash or reset to "fix" it. |
 | <a id="checkout_blocked"></a>`pushed_checkout_lagging` (or `lagging` from `--pull`) with `blocked_files.local_only` | 27 | The commit is on the remote, so don't push it again. The checkout did not move, because the incoming commits hold a file where this machine has one of its own that Git does not track, usually one `.gitignore` covers. That file is kept as it is and is probably its only copy. Show the user the named files. Once they agree, move or rename each one (delete it only if they say so), then run `gbrain git commit-push --pull`. Until then every pull stops here. |
 | `commit_lock_busy` | 1 | Another writer held the lock for the whole wait; nothing was committed. Retry once. If it is still busy, tell the user which checkout and lock path the message names and stop. |
 | <a id="checkout_not_a_source"></a>`checkout_not_a_source` | 1 | The checkout commit-push resolved is not one of the brain's source checkouts on this host, typically a wrapper that changed into another repository or a secondary full/sparse clone or linked Git worktree sharing a normalized Git `origin` with a registered canonical checkout; nothing was staged. When every registered canonical checkout sharing that `origin` is scoped to a strict subdirectory (its registered path sits below the Git toplevel, its managed worktree binding records non-root `relative_path` / `relative_paths` (upgraded hosts auto-refresh legacy managed-roots records from the local brain once to verify the full binding snapshot), or its local `gbrain.sourceRoot` names non-root subtrees), a sibling workspace passing explicit `--path` is admitted only for paths and unpushed commits strictly disjoint from all protected brain subtrees (neither inside nor an ancestor of any brain subtree, and `--pull` with explicit `--path`); ambient cwd without `--path`, `--pending`, a clone nested inside or enclosing a canonical checkout, any canonical checkout owning the whole repository, or any named/renamed/unpushed path (including unpushed merges that modify or discard brain subtrees, or unverified octopus merges) touching a protected brain subtree still refuses `checkout_not_a_source` (even with `scripts/brain-commit-push.sh` or `gbrain.sourceRoot`). The message lists the canonical checkout(s). Tell the user to make the script pass `--path` with the absolute canonical brain checkout for brain paths. A repository that only encloses a source checkout (a brain cloned inside another repository) is not one; a source registered at a subdirectory its checkout tracks is. A host whose brain records no source checkout, or an unrelated checkout with `gbrain.sourceRoot` set, is not refused this way, with one exception: the push of the post-commit hook (`--push-only --require-clean` without `--path`) needs a repository that `gbrain sources harden` set up, because Git runs a hook in a shared `core.hooksPath` for every repository. |
@@ -305,8 +307,11 @@ pushed; run `--push-only`), `skipped_dirty` (only with `--require-clean`) or
 All of these exit 0, except `lagging` over a file only this machine has, which
 exits 27 ([the table above](#checkout_blocked)). With `--json`, `blocked_files`
 lists both kinds, `local_only` and `edited`, and `behind` says how many
-`commits` the checkout lacks and since when (`since`, the date of the oldest). A diverged branch whose two sides changed the same file
-fails with `integrate_conflict`, the same as a push.
+`commits` the checkout lacks and since when (`since`, the date of the oldest).
+`blocking` gives each of those files with its `kind` and its `next` step
+([a checkout that stays behind](#checkout_behind)). `skipped_dirty` carries
+`behind`, `blocking` and `notices` too. A diverged branch whose two sides
+changed the same file fails with `integrate_conflict`, the same as a push.
 
 The helper's own exits: 2 for a usage error (no message, or no paths: it
 refuses a repo-wide commit), 4 when its no-gbrain fallback committed without pushing.
@@ -314,14 +319,52 @@ refuses a repo-wide commit), 4 when its no-gbrain fallback committed without pus
 With `--json`, a success prints `outcome`, `sha` (the commit now on the
 remote), `committed` (your commit, or null), `branch`, `remote`, `paths`,
 `integrated` (remote commits merged in), `checkout` (`advanced`, `unchanged`
-or `lagging`), `lagging_reason` when it lags (with `blocked_files` and
-`behind` when files block it), and `repo`.
+or `lagging`), `lagging_reason` when it lags (with `blocked_files`, `blocking`
+and `behind` when files block it), and `repo`.
 
 Every run also appends a line to `~/.gbrain/brain-push.log`, which
 `put_page`'s push status and `gbrain doctor` read. An unresolved
 `integrate_conflict` is also recorded in the checkout itself
 (`git rev-parse --git-path brain-integrate-conflict.json`), so `put_page`
 reports it for that checkout until a publish resolves it.
+
+<a id="checkout_behind"></a>
+## A checkout that stays behind
+
+Everything that reads a checkout sees old versions while it is behind its
+remote. gbrain moves it on every commit-push, `--pull` and sync, and stops only
+at a file whose content differs from both the checkout's own commit and the
+incoming one. It never overwrites such a file. It names each one with what
+happened to it (`kind` in `--json`) and the step that settles it:
+
+| `kind` | What happened | Next step |
+| --- | --- | --- |
+| `merges` | edited here; the edit merges with the incoming version | commit it, or throw the edit away |
+| `conflicts` | changed here and on the remote in the same place | commit it, then choose which version wins ([conflicts](#conflicts)), or throw the edit away |
+| `removed_upstream` | edited here, removed on the remote | commit it and choose "ours" to keep it, or throw the edit away to let it go |
+| `removed_here` | deleted here, changed on the remote | commit the deletion and choose "ours", or bring the file back to take the remote's version |
+| `untracked` | only on this machine, at a path the remote now uses | move or rename it, or delete it if nobody needs it |
+| `staged` | one version is staged, another is on disk | compare them (`git diff -- <file>`); committing saves the one on disk and drops the staged one |
+| `edited` | edited here; gbrain could not work out whether it merges | commit it, or throw the edit away |
+
+gbrain tries the merge in a temporary index and object store, so finding this
+out writes nothing in the checkout. To commit, run
+`gbrain git commit-push -m "<msg>" -- <files>`; to throw an edit away, run
+`git restore --source=HEAD --staged --worktree -- <file>`, which cannot be
+undone, so only after the user agrees.
+
+The longer it lasts, the louder it gets. The age is that of the oldest commit
+the checkout lacks:
+
+| Behind for | What happens |
+| --- | --- |
+| over 1 hour | doctor `checkout_lagging` warns and names the files |
+| 6 hours, with files in the way | each commit-push and `--pull` adds the notice `checkout_behind` (`kind: ask`) with a question for the user; `checkout_lagging` fails, so `gbrain doctor --alert` exits 17 |
+| 12 hours | the question says that readers see old versions; `checkout_lagging` fails whatever the reason |
+
+An agent that sees `checkout_behind` relays `user_message` and waits for the
+answer. Result codes do not change with age. Doctor never fetches: it compares
+with the last fetch and says how long ago that was.
 
 <a id="source-roots"></a>
 ## Base check
@@ -954,7 +997,7 @@ that skipped a root never does.
   [source root](#source-roots) recorded, gbrain refuses to publish one that
   reaches outside it. `gbrain doctor` reports such unpushed commits
   (`commits_outside_source_root`), a checkout behind its upstream for over an
-  hour (`checkout_lagging`), pending or long-staged files (`dirty_age`),
+  hour ([`checkout_lagging`](#checkout_behind)), pending or long-staged files (`dirty_age`),
   local versions the opt-in [quarantine](#quarantine) parked
   (`quarantined_changes`), and every commit gbrain did not make
   ([`foreign_writers`](#foreign-writers)).

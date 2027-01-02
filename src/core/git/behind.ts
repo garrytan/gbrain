@@ -1,0 +1,183 @@
+/**
+ * What an owner is told about a checkout that stays behind its remote: how far, since when, which file is in the way of
+ * the move and the next step for each, and, once it has lasted for hours, a question their agent passes on. Reading only:
+ * no file, index entry or object of the checkout is written.
+ */
+import { lstatSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { cliRenderContext, noticeBlock, renderNotice, shellQuote, type Action, type Notice } from '../agent-output.ts';
+import { behindTarget, blockedNextStep, entriesAt, nameFiles, occupiedAt, staysBehind, topOf, wouldBlock, type Behind, type BlockedFiles } from './fast-forward.ts';
+import { GIT_READ_ENV, literalPathspecs } from '../git-env.ts';
+import { git, gitOk } from './git-run.ts';
+import { absGitPath } from './index-restore.ts';
+import { mergeTrees } from './merge-trees.ts';
+
+const HOUR_MS = 3_600_000;
+/** From here on, files in the way are the user's to decide: the lag comes with a question. */
+export const BEHIND_ASK_MS = 6 * HOUR_MS;
+/** No checkout should be behind longer than this without somebody knowing. */
+export const BEHIND_LIMIT_MS = 12 * HOUR_MS;
+
+/**
+ * Why a file is in the way. `untracked`: on this machine only. `merges`: its local edits merge with the incoming version.
+ * `conflicts`: both changed the same lines. `removed_upstream`: edited here, gone on the remote. `removed_here`: deleted
+ * here, changed on the remote. `staged`: what is staged for it is neither what is on disk nor what was last committed, so one
+ * of the two is lost unless somebody looks. `edited`: edited here, and whether it merges could not be worked out.
+ */
+export type BlockKind = 'untracked' | 'staged' | 'merges' | 'conflicts' | 'removed_upstream' | 'removed_here' | 'edited';
+export interface Blocking { path: string; kind: BlockKind; next: string }
+/** What a result says about a checkout that did not move. */
+export interface Lag { behind: Behind; blocked_files?: BlockedFiles; blocking?: Blocking[]; notices?: Notice[] }
+
+const KINDS: readonly BlockKind[] = ['merges', 'conflicts', 'removed_upstream', 'removed_here', 'staged', 'edited', 'untracked'];
+const isGone = (path: string) => { try { lstatSync(path); return false; } catch { return true; } };
+
+/** Those of `paths` whose local version and the incoming one cannot be merged, tried in memory with an index and an object store of their own; null when git could not say. */
+function conflictsOf(top: string, paths: string[], target: string): Set<string> | null {
+  const dir = mkdtempSync(join(tmpdir(), 'gbrain-behind-'));
+  try {
+    mkdirSync(join(dir, 'objects'));
+    const objects = { GIT_OBJECT_DIRECTORY: join(dir, 'objects'), GIT_ALTERNATE_OBJECT_DIRECTORIES: absGitPath(top, 'objects') };
+    const env = { ...objects, GIT_INDEX_FILE: join(dir, 'index') };
+    gitOk(top, ['read-tree', 'HEAD'], 'read-tree', { env });
+    gitOk(top, ['update-index', '--add', '--remove', '-z', '--stdin'], 'update-index', { env, input: paths.map(p => `${p}\0`).join('') });
+    const tree = gitOk(top, ['write-tree'], 'write-tree', { env });
+    const edits = gitOk(top, ['-c', 'user.name=gbrain', '-c', 'user.email=gbrain@localhost', 'commit-tree', '--no-gpg-sign', tree, '-p', 'HEAD', '-m', 'local edits'], 'commit-tree', { env });
+    return new Set(mergeTrees(top, edits, target, undefined, objects).conflicts);
+  } catch {
+    return null;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** A path as git's own commands take it: one with a wildcard in its name would match other files too. */
+const literal = (path: string) => /[*?[\\]|^:/.test(path) ? literalPathspecs([path])[0]! : path;
+
+/** The next step for files of one kind, as full sentences. */
+function nextStep(top: string, kind: BlockKind, paths: string[]): string {
+  const one = paths.length === 1, it = one ? 'it' : 'them';
+  const some = paths.length > 3 ? [] : paths, rest = paths.length > 3 ? ' <these files>' : '';
+  const commit = `${shellQuote(['gbrain', 'git', 'commit-push', '--path', top, '-m', 'Local edits', '--', ...some])}${rest}`;
+  const discard = `${shellQuote(['git', '-C', top, 'restore', '--source=HEAD', '--staged', '--worktree', '--', ...some.map(literal)])}${rest}`;
+  switch (kind) {
+    case 'untracked': return `Move or rename ${nameFiles(paths)}, or delete ${it} if you do not need ${it}; the incoming ${one ? 'file then takes' : 'files then take'} that path.`;
+    case 'merges': case 'edited': return `Commit ${it} (${commit}), or throw the local edits away (${discard}).`;
+    case 'staged': return `Compare the two versions first (${shellQuote(['git', '-C', top, 'diff', '--', ...some.map(literal)])}${rest} shows what the file on disk changes in the staged one). Committing ${it} (${commit}) saves the version on disk and drops the staged one.`;
+    case 'conflicts': return `Commit ${it} (${commit}); gbrain then shows both versions and asks which one wins. Or throw the local edits away (${discard}).`;
+    case 'removed_upstream': return `To keep ${it}, commit ${it} (${commit}) and choose "ours" when gbrain asks. To let ${it} go, throw the local edits away (${discard}).`;
+    case 'removed_here': return `To keep ${it} deleted, commit that (${commit}) and choose "ours" when gbrain asks. To get the remote's version, bring ${it} back (${discard}).`;
+  }
+}
+
+const WHAT: Record<BlockKind, [string, string]> = {
+  untracked: ['file exists only on this machine, where the incoming commits hold another version', 'files exist only on this machine, where the incoming commits hold other versions'],
+  merges: ['file has local edits that merge with the incoming version', 'files have local edits that merge with the incoming versions'],
+  conflicts: ['file was changed here and on the remote in the same place', 'files were changed here and on the remote in the same place'],
+  removed_upstream: ['file was edited here and removed on the remote', 'files were edited here and removed on the remote'],
+  removed_here: ['file was deleted here and changed on the remote', 'files were deleted here and changed on the remote'],
+  staged: ['file has another version staged than the one on disk', 'files have another version staged than the one on disk'],
+  edited: ['file has local edits', 'files have local edits'],
+};
+
+/** Each file in the way of a move to `target`, with the reason and the next step for that file alone. */
+export function explainBlocked(root: string, blocked: BlockedFiles, target: string): Blocking[] {
+  const top = topOf(root);
+  const incoming = entriesAt(top, target, blocked.edited);
+  const changed = (...args: string[]) => new Set(gitOk(top, ['diff', ...args, '--name-only', '-z', '--no-renames'], 'diff', { env: GIT_READ_ENV }).split('\0'));
+  const onDisk = changed(), inIndex = changed('--cached', 'HEAD');
+  const swapped = new Map(blocked.edited.flatMap(p => { const at = occupiedAt(top, p); return at && (at !== p || lstatSync(join(top, p)).isDirectory()) ? [[p, at] as const] : []; }));
+  const edited = blocked.edited.filter(p => !swapped.has(p)), local = [...new Set([...blocked.local_only, ...swapped.values()])];
+  const contested = edited.filter(p => incoming.has(p) && !isGone(join(top, p)));
+  const conflicts = contested.length ? conflictsOf(top, contested, target) : null;
+  const kindOf = (p: string): BlockKind => onDisk.has(p) && inIndex.has(p) ? 'staged' : isGone(join(top, p)) ? 'removed_here' : !incoming.has(p) ? 'removed_upstream' : !conflicts ? 'edited' : conflicts.has(p) ? 'conflicts' : 'merges';
+  return [...edited.map(path => ({ path, kind: kindOf(path) })), ...local.map(path => ({ path, kind: 'untracked' as const }))]
+    .map(({ path, kind }) => ({ path, kind, next: nextStep(top, kind, [path]) }));
+}
+
+/** The files in the way, one line for each kind: how many, which (the first 20) and the next step. */
+export function blockingLines(root: string, blocking: Blocking[]): string[] {
+  const top = topOf(root);
+  return KINDS.flatMap(kind => {
+    const paths = blocking.filter(b => b.kind === kind).map(b => b.path);
+    return paths.length ? [`${paths.length} ${WHAT[kind][paths.length === 1 ? 0 : 1]}: ${nameFiles(paths)}. ${nextStep(top, kind, paths)}`] : [];
+  });
+}
+
+export const ageMs = (behind: Behind, now = Date.now()): number => behind.since ? Math.max(0, now - Date.parse(behind.since)) : 0;
+/** "7 hours", "3 days": whole units, rounded down. */
+export function ageText(ms: number): string {
+  const hours = Math.floor(ms / HOUR_MS), days = Math.floor(hours / 24);
+  const [n, unit] = days >= 2 ? [days, 'day'] : hours >= 1 ? [hours, 'hour'] : [Math.floor(ms / 60_000), 'minute'];
+  return `${n} ${unit}${n === 1 ? '' : 's'}`;
+}
+
+/** The step that fits most of the files: commit what can be committed, else look at what differs. */
+function blockedFix(top: string, blocking: Blocking[], user_message: string): Action {
+  const commit = blocking.filter(b => b.kind === 'merges').map(b => b.path);
+  const shared = { ask_user: true as const, consent: [], actor: 'user' as const, requires_exclusive: false, docs: 'docs/guides/shared-checkout-git.md#checkout_behind', user_message,
+    verify: { argv: ['gbrain', 'doctor', '--only', 'checkout_lagging', '--json'] } };
+  return commit.length && commit.length <= 20
+    ? { ...shared, argv: ['gbrain', 'git', 'commit-push', '--path', top, '-m', 'Local edits', '--', ...commit], why: `Commits ${commit.length} ${commit.length === 1 ? 'file' : 'files'} whose local edits merge with the incoming version. Only the user can say whether they should be on the remote.` }
+    : { ...shared, argv: ['git', '-C', top, 'status', '--short'], why: 'Read-only: lists what differs here. Only the user can say which version of each file stays.' };
+}
+
+/** The question for the user once files have kept a checkout behind for BEHIND_ASK_MS; null before that. */
+export function behindNotice(root: string, behind: Behind, blocking: Blocking[], now = Date.now()): Notice | null {
+  const age = ageMs(behind, now);
+  if (!blocking.length || age < BEHIND_ASK_MS) return null;
+  const top = topOf(root), files = `${blocking.length} ${blocking.length === 1 ? 'file' : 'files'}`;
+  const late = age >= BEHIND_LIMIT_MS;
+  const one = blocking.length === 1;
+  const sorted = KINDS.flatMap(kind => {
+    const paths = blocking.filter(b => b.kind === kind).map(b => b.path), more = paths.length - 5;
+    return paths.length ? [`${paths.length} ${WHAT[kind][paths.length === 1 ? 0 : 1]} (${paths.slice(0, 5).join(', ')}${more > 0 ? ` and ${more} more` : ''}).`] : [];
+  });
+  const user_message = `${late ? `${top} is out of date: it` : `The folder ${top}`} has been missing changes from its remote for ${ageText(age)}${late ? ', and everything that reads it sees old versions' : ''}. It cannot catch up by itself, because gbrain never overwrites a file that was changed here: ${sorted.join(' ')} `
+    + `${one ? 'Should I save this change to the remote' : 'For each of them, should I save the change made here to the remote'}, or may I throw it away and take the remote's version?`;
+  return { code: 'checkout_behind', kind: 'ask', dedupe_key: top, why: `${top} is ${behind.commits} ${behind.commits === 1 ? 'commit' : 'commits'} behind its remote for ${ageText(age)}${late ? ` (the limit is ${BEHIND_LIMIT_MS / HOUR_MS} hours)` : ''}; ${files} ${blocking.length === 1 ? 'is' : 'are'} in the way.`,
+    fix: blockedFix(top, blocking, user_message), user_message };
+}
+
+/** What to report for a checkout that did not move to `target` because of `blocked`. */
+export function lagOf(root: string, target: string, blocked: BlockedFiles | null): Lag {
+  const behind = behindTarget(root, target);
+  let blocking: Blocking[] = [];
+  try { if (blocked) blocking = explainBlocked(root, blocked, target); } catch { /* the move's own outcome stands; `blocked_files` still names the files */ }
+  const notice = behindNotice(root, behind, blocking);
+  return { behind, ...(blocking.length ? { blocking } : {}), ...(notice ? { notices: [notice] } : {}) };
+}
+
+/** {@link lagOf} without trying the move; null when the checkout is level with `target`. `unread`: git could not say which files are in the way. */
+export function lagBehind(root: string, target: string, timeoutMs?: number): (Lag & { unread?: true }) | null {
+  if (!behindTarget(root, target).commits) return null;
+  try { return lagOf(root, target, wouldBlock(root, target, timeoutMs)); } catch { return { ...lagOf(root, target, null), unread: true }; }
+}
+
+/** How far behind the checkout is, each file in the way with its next step, and the command that moves it afterwards. */
+export function lagText(root: string, lag: Partial<Lag>, then: string): string {
+  const blocking = lag.blocking ?? [];
+  const files: BlockedFiles = lag.blocked_files ?? { local_only: blocking.filter(b => b.kind === 'untracked').map(b => b.path), edited: blocking.filter(b => b.kind !== 'untracked').map(b => b.path) };
+  const lines = blocking.length ? blockingLines(root, blocking) : [blockedNextStep(files)];
+  return [staysBehind(files, lag.behind!), ...lines.map(line => `\n  - ${line}`), `\n${then}`].join('');
+}
+
+/** The question for the user, as the CLI prints it. */
+export const askText = (notices: Notice[] | undefined): string =>
+  (notices ?? []).filter(n => n.code === 'checkout_behind').map(n => `${noticeBlock(renderNotice(n, cliRenderContext()))}\n`).join('');
+
+const FETCHED_NAME = 'brain-last-fetch';
+/** Notes a fetch that worked: git leaves no trace of one that brought nothing and wrote no FETCH_HEAD. */
+export function noteFetched(root: string): void {
+  try { writeFileSync(absGitPath(root, FETCHED_NAME), ''); } catch { /* best-effort: the age of the last fetch is then read from git's own files */ }
+}
+
+/** When the remote was last read here, as far as this machine can tell; null when it cannot. */
+export function lastFetched(root: string): Date | null {
+  const upstream = git(root, ['rev-parse', '--symbolic-full-name', '@{upstream}']).stdout.trim();
+  const times = [FETCHED_NAME, 'FETCH_HEAD', ...(upstream ? [`logs/${upstream}`] : [])].flatMap(name => {
+    try { return [statSync(absGitPath(root, name)).mtimeMs]; } catch { return []; }
+  });
+  return times.length ? new Date(Math.max(...times)) : null;
+}
