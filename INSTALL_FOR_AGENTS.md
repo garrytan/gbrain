@@ -66,6 +66,10 @@ chmod +x ~/.local/bin/gbrain
 
 Skip for keyless memory (keyword search + typed graph need no keys). Cloud providers receive indexed/query text ([where text goes](docs/guides/memory-boundaries.md#where-text-goes)). Optional keys (`~/.gbrain/config.json`, `gbrain config set <vendor>_api_key`, or `~/.gbrain/env` 0600 for daemons): `VOYAGE_API_KEY` (default `voyage:voyage-4` + `voyage:rerank-3-lite`), `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`. Model switches need explicit consent (`skills/migrations/v0.46.3.0.md`).
 
+**Keys in 1Password?** Ask the user whether they keep their keys there. If so, set up [the sync](docs/guides/onepassword-sync.md#set-it-up): the user makes one vault and its token and enters the token at a terminal themselves, never in the chat. GBrain then follows every change. Only where `docker info` already works, also mention [their own Connect server](docs/guides/onepassword-sync.md#use-your-own-1password-connect-server); never install Docker for it.
+
+**A program or another agent here needs a key?** Start it with `gbrain creds run --env OPENAI_API_KEY=openai -- <command>` ([guide](docs/guides/credential-vault.md#run-a-program-with-a-saved-key)). Don't fetch keys with `op`: that uses up the daily limit of the user's 1Password account. Never run `env` or `printenv` this way.
+
 ## Step 3: Create the Brain
 
 **Claude Code or Codex** (one command initializes keyless PGLite if needed, wires MCP + hooks, and verifies; swap `codex` for `claude-code`):
@@ -180,7 +184,7 @@ unit, cron entry, connector or dream schedule, and self-upgrade stays `notify`
 (it reports releases and installs none). An upgrade never installs autopilot on
 a brain without one. Turn each on only when the user asks:
 
-- **Keys and embeddings:** the key (Step 2), then
+- **Keys and embeddings:** the key, or the 1Password sync (Step 2), then
   `gbrain init --force --embedding-model voyage:voyage-4 --embedding-dimensions 1024`.
 - **Autopilot** (Postgres): `gbrain autopilot --install --repo <path>`; PGLite uses `gbrain serve`.
 - **Dream schedule:** cron `0 2 * * * <wrapper> dream` ([wrapper](docs/guides/cron-schedule.md#calling-gbrain-unattended)).
