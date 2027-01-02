@@ -235,6 +235,7 @@ test('Google Gmail and Calendar ingest, fail without advancing, restart, and del
       if (url.includes('/history?')) return json({ historyId: delta ? '200' : '100', history: delta && !removed ? [{ messagesAdded: [{ message: { id: '17bb00000000a001', threadId } }] }] : [] });
       if (url.includes('/threads/')) {
         if (fail) return json({ error: { message: 'fixture unavailable' } }, 400);
+        if (removed) return json({ error: { message: 'Requested entity was not found.' } }, 404);
         return json({ id: threadId, messages: [{ id: '17bb00000000a001', threadId, internalDate: String(at), labelIds: ['INBOX'], payload: { mimeType: 'text/plain', headers: [{ name: 'From', value: 'sender@example.invalid' }, { name: 'To', value: config.g_account }, { name: 'Subject', value: 'Example question' }], body: { data: Buffer.from('Could you review the example plan?').toString('base64url') } } }] });
       }
       throw new Error('Unexpected external fixture route');

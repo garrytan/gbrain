@@ -62,7 +62,8 @@ VMs, selects only names with a TTL (or the older
 whose expiry plus a 15-minute grace has passed, from any owner or tool, and prints each `ubirun-*` VM's owner, age, expiry and action
 plus an owner-notice block (expired VMs grouped by owner and the thread code
 the owner tag names). It is a dry run unless given `--apply`, which destroys
-each expired VM through `ubi-runner.sh down`, and it refuses the whole run when
+each expired VM through `ubi-runner.sh down`. It reads the crews' keep list first (`--keep-list PATH`): an owner with a future `until` is left alone, and a missing or
+unreadable list destroys nothing (exit 4). It refuses the whole run when
 more than `--max` (40) VMs are expired. It never selects an owner-tagged name
 without a TTL, a legacy untagged `ubirun-<epoch>-*` name or a VM the
 runner did not name, whoever owns it.
