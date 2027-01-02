@@ -291,6 +291,17 @@ jobs:
       - name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
+      # One transaction sets up a brain's whole schema, and a server with default settings has no room for the locks of many at once.
+      - name: Let the Postgres service hold as many brains at once as there are groups
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker exec "$SERVICE" psql -U postgres -v ON_ERROR_STOP=1 -c 'ALTER SYSTEM SET max_connections = 400' -c 'ALTER SYSTEM SET max_locks_per_transaction = 1024'
+          docker restart "$SERVICE"
+          for _ in $(seq 60); do docker exec "$SERVICE" pg_isready -h 127.0.0.1 -U postgres && break; sleep 1; done
+          test "$(docker exec "$SERVICE" psql -U postgres -Atc 'SHOW max_locks_per_transaction')" = 1024
+        env:
+          SERVICE: ${{ job.services.postgres.id }}
       - name: Move brains to the real engine and back
         shell: bash
         run: |
