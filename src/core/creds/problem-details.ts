@@ -60,6 +60,7 @@ export type ConnectionErrorCode =
   | 'IDEMPOTENCY_IN_FLIGHT'
   | 'GENERATION_CONFLICT'
   | 'CONNECTION_NOT_FOUND'
+  | 'CONVERSATIONS_BUSY'
   | 'KEY_VIEW_PRIVATE_ONLY'
   | 'KEY_VIEW_NOT_LOGGED'
   | 'PROBE_FAILED'
@@ -337,6 +338,16 @@ const PROBLEM_CATALOG: Readonly<Record<ConnectionErrorCode, ProblemTemplate>> = 
     defaultReconcileHint: 'Another writer updated or revoked this credential since you last read it.',
     defaultNextAction: 'Fetch GET /admin/api/v1/connections to read the latest grant_generation and retry.',
     anchor: 'concurrency-cas',
+  },
+  CONVERSATIONS_BUSY: {
+    status: 409,
+    title: 'Another run of this service is going on',
+    retryable: true,
+    defaultSideEffects: 'none',
+    defaultRetryAfter: 10,
+    defaultReconcileHint: null,
+    defaultNextAction: 'Wait until the run is done (GET /admin/api/v1/conversations shows it), or stop it.',
+    anchor: 'connections-api',
   },
   CONNECTION_NOT_FOUND: {
     status: 404,

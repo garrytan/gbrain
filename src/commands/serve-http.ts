@@ -902,6 +902,7 @@ ${bootstrapFromEnv
     const { startServeHeadWatcher } = await import('../core/serve-head-watcher.ts');
     const headWatcher = startServeHeadWatcher(engine, { log: (line) => console.error(line), resident: 'serve-http' });
     const onePassword = (await import('../core/creds/onepassword-schedule.ts')).startOnePasswordSchedule({ log: (line) => console.error(line) });
+    const dailyConversations = (await import('../core/connectors/recorded-run.ts')).startDailyConversations(engine, { log: (line) => console.error(line) });
     const stopDelegatedSync = (timeoutMs?: number) => {
       ipcBinding.close();
       return Promise.all([
@@ -910,7 +911,7 @@ ${bootstrapFromEnv
       ]);
     };
     const deregisterEngineCleanup = registerCleanup('pglite-engine-disconnect', async () => {
-      onePassword.stop(); await headWatcher.stop(); movementWatch.stop(); await factsDrain?.stop(); await stopDelegatedSync(1_000);
+      onePassword.stop(); dailyConversations.stop(); await headWatcher.stop(); movementWatch.stop(); await factsDrain?.stop(); await stopDelegatedSync(1_000);
       await (await import('../core/facts/queue.ts')).stopFactsQueueForExit();
       await closeRelayResources(options.relayStore, options.relayAudit); await engine.disconnect();
     });
@@ -918,7 +919,7 @@ ${bootstrapFromEnv
       await waitForHttpServerLifecycle(httpServer);
     } finally {
       ipcBinding.close();
-      onePassword.stop(); await headWatcher.stop(); movementWatch.stop(); await factsDrain?.stop(); await stopDelegatedSync();
+      onePassword.stop(); dailyConversations.stop(); await headWatcher.stop(); movementWatch.stop(); await factsDrain?.stop(); await stopDelegatedSync();
       await closeRelayResources(options.relayStore, options.relayAudit);
       deregisterIpcCleanup();
       deregisterEngineCleanup();

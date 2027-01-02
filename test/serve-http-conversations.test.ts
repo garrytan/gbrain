@@ -1,0 +1,246 @@
+/**
+ * The web admin's import of ChatGPT and Claude history: preview, sample, whole import, stop, the owner's answer about
+ * unsure conversations, the daily switch, and a run that a restart cut off. Real routes, engine and importer; the
+ * services are fixtures. PGLite, and PostgreSQL when DATABASE_URL is set.
+ */
+import { afterAll, beforeAll, beforeEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
+import cookieParser from 'cookie-parser';
+import express from 'express';
+import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import type { AddressInfo, Server } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createRequireAdmin } from '../src/commands/serve-http-admin-api.ts';
+import { createAdminLimiters } from '../src/commands/serve-http-admin-limits.ts';
+import { mountAdminConnections } from '../src/commands/serve-http-connections.ts';
+import { deleteCredential, saveCredential } from '../src/core/connectors/credentials.ts';
+import { connectorSyncLockId, readRun, startRun, syncWhatIsDue } from '../src/core/connectors/recorded-run.ts';
+import { tryAcquireDbLock } from '../src/core/db-lock.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { importFromContent } from '../src/core/import-file.ts';
+import { makeConnectorSyncHandler } from '../src/core/minions/handlers/connector-sync.ts';
+import type { MinionJobContext } from '../src/core/minions/types.ts';
+import { chatgptHandler, newFixtureState, type FixtureConversation, type FixtureState } from './fixtures/connectors/fixture-server.ts';
+import { connectTemplateBrain } from './helpers/brain-template.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { testBackends } from './helpers/test-backends.ts';
+import { envForFile } from './helpers/with-env.ts';
+
+setDefaultTimeout(60_000);
+const home = mkdtempSync(join(tmpdir(), 'gbrain-conversations-'));
+envForFile({ GBRAIN_HOME: home, GBRAIN_CONNECTOR_CHATGPT_COOKIE: undefined, GBRAIN_CONNECTOR_CHATGPT_TOKEN: undefined, GBRAIN_CONNECTOR_CLAUDE_COOKIE: undefined, GBRAIN_CONNECTOR_CLAUDE_TOKEN: undefined });
+afterAll(() => rmSync(home, { recursive: true, force: true }));
+
+const T0 = Date.parse('2026-04-12T09:30:00Z') / 1000, COOKIE = '__Secure-next-auth.session-token=made-up-cookie-value';
+const PATH = '/admin/api/v1/conversations';
+interface Run { id: string; kind: string; state: string; step: string | null; listed: number; fetched: number; saved: number; to_fetch: number | null; counts: Record<string, number> | null; finished_at: string | null; message: string | null }
+interface Service { provider: string; name: string; sign_in: string; saved_key_encrypted: boolean; daily: { on: boolean; last_sync_at: string | null }; undecided: Array<Record<string, unknown>>; undecided_count: number; not_saved_count: number; run: Run | null }
+
+for (const backend of testBackends()) describe(`conversation imports in the web admin [${backend}]`, () => {
+  let engine: BrainEngine, close: () => Promise<void>, server: Server, base: string, state: FixtureState, gate: Promise<void> | null = null, n = 0;
+  const databaseUrl = process.env.DATABASE_URL;
+  const fetchImpl = async (url: string, init?: unknown) => {
+    const request = new Request(url, init as RequestInit);
+    if (gate && /\/conversation\//.test(url)) await gate;
+    return chatgptHandler(state)(request);
+  };
+  const deps = { fetchImpl: fetchImpl as never, sleep: () => Promise.resolve() };
+  const session = 'a'.repeat(64), cookie = `gbrain_admin=${session}`;
+
+  beforeAll(async () => {
+    if (backend === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(databaseUrl!));
+    else { engine = await connectTemplateBrain(join(home, `database-${backend}`)); close = () => engine.disconnect(); }
+    const app = express();
+    app.use(cookieParser());
+    await new Promise<void>(resolve => { server = app.listen(0, '127.0.0.1', () => resolve()); });
+    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const limits = createAdminLimiters();
+    mountAdminConnections(app, { engine, issuerUrl: new URL(base), requireAdmin: createRequireAdmin(new Map([[session, Date.now() + 3_600_000]])), adminLimits: { ...limits, connections: (_req, _res, next) => next() }, usageGbrainHome: home },
+      { env: {}, log: () => {}, conversations: deps });
+  });
+  afterAll(async () => { await new Promise<void>(resolve => server.close(() => resolve())); await close(); });
+  beforeEach(async () => {
+    gate = null;
+    state = newFixtureState();
+    saveCredential({ provider: 'chatgpt', strategy: 'browser-session', cookie: COOKIE, savedAt: new Date(Date.now() - 1_000).toISOString() });
+    for (const key of ['source.default.run', 'source.default.stop_run', 'source.default.synced', 'source.default.failed', 'source.default.watermark_iso', 'source.default.last_sync_at', 'auth_error_at', 'auto_sync']) await engine.unsetConfig(`connectors.chatgpt.${key}`);
+  });
+
+  const chat = (title = 'Garden plan'): FixtureConversation => {
+    const mark = `${backend}chat${++n}`;
+    return { id: randomUUID(), title: `${title} ${mark}`, createTime: T0 + n * 86_400, updateTime: T0 + n * 86_400 + 90, turns: [
+      { role: 'user', text: `${mark}: how do I plan a garden with raised beds?` },
+      { role: 'assistant', text: `Start with the sun, ${mark}. Measure where it falls, then draw three beds.` },
+    ] };
+  };
+  const mark = (c: FixtureConversation) => c.title.split(' ').at(-1)!;
+  const copies = async (c: FixtureConversation) => (await engine.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE deleted_at IS NULL AND strpos(compiled_truth, $1) > 0', [mark(c)])).map(p => p.slug);
+  const get = async () => {
+    const res = await fetch(base + PATH, { headers: { Cookie: cookie } }), text = await res.text();
+    expect(res.status).toBe(200);
+    expect(text).not.toContain('made-up-cookie-value');
+    return JSON.parse(text) as { csrf_token: string; services: Service[] };
+  };
+  const chatgpt = async () => (await get()).services.find(s => s.provider === 'chatgpt')!;
+  const post = async (path: string, body: unknown, headers: Record<string, string> = { Origin: base }) => {
+    const res = await fetch(`${base}${PATH}/${path}`, { method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) });
+    return { status: res.status, body: await res.json() as Record<string, unknown> & { run: Run } };
+  };
+  const until = async (what: (s: Service) => boolean): Promise<Service> => {
+    for (let i = 0; i < 400; i++) { const s = await chatgpt(); if (what(s)) return s; await Bun.sleep(50); }
+    throw new Error(`never: ${JSON.stringify(await chatgpt())}`);
+  };
+  const run = async (kind: string): Promise<Service> => {
+    const started = await post('chatgpt/run', { kind });
+    expect(started).toMatchObject({ status: 200, body: { run: { kind, state: 'running', step: 'listing', counts: null, finished_at: null } } });
+    return until(s => s.run!.id === started.body.run.id && s.run!.state !== 'running');
+  };
+
+  test('only the signed-in owner, with a token for changes', async () => {
+    expect((await fetch(base + PATH)).status).toBe(401);
+    for (const path of ['run', 'stop', 'decide', 'daily']) {
+      expect((await fetch(`${base}${PATH}/chatgpt/${path}`, { method: 'POST' })).status).toBe(401);
+      expect((await post(`chatgpt/${path}`, {}, {})).status).toBe(403);
+      expect((await post(`chatgpt/${path}`, {}, { Origin: 'https://attacker.example' })).status).toBe(403);
+    }
+    const { csrf_token } = await get();
+    expect(await post('chatgpt/daily', { on: true }, { 'X-GBrain-CSRF': csrf_token })).toMatchObject({ status: 200, body: { daily: { on: true } } });
+    const capabilities = await (await fetch(`${base}/admin/api/v1/capabilities`, { headers: { Cookie: cookie } })).json() as { features: Record<string, boolean> };
+    expect(capabilities.features.conversation_imports).toBe(true);
+  });
+
+  test('preview saves nothing, the sample saves five, and the import goes on from there', async () => {
+    state.conversations = Array.from({ length: 7 }, () => chat());
+    expect(await chatgpt()).toMatchObject({ name: 'ChatGPT', sign_in: 'saved', run: null, undecided: [], undecided_count: 0, not_saved_count: 0, daily: { on: false, last_sync_at: null } });
+    const preview = await run('preview');
+    expect(preview.run).toMatchObject({ state: 'done', step: null, listed: 7, fetched: 0, saved: 0, counts: { new: 7, already_there: 0, continued: 0, unsure: 0 } });
+    expect(state.hits.detail ?? 0).toBe(0);
+    expect(await copies(state.conversations[0]!)).toEqual([]);
+
+    expect((await run('sample')).run).toMatchObject({ state: 'done', fetched: 5, saved: 5, to_fetch: 5, counts: { new: 5, already_there: 0, continued: 0, unsure: 0 }, message: null });
+    const all = await run('all');
+    expect(all.run).toMatchObject({ state: 'done', fetched: 2, saved: 2, counts: { new: 2, already_there: 5, continued: 0, unsure: 0 } });
+    expect(all.daily.last_sync_at).not.toBeNull();
+    for (const c of state.conversations) expect((await copies(c)).length).toBe(1);
+
+    const first = state.conversations[0]!;
+    first.updateTime += 30 * 86_400;
+    first.turns.push({ role: 'user', text: `And tomatoes, ${mark(first)}?` });
+    expect((await run('all')).run).toMatchObject({ saved: 1, counts: { new: 0, continued: 1, unsure: 0 } });
+    expect((await copies(first)).length).toBe(1);
+  });
+
+  test('unsure conversations wait for the owner, and his answer counts', async () => {
+    const same = chat(), both = chat(), later = chat();
+    state.conversations = [same, both, later];
+    for (const c of state.conversations) await importFromContent(engine, `old/${new Date(c.createTime * 1000).toISOString().slice(0, 10)}-${mark(c)}`, `---\ntype: note\ntitle: ${c.title}\n---\n\nA summary of ${mark(c)}.\n`, { sourceId: 'default', noEmbed: true });
+    expect((await run('preview')).run!.counts).toEqual({ new: 0, already_there: 0, continued: 0, unsure: 3 });
+    const all = await run('all');
+    expect(all).toMatchObject({ undecided_count: 3, not_saved_count: 0, run: { state: 'done', saved: 0, counts: { new: 0, already_there: 0, continued: 0, unsure: 3 } } });
+    expect(all.undecided).toContainEqual({ id: same.id, title: same.title, old_page: expect.stringContaining(mark(same)), old_source: 'default', reason: 'maybe_same' });
+
+    expect((await post('chatgpt/decide', { same: [same.id], as_new: [same.id] })).status).toBe(400);
+    expect((await post('chatgpt/decide', { same: 'all' })).status).toBe(400);
+    const decided = await post('chatgpt/decide', { same: [same.id], as_new: [both.id, 'never-seen'] });
+    expect(decided).toMatchObject({ status: 200, body: { undecided_count: 1, not_saved_count: 0, undecided: [{ id: later.id }] } });
+    expect((await run('all')).run).toMatchObject({ state: 'done', saved: 1, counts: { new: 1, unsure: 1 } });
+    expect([(await copies(same)).length, (await copies(both)).length, (await copies(later)).length]).toEqual([1, 2, 1]);
+  });
+
+  test('one run at a time; stopping keeps what is saved, and the next import goes on', async () => {
+    state.conversations = Array.from({ length: 3 }, () => chat());
+    let open = () => {};
+    gate = new Promise(resolve => { open = resolve; });
+    const started = await post('chatgpt/run', { kind: 'all' });
+    expect(started.status).toBe(200);
+    const busy = await until(s => s.run!.listed === 3);
+    expect(busy.run).toMatchObject({ state: 'running', counts: null, finished_at: null });
+    expect(busy.run).not.toHaveProperty('beat_at');
+    expect(await post('chatgpt/run', { kind: 'preview' })).toMatchObject({ status: 409, body: { code: 'CONVERSATIONS_BUSY', detail: expect.stringContaining('ChatGPT') } });
+    expect((await post('chatgpt/decide', { same: [] })).status).toBe(409);
+    expect((await post('chatgpt/stop', {})).status).toBe(200);
+    await Bun.sleep(2_500);
+    open();
+    gate = null;
+    const stopped = await until(s => s.run!.state !== 'running');
+    expect(stopped.run).toMatchObject({ state: 'stopped', message: expect.stringContaining('Stopped') });
+    expect(stopped.not_saved_count).toBe(0);
+    expect((await run('all')).run).toMatchObject({ state: 'done' });
+    for (const c of state.conversations) expect((await copies(c)).length).toBe(1);
+  });
+
+  test('a sign-in the service refuses is named, and a new one clears it', async () => {
+    state.conversations = [chat()];
+    state.script = [{ pathIncludes: '/api/auth/session', status: 401, body: {} }, { pathIncludes: '/backend-api/', status: 401, body: {} }];
+    for (const kind of ['preview', 'all']) expect(await run(kind)).toMatchObject({ sign_in: 'expired', run: { state: 'failed', counts: null, message: 'ChatGPT no longer accepts the saved sign-in. Connect it again.' } });
+    state.script = [{ pathIncludes: '/', status: 403, contentType: 'text/html', body: '<html>Just a moment...</html>' }];
+    expect(await run('preview')).toMatchObject({ sign_in: 'blocked', run: { state: 'failed', message: expect.stringContaining('export') } });
+    state.script = [];
+    saveCredential({ provider: 'chatgpt', strategy: 'browser-session', cookie: COOKIE, savedAt: new Date(Date.now() + 1_000).toISOString() });
+    expect(await chatgpt()).toMatchObject({ sign_in: 'saved' });
+    expect((await run('all')).run).toMatchObject({ state: 'done', saved: 1 });
+    await deleteCredential('chatgpt');
+    expect(await chatgpt()).toMatchObject({ sign_in: 'none' });
+    expect(await post('chatgpt/run', { kind: 'all' })).toMatchObject({ status: 404, body: { detail: expect.stringContaining('Connect it first') } });
+  });
+
+  test('a service that asks for a break leaves the import to be continued', async () => {
+    state.conversations = Array.from({ length: 3 }, () => chat());
+    state.script = [{ pathIncludes: '/conversation/', status: 429, body: {}, headers: { 'retry-after': '3600' } }];
+    expect((await run('all')).run).toMatchObject({ state: 'more', message: expect.stringContaining('slow down') });
+    state.script = [];
+    expect((await run('all')).run).toMatchObject({ state: 'done', saved: 3 });
+  });
+
+  test('a run that a restart cut off says so, and can be started again', async () => {
+    state.conversations = [chat()];
+    await engine.setConfig('connectors.chatgpt.source.default.run', JSON.stringify({ id: 'old', kind: 'all', state: 'running', step: 'fetching', listed: 9, fetched: 4, saved: 3, to_fetch: 9, counts: null, started_at: '2026-04-12T09:00:00.000Z', finished_at: null, message: null, sign_in_problem: null, beat_at: '2026-04-12T09:10:00.000Z' }));
+    expect((await chatgpt()).run).toMatchObject({ id: 'old', state: 'interrupted', step: null, saved: 3, finished_at: '2026-04-12T09:10:00.000Z', message: expect.stringContaining('restarted') });
+    expect((await run('all')).run).toMatchObject({ state: 'done', saved: 1 });
+  });
+
+  test('what is wrong with a request is said', async () => {
+    expect((await post('chatgpt/run', { kind: 'everything' })).status).toBe(400);
+    expect((await post('chatgpt/daily', { on: 'yes' })).status).toBe(400);
+    expect((await post('fireflies/run', { kind: 'all' })).status).toBe(404);
+  });
+
+  test('the daily sync runs only where it is on, once a day, and leaves a failed service alone for a while', async () => {
+    state.conversations = [chat()];
+    const due = (hours = 0) => syncWhatIsDue(engine, { deps, nowMs: Date.now() + hours * 3_600_000 });
+    expect(await due()).toEqual([]);
+    await post('chatgpt/daily', { on: true });
+    expect(await due()).toEqual(['chatgpt']);
+    expect(await chatgpt()).toMatchObject({ daily: { on: true }, run: { kind: 'daily', state: 'done', saved: 1 } });
+    expect(await due(12)).toEqual([]);
+    state.script = [{ pathIncludes: '/', status: 403, contentType: 'text/html', body: '<html>Just a moment...</html>' }];
+    expect(await due(25)).toEqual(['chatgpt']);
+    expect(await chatgpt()).toMatchObject({ sign_in: 'blocked', run: { kind: 'daily', state: 'failed' } });
+    await engine.unsetConfig('connectors.chatgpt.source.default.last_sync_at');
+    expect(await due(1)).toEqual([]);
+    expect(await due(7)).toEqual(['chatgpt']);
+  });
+
+  test('a scheduled job leaves the same record, and its failure still reaches the queue', async () => {
+    state.conversations = [chat()];
+    await engine.setConfig('connectors.chatgpt.auto_sync', 'true');
+    const job = (d = deps) => makeConnectorSyncHandler(engine, d)({ data: { provider: 'chatgpt', sourceId: 'default' }, signal: new AbortController().signal, updateProgress: async () => {} } as unknown as MinionJobContext);
+    expect(await job()).toMatchObject({ status: 'success', saved: 1 });
+    expect((await chatgpt()).run).toMatchObject({ kind: 'daily', state: 'done', counts: { new: 1 } });
+    state.conversations.push(chat());
+    await expect(job({ ...deps, runIngest: (async () => { throw new Error('disk full'); }) as never } as never)).rejects.toThrow('disk full');
+    expect((await chatgpt()).run).toMatchObject({ kind: 'daily', state: 'failed', message: expect.not.stringContaining('disk full') });
+  });
+
+  test('a running import keeps its lock fresh and gives it back', async () => {
+    state.conversations = [chat()];
+    const started = await startRun(engine, { provider: 'chatgpt', sourceId: 'default', kind: 'all', deps });
+    expect(await tryAcquireDbLock(engine, connectorSyncLockId('chatgpt'), 1)).toBeNull();
+    expect((await started!.finished).run.state).toBe('done');
+    const lock = await tryAcquireDbLock(engine, connectorSyncLockId('chatgpt'), 1);
+    expect(lock).not.toBeNull();
+    await lock!.release();
+    expect((await readRun(engine, 'chatgpt', 'default'))!.state).toBe('done');
+  });
+});

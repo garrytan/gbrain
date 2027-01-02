@@ -254,6 +254,8 @@ off until you enable it.
   installs the right OS tick (launchd / systemd / crontab / container start
   script) and runs the dispatch. It is credential-gated and auto_sync-gated, and
   a dead cookie stops it (and surfaces in `gbrain doctor`).
+- **A running `gbrain serve --http`:** looks every 10 minutes whether a daily sync is due and runs it, on PGLite and
+  Postgres. Nothing to install. A service that failed is left alone for 6 hours.
 - **Host cron (daemonless):** `0 6 * * * gbrain connectors sync --all` (daily). It exits 1 when a
   provider refused the run (`auth_required`, `forbidden`, `rate_limited`) or its conversation list
   failed; a run that stopped at its own limit exits 0 and continues next time.
@@ -269,6 +271,22 @@ while the job waited. Only an explicit `gbrain connectors sync <provider>`
 
 On PGLite (the default engine, no worker daemon) sync runs inline; on Postgres,
 `--background` submits a `connector-sync` minion job (single-flight per provider).
+
+## Import from the web admin
+
+The server of `gbrain serve --http` offers the same import to its admin page (`features.conversation_imports` in
+`GET /admin/api/v1/capabilities`), for the owner's admin session only, with the CSRF token for changes:
+
+| Call | What it does |
+|---|---|
+| `GET /admin/api/v1/conversations` | For each service: its sign-in, the daily sync, the unsure conversations, and the last run with its progress |
+| `POST /admin/api/v1/conversations/<provider>/run` `{"kind": "preview" \| "sample" \| "all"}` | Starts a run and answers at once. `sample` fetches up to 5 conversations |
+| `POST .../<provider>/stop` | Stops within seconds. What is saved stays, and `all` goes on from there |
+| `POST .../<provider>/decide` `{"same": [ids], "as_new": [ids]}` | The owner's answer about unsure conversations, like `--same` and `--as-new`. The next `all` acts on it |
+| `POST .../<provider>/daily` `{"on": true}` | `connectors.<provider>.auto_sync` |
+
+A run belongs to the server: it goes on when the page is closed, and a run that a restart cut off says so. One run per
+service at a time, the syncs of the command line and of autopilot with `--background` included; a second one gets 409.
 
 ## Config keys
 

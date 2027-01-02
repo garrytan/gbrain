@@ -113,6 +113,10 @@ export interface ConnectorSyncResult {
   alreadyThere: number;
   /** Conversations whose new messages went onto such an older page. */
   continued: number;
+  /** Conversations written this run: new ones, and ones that went on. */
+  saved: number;
+  /** Those of `saved` that went on and have a page gbrain wrote. */
+  wentOn: number;
   /** Conversations whose older page lacks messages in the middle, or has them in other words. They were not added. */
   unmatched: UnmatchedConversation[];
   /** Conversations not saved until their owner decides about an older page that may be the same one, or that gbrain may not write to (`--same`, `--as-new`). */
@@ -237,7 +241,7 @@ export interface ConnectorSyncOpts {
   signal?: AbortSignal;
   /** The CLI's trusted-local operation context, handed to the transcripts ingest: a writer-claimed brain refuses the direct import without it. */
   context?: OperationContext;
-  onProgress?: (p: { phase: 'list' | 'fetch' | 'ingest'; listed: number; fetched: number; imported: number }) => void;
+  onProgress?: (p: { phase: 'list' | 'fetch' | 'ingest'; listed: number; fetched: number; imported: number; saved?: number; toFetch?: number }) => void;
   deps?: ConnectorSyncDeps;
 }
 
@@ -293,6 +297,8 @@ export async function runConnectorSync(
     skippedUnchanged: 0,
     alreadyThere: 0,
     continued: 0,
+    saved: 0,
+    wentOn: 0,
     unmatched: [],
     undecided: 0,
     quarantined: [],
@@ -338,12 +344,7 @@ export async function runConnectorSync(
     await engine.setConfig(syncedKey, JSON.stringify(synced));
     await engine.setConfig(failedKey, JSON.stringify(failed));
   };
-  for (const id of opts.same ?? []) {
-    if (!ownerDecides(failed[id]?.code)) continue;
-    synced[id] = failed[id].updatedAt;
-    delete failed[id];
-  }
-  for (const id of opts.asNew ?? []) chooseAsNew(failed, id, synced[id]);
+  applyChoices(failed, synced, opts.same ?? [], opts.asNew ?? []);
   if ((opts.same?.length || opts.asNew?.length) && !opts.dryRun) await saveLedgers();
   const stopBefore = watermark ? subtractDays(watermark, windowDays, now) : undefined;
 
@@ -409,6 +410,7 @@ export async function runConnectorSync(
   const capped = plan.capped;
   const retryIds = new Set(plan.retries.map(s => s.id));
   const toFetch = [...plan.retries, ...plan.listed];
+  const progress = (phase: 'fetch' | 'ingest') => opts.onProgress?.({ phase, listed: stubs.length, fetched, imported: importedTotal, saved: base.saved, toFetch: toFetch.length });
 
   if (opts.dryRun) {
     const hint = listErrored ? `the listing stopped early; ${toFetch.length} conversation(s) listed so far would be fetched${base.listError ? ` (${base.listError})` : ''}` : `${toFetch.length} conversation(s) would be fetched`;
@@ -448,7 +450,7 @@ export async function runConnectorSync(
         conv = await fetchReadable(engine, provider, client, stub, opts.signal);
         fetched++;
         consecutiveFetchFailures = 0;
-        opts.onProgress?.({ phase: 'fetch', listed: stubs.length, fetched, imported: importedTotal });
+        progress('fetch');
       } catch (e) {
         // A cancelled run, or one at its request ceiling or deadline, says nothing about the conversation: no strike.
         if (opts.signal?.aborted) { aborted = true; break; }
@@ -497,6 +499,7 @@ export async function runConnectorSync(
       const stamp = `${new Date(now()).toISOString().replace(/[:.]/g, '-')}-b${bi}${spools++ ? `-${spools}` : ''}`;
       const spoolPath = writeSpool(opts.provider, convs, stamp);
       spoolPaths.push(spoolPath);
+      progress('ingest');
       try {
         const r: TranscriptsIngestResult = await runIngest(engine, {
           paths: [spoolPath],
@@ -524,6 +527,10 @@ export async function runConnectorSync(
         const sessions = new Map(r.files.flatMap(f => f.sessions).map(s => [s.sessionId, s]));
         for (const stub of convStubs) {
           const session = sessions.get(stub.id);
+          if (session?.statuses.includes('imported')) {
+            base.saved++;
+            if (!session.olderPage && preview.get(stub.id)?.state === 'continued') base.wentOn++;
+          }
           const emptied = !session && !!failed[stub.id];
           if (fileFailed || emptied || session?.error) {
             const attempts = recordFailure(stub, session?.code ?? null);
@@ -546,7 +553,7 @@ export async function runConnectorSync(
           delete failed[stub.id];
         }
         if (r.driftFiles > 0) anyDrift = true;
-        opts.onProgress?.({ phase: 'ingest', listed: stubs.length, fetched, imported: importedTotal });
+        progress('ingest');
       } finally {
         removeSpool(spoolPath); // §3A: unredacted spool never lingers
       }
@@ -607,6 +614,25 @@ export async function runConnectorSync(
         ? 'nothing_new'
         : 'success';
   return base;
+}
+
+function applyChoices(failed: FailedLedger, synced: Record<string, string>, same: readonly string[], asNew: readonly string[]): void {
+  for (const id of same) {
+    if (!ownerDecides(failed[id]?.code)) continue;
+    synced[id] = failed[id].updatedAt;
+    delete failed[id];
+  }
+  for (const id of asNew) chooseAsNew(failed, id, synced[id]);
+}
+
+/** Keeps the owner's answer about conversations that wait for it; the next sync acts on it. The caller holds the provider's sync lock. */
+export async function keepChoices(engine: BrainEngine, provider: ConnectorProviderName, sourceId: string, same: readonly string[], asNew: readonly string[]): Promise<void> {
+  const syncedKey = connectorSourceKey(provider, sourceId, 'synced');
+  const synced = await readLedger<string>(engine, syncedKey), failed = await readFailedLedger(engine, provider, sourceId);
+  const waits = (id: string) => ownerDecides(failed[id]?.code);
+  applyChoices(failed, synced, same, asNew.filter(waits));
+  await engine.setConfig(syncedKey, JSON.stringify(synced));
+  await engine.setConfig(connectorSourceKey(provider, sourceId, 'failed'), JSON.stringify(failed));
 }
 
 async function logReceipt(engine: BrainEngine, sourceId: string, r: ConnectorSyncResult): Promise<void> {

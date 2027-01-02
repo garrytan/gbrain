@@ -136,6 +136,8 @@ export interface ConnectionsServiceDeps {
   /** Replaces the owner's Aside browser, and how long a payment is watched, in tests. */
   connectPaymentBrowser?: import('../core/payments/aside.ts').ConnectBrowser;
   paymentWatchMs?: number;
+  /** Replaces the chat services' websites in tests. */
+  conversations?: import('../core/connectors/sync.ts').ConnectorSyncDeps;
   oauthStateTtlMs?: number;
   completionTicketTtlMs?: number;
   idempotencyTtlMs?: number;
