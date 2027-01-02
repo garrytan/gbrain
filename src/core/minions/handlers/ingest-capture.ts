@@ -46,6 +46,8 @@ import { privateRequestRefusal } from '../../persistence/visibility-request.ts';
 import { readersNoncanonicalRefusal } from '../../persistence/readers-request.ts';
 import { parseMarkdown } from '../../markdown.ts';
 import { OperationError, opError, type OperationContext } from '../../ops/contract.ts';
+import { withStoredTimeline } from '../../persistence/timeline-omission.ts';
+import { materializedSnapshot } from '../../persistence/segmented-apply.ts';
 import { submitPageMutation } from '../../persistence/page-mutations.ts';
 import { authorizePageVisibility, defaultSourceMemberWriter, excludesPrivateWrites, remoteLabelsChecked } from '../../persistence/page-visibility.ts';
 import type { Principal, WriteAuthority } from '../../persistence/model.ts';
@@ -406,7 +408,7 @@ export function makeIngestCaptureHandler(engine: BrainEngine, handlerOpts: Inges
     const unpaid = writerId !== undefined && await paidCallsOffFor(engine, writerId);
     const door = (operation: 'put_page' | 'delete_page', sid: string, params: Record<string, unknown>) => withPaidCallsOff(unpaid ? { touched: true } : null, () => submitPageMutation(
       { engine, config: { engine: engine.kind } as OperationContext['config'], remote: false, dryRun: false, sourceId: sid, logger: { info() {}, warn() {}, error() {} } },
-      { operation, params: { ...params, slug, source_id: sid } }));
+      { operation, params: { ...params, slug, source_id: sid }, unpinned: true }));
 
     // #3756: tombstone → reconciler-style soft-delete (deleted_at stamp, page
     // restorable), scoped to the resolved source — never unscoped, so a
@@ -505,8 +507,12 @@ export function makeIngestCaptureHandler(engine: BrainEngine, handlerOpts: Inges
     // GST-1856: the record goes in the page write's own transaction; when another run of the key recorded it first, the
     // whole write rolls back (null) and the stored result is returned. The FK retry's first transaction rolls its record back too.
     const importAs = async (sid: string | undefined) => {
+      // The sender has not read the page, so what the capture leaves out of its Timeline goes back, as the door's put_page does.
+      const stored = await materializedSnapshot(engine, await engine.readPageSnapshot(slug, { sourceId: sid ?? 'default', includeDeleted: true }));
+      const content = withStoredTimeline(effectiveContent, stored, slug, sid ?? 'default');
+      const base = checkedRevision !== undefined ? checkedRevision : content !== effectiveContent ? stored!.revision : undefined;
       try {
-        return await importFromContent(engine, slug, effectiveContent, { ...importOpts, replacesPage: true, sourceId: sid, ...(checkedRevision !== undefined ? { expectedBaseRevision: checkedRevision } : {}), ...(appliedKey || unpaid ? { beforeCommit: async (tx: BrainEngine) => {
+        return await importFromContent(engine, slug, content, { ...importOpts, replacesPage: true, sourceId: sid, ...(base !== undefined ? { expectedBaseRevision: base } : {}), ...(appliedKey || unpaid ? { beforeCommit: async (tx: BrainEngine) => {
           if (appliedKey && !await recordAppliedCapture(tx, appliedKey, sid ?? 'default', slug, captured('imported', 0))) throw new CaptureAlreadyApplied();
           if (!unpaid) return;
           const page = await tx.getPage(normalizeSlug(slug), { sourceId: sid ?? 'default' });

@@ -96,7 +96,7 @@ import { loadImportSanityConfig } from '../import-screen.ts';
 import { DEFAULT_WRITE_GATE_CONFIG, writeGateApplies } from '../write-gate.ts';
 import { pageBeforeWrite } from './timeline-cut.ts';
 import { materializeTimeline, prepareCanonicalProjections, assertTimelineRowsShown, type TimelineRowsRemoved } from './canonical-projections.ts';
-import { assertTimelineNotOmitted, timelineIntentNow, timelineWritePolicy, withDatedSectionsInText } from './timeline-omission.ts';
+import { assertTimelineNotOmitted, timelineIntentNow, timelineWritePolicy, withTimelineLeftOut } from './timeline-omission.ts';
 import { keepHiddenText } from './hidden-text.ts';
 import { assertPrivateRequestKept, privateRequestGuarded, readPrivateRequest } from './visibility-request.ts';
 import { assertReadersKeyCanonical } from './readers-request.ts';
@@ -1301,8 +1301,15 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
   // #5616: edits apply to the caller's view of the locked snapshot (revision checked above).
   const edited = row.operation === 'edit_page' ? await editLockedPage(engine, row, snapshot) : undefined;
   let content = edited?.content ?? preparedIntent?.content ?? p.content as string;
-  const timelineIntent = row.operation === 'put_page' || row.operation === 'capture' ? timelineIntentNow(p, row.slug, snapshot) : undefined;
-  if (timelineIntent && typeof content === 'string') content = withDatedSectionsInText(content, timelineIntent, snapshot);
+  // A repeat binds to the page's revision itself (`unpinned_write`): whoever sent it has not seen what the page holds.
+  const writer = replacesTombstone || ((((row.operation === 'put_page' || row.operation === 'edit_page') && p.kind !== 'managed_maintenance_page') || row.operation === 'capture')
+    && (preparedIntent !== undefined || (typeof p.expected_revision === 'string' && p.unpinned_write !== true))) ? 'editing' : 'preserving';
+  // #5969 (D3): put_page and capture carry a timeline section; every other writer keeps the shared policy.
+  const timelineRead = row.operation === 'put_page' || row.operation === 'capture' ? timelineIntentNow(p, row.slug, snapshot, row.authority.remote) : undefined;
+  const putPolicy = timelineRead && timelineWritePolicy(timelineRead.intent, row.authority.remote, writer);
+  if (putPolicy?.section === 'omitted' && typeof content === 'string') {
+    content = withTimelineLeftOut(content, snapshot, row.slug, row.source_id, putPolicy.preserveOmitted && !putPolicy.drop ? timelineRead!.left : [], timelineRead!.hidden);
+  }
   const privateRequest = authoredRequests(row, p.kind, content, activePack);
   if (privateRequest) assertPrivateRequestAllowed(row, content as string, privateRequest.frontmatter);
   let versionTags: string[] | undefined = replacesTombstone && typeof content === 'string' ? parseMarkdown(content, row.slug, { activePack }).tags : preparedIntent?.tags ?? (edited && snapshot && !guest.write ? tagsLeftByEdit(snapshot.tags, parseMarkdown(edited.content, row.slug, { activePack }).tags) : undefined);
@@ -1353,13 +1360,9 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
   }
   content = remoteCoreMarkingKept(row, snapshot, content, activePack);
   const projected = !skipsGuestNote('publication_projections', guest.write) && !(options.unprojected || row.operation === 'remember' || row.operation.startsWith('takes_') || (row.operation === 'extract_facts' && p.kind === 'managed_facts_entity'));
-  const writer = replacesTombstone || ((((row.operation === 'put_page' || row.operation === 'edit_page') && p.kind !== 'managed_maintenance_page') || row.operation === 'capture')
-    && (preparedIntent !== undefined || typeof p.expected_revision === 'string')) ? 'editing' : 'preserving';
-  // #5969 (D3): put_page and capture carry a timeline section; every other writer keeps the shared policy.
-  const timelinePolicy = timelineIntent ? timelineWritePolicy(timelineIntent, row.authority.remote, writer)
-    : revertKept ? { section: 'omitted' as const, drop: false, preserveOmitted: true } : undefined;
+  const timelinePolicy = putPolicy ?? (revertKept ? { section: 'omitted' as const, drop: false, preserveOmitted: true } : undefined);
   enterClaimStep(clock, 'timeline_policy', undefined, 'db');
-  if (timelinePolicy && !revertKept && typeof content === 'string') await assertTimelineNotOmitted(engine, { intent: timelineIntent ?? p, remote: row.authority.remote, writer,
+  if (timelinePolicy && !revertKept && typeof content === 'string') await assertTimelineNotOmitted(engine, { intent: timelineRead?.intent ?? p, left: timelineRead?.left ?? [], remote: row.authority.remote, writer,
     slug: row.slug, sourceId: row.source_id, content, prior: snapshot, operation: row.operation === 'capture' ? 'capture' : 'put_page' });
   // #5567: database-only timeline rows are written back into the page before the no-op check, digest, rendering and chunking see the body.
   let timelineRows: number[] = [];

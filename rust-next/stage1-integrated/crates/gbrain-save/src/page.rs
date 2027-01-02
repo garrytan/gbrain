@@ -340,6 +340,11 @@ fn plain(heading: &str) -> &str {
     }
 }
 
+/// The heading that it names, as `left_out` compares it.
+pub fn heading_of(asked: &Section) -> String {
+    plain(&asked.heading).split_whitespace().map(str::to_lowercase).collect::<Vec<_>>().join(" ")
+}
+
 pub fn with_section(file: &str, asked: &Section) -> Result<String> {
     let wanted = plain(&asked.heading);
     if wanted.is_empty()

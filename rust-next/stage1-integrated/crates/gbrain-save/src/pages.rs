@@ -4,7 +4,7 @@ use crate::commands::{Ask, Plan, Shown, expect, hash, name_taken, normal, notice
 use crate::facts::{as_shown, as_the_store, saved_by_others, timeline};
 use crate::kept::{with_tables_of, with_timeline_of};
 use crate::page::{
-    Mark, body, edited, is_open, mark, names_its_readers, revision, with_mark, with_section,
+    Mark, body, edited, heading_of, is_open, mark, names_its_readers, revision, with_mark, with_section,
     with_trust_of,
 };
 use crate::{Result, refuse};
@@ -50,7 +50,7 @@ fn file_of(shown: &Shown, new: Option<String>) -> File {
 }
 
 fn days_stay() -> Value {
-    notice("timeline_kept", "The new text leaves out parts of the page's timeline, so the page keeps them. To take them away, save the page with a heading \"## Timeline\" and only the entries that should stay.")
+    notice("timeline_kept", "The new text leaves out parts of the page's timeline, so the page keeps them below its mark. To take one away, call get_page, and take it out with edit_page. A heading \"## Timeline\" with nothing below it takes all of them away.")
 }
 fn add_notices(answer: &mut Value, more: Vec<Value>) {
     if !more.is_empty() {
@@ -518,7 +518,7 @@ impl Ask<'_> {
             if let Some(old) = &old {
                 self.is_whole(&old.seen, new)?;
                 if !self.p.allow_empty || !text_below(new).trim().is_empty() {
-                    with_days = with_timeline_of(&old.seen, new)?;
+                    with_days = with_timeline_of(&old.seen, new, None)?;
                 }
                 // As for a table that was left out.
                 if with_days.is_some() && self.opens(&source, old, new)? {
@@ -556,7 +556,7 @@ impl Ask<'_> {
                 (Some(edits), None) => edited(&old.seen, edits)?,
                 (None, Some(section)) => {
                     let new = with_section(&old.seen, section)?;
-                    with_days = with_timeline_of(&old.seen, &new)?;
+                    with_days = with_timeline_of(&old.seen, &new, Some(&heading_of(section)))?;
                     new
                 }
                 _ => return refuse("invalid_params", "edit_page needs either edits or section.", "Pass edits: [{ \"old_text\": \"…\", \"new_text\": \"…\" }], or section: { \"heading\": \"…\", \"mode\": \"append\", \"content\": \"…\" }."),

@@ -369,7 +369,7 @@ export async function prepareStagedUpload<T extends Publishable>(engine: BrainEn
     }
     const { body_ref: _ref, ...rest } = row.intent as Record<string, unknown>;
     const section = rest.kind === undefined && rest.timeline_section === undefined
-      ? { timeline_section: timelineSectionOf(content, row.slug, await engine.readPageSnapshot(row.slug, { sourceId: row.source_id })) } : {};
+      ? { timeline_section: timelineSectionOf(content, row.slug, await engine.readPageSnapshot(row.slug, { sourceId: row.source_id }), row.authority.remote) } : {};
     return prepare({ ...row, intent: { ...rest, content, ...section } });
   });
 }

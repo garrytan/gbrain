@@ -67,13 +67,10 @@ fn spans(line: &str) -> Vec<Range<usize>> {
     out
 }
 
-/// The text with spaces instead of code, as long as before. With `sure`, a block only counts as code if all of them are closed and none holds a line
-/// that could open one: a stray mark further up would turn what is code and what isn't around.
-pub fn without_code(text: &str, sure: bool) -> Cow<'_, str> {
-    if !text.contains(['`', '~']) {
-        return text.into();
-    }
-    let (mut blocks, mut in_lines) = (Vec::new(), Vec::new());
+/// The blocks of code. With `sure`, one only counts if all of them are closed and none holds a line that could open one: a stray mark further up would
+/// turn what is code and what isn't around.
+pub fn blocks(text: &str, sure: bool) -> Vec<Range<usize>> {
+    let mut blocks = Vec::new();
     let (mut open, mut odd) = (None::<(usize, (char, usize))>, false);
     for (at, line) in lines(text) {
         match open {
@@ -84,21 +81,29 @@ pub fn without_code(text: &str, sure: bool) -> Cow<'_, str> {
             Some((_, marks)) => {
                 odd |= opens(line).is_some_and(|m| m.0 == marks.0 && m.1 >= marks.1)
             }
-            None => match opens(line) {
-                Some(marks) => open = Some((at, marks)),
-                None => in_lines.extend(spans(line).into_iter().map(|s| at + s.start..at + s.end)),
-            },
+            None => open = opens(line).map(|marks| (at, marks)),
         }
     }
-    let end = open.map(|(from, _)| from..text.len());
-    if sure && (odd || end.is_some()) {
-        // Then every line is looked at as if there were no blocks.
-        blocks.clear();
-        in_lines = lines(text)
-            .flat_map(|(at, l)| spans(l).into_iter().map(move |s| at + s.start..at + s.end))
-            .collect();
-    } else {
-        blocks.extend(end);
+    if sure && (odd || open.is_some()) {
+        return Vec::new();
+    }
+    blocks.extend(open.map(|(from, _)| from..text.len()));
+    blocks
+}
+
+/// The text with spaces instead of code, as long as before.
+pub fn without_code(text: &str, sure: bool) -> Cow<'_, str> {
+    if !text.contains(['`', '~']) {
+        return text.into();
+    }
+    let blocks = blocks(text, sure);
+    let mut next = blocks.iter().peekable();
+    let mut in_lines = Vec::new();
+    for (at, line) in lines(text) {
+        while next.next_if(|b| b.end <= at).is_some() {}
+        if next.peek().is_none_or(|b| at < b.start) {
+            in_lines.extend(spans(line).into_iter().map(|s| at + s.start..at + s.end));
+        }
     }
     let mut out = text.as_bytes().to_vec();
     for b in blocks.into_iter().chain(in_lines).flatten() {
@@ -116,6 +121,13 @@ pub fn timeline_heading(line: &str) -> Option<&str> {
     let rest = after(word, "timeline").or_else(|| after(word, "history"))?;
     let ends = !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_');
     (word.len() < line.len() && ends).then_some(rest)
+}
+/// The line that stands above a timeline.
+pub fn is_timeline_mark(line: &str) -> bool {
+    let line = trim(line);
+    let mut words = line.split(space).filter(|w| !w.is_empty());
+    matches!(line, "<!-- timeline -->" | "<!--timeline-->")
+        || words.next() == Some("---") && words.next().is_some_and(|w| w.eq_ignore_ascii_case("timeline")) && words.next() == Some("---") && words.next().is_none()
 }
 /// `- 2024-05-01: …`, or only a year.
 pub fn is_dated(line: &str) -> bool {
@@ -151,12 +163,8 @@ pub fn halves(body: &str) -> (String, String) {
     };
     let begins = |i: usize| {
         let line = trim(seen[i]);
-        if matches!(line, "<!-- timeline -->" | "<!--timeline-->") {
+        if is_timeline_mark(line) {
             return true;
-        }
-        let words: Vec<&str> = line.split(space).filter(|w| !w.is_empty()).collect();
-        if let ["---", word, "---"] = words[..] {
-            return word.eq_ignore_ascii_case("timeline");
         }
         let next = || seen[i + 1..].iter().find(|l| !trim(l).is_empty());
         line == "---" && i > first && next().is_some_and(|l| timeline_heading(l) == Some(""))

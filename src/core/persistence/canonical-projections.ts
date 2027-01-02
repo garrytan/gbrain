@@ -572,6 +572,18 @@ export function renderMaterializedBullet(row: { date: string; source: string; su
   return same && markedTimeline(safeBody({ compiled_truth: block, timeline: '' }), slug).size === 1 ? block : null;
 }
 
+/** The text with a marker above every bullet that is one entry, as if GBrain had written it back from its row. A later save without it keeps it. */
+export function withEntryMarkers(text: string, slug: string): string {
+  const lines = text.split('\n');
+  let fence: string | null = null;
+  return lines.flatMap((line, i) => {
+    fence = stepCodeFence(line, fence).open;
+    if (fence !== null || !/^[-*+]\s/.test(line) || (i > 0 && materializedMarkerHash(lines[i - 1]!) !== null)) return [line];
+    const entries = [...extractTimeline(line.trimEnd(), slug).values()];
+    return entries.length === 1 ? [materializedMarker(entries[0]!), line] : [line];
+  }).join('\n');
+}
+
 /** `rows`: the ids written into the text, for timelineRowsWithheld to read again in the publication transaction. */
 export interface TimelineMaterialization { timeline: string; materialized: number; unrenderable: number; rows: number[] }
 

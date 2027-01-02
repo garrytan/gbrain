@@ -166,3 +166,38 @@ async function conflictCase(engine: BrainEngine): Promise<void> {
     rmSync(dir, { recursive: true, force: true });
   }
 }
+
+const LEFT_OUT: Record<string, string> = { 'a prose History': '\n\n## History\n\nStarted small.', 'a dated History': '\n\n## History\n\n- **2019-03-01** | notes — Founded', 'neither': '' };
+for (const [label, text] of Object.entries(LEFT_OUT)) test(`a local save without the Timeline keeps the entries when it is repeated too, with ${label} in the text`, async () => {
+  for (const engine of engines) {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-replay-timeline-')), root = join(dir, 'brain'); mkdirSync(root);
+    const sourceId = `t6429-${randomUUID().slice(0, 8)}`, slug = 'companies/widget-co', head = '---\ntitle: Widget Co\ntype: note\n---\n';
+    const rows = async () => (await engine.executeRaw<{ d: string }>(`SELECT t.date::text || ' ' || t.summary AS d FROM timeline_entries t JOIN pages p ON p.id=t.page_id
+      WHERE p.source_id=$1 AND p.slug=$2 AND t.date >= '2026-01-01' ORDER BY t.date`, [sourceId, slug])).map(row => row.d);
+    try {
+      await withEnv({ GBRAIN_HOME: join(dir, 'home') }, async () => {
+        await engine.executeRaw('INSERT INTO sources(id,name,local_path) VALUES($1,$1,$2)', [sourceId, root]);
+        await engine.setConfig('sync.write_through', 'true');
+        await claimWorktree(engine, sourceId, root);
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+        const ctx = { engine, sourceId, remote: false, config: { engine: engine.kind, embedding_disabled: true } as never, dryRun: false, logger } as OperationContext;
+        const put = (content: string) => submitPageMutation(ctx, { operation: 'put_page', params: { slug, content, force: true, request_id: randomUUID() } });
+        await put(`${head}Widgets.${text}\n\n<!-- timeline -->\n\n- **2026-08-01** | notes — Launch review\n- **2026-08-03** | notes — Pilot signed\n`);
+        const file = join(root, 'companies', 'widget-co.md'), published = readFileSync(file, 'utf8');
+        writeFileSync(file, published.slice(0, published.length / 2));
+        await expect(put(`${head}Better widgets.${text}\n`)).rejects.toMatchObject({ code: 'source_changed' });
+        writeFileSync(file, published);
+        const scope = await resolveRepairScope(engine, sourceId);
+        const preview = await (await repairRunner(engine, { apply: false, logger })).run('failed-writes', scope, { explicit: true, sourceFlag: sourceId });
+        const applied = await (await repairRunner(engine, { apply: true, logger })).run('failed-writes', scope, { explicit: true, sourceFlag: sourceId, expect: preview.apply_command!.split('--expect ')[1] });
+        expect(applied.outcomes).toEqual({ replayed: 1 });
+        expect((await engine.getPage(slug, { sourceId }))!.compiled_truth).toStartWith('Better widgets.');
+        expect(await rows()).toEqual(['2026-08-01 Launch review', '2026-08-03 Pilot signed']);
+      });
+    } finally {
+      await disposePersistenceConsumer(engine);
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+}, 240_000);

@@ -4,7 +4,7 @@ use crate::page::{BOM, body, with_mark, with_trust_of};
 use crate::{Result, refuse};
 use gbrain_pages::Files;
 use gbrain_pages::tables::{self, FACTS, Row};
-use gbrain_pages::text::{lines, space, trim, without_code};
+use gbrain_pages::text::{is_timeline_mark, lines, space, timeline_heading, trim, without_code};
 use gbrain_records::files::Pages;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -241,18 +241,8 @@ pub(crate) fn timeline(file: &str) -> usize {
     let from = body(file);
     let seen = without_code(&file[from..], true);
     let all: Vec<(usize, &str)> = lines(&seen).filter(|l| !trim(l.1).is_empty()).collect();
-    let is_timeline = |line: &str| {
-        let words: Vec<String> = line.split_whitespace().map(str::to_lowercase).collect();
-        words == ["##", "timeline"] || words == ["##", "history"]
-    };
     let found = all.iter().enumerate().find(|(n, (_, line))| {
-        let bare = trim(line);
-        matches!(bare, "<!-- timeline -->" | "<!--timeline-->")
-            || bare
-                .split_whitespace()
-                .map(str::to_lowercase)
-                .eq(["---", "timeline", "---"])
-            || bare == "---" && *n > 0 && all.get(n + 1).is_some_and(|next| is_timeline(next.1))
+        is_timeline_mark(line) || trim(line) == "---" && *n > 0 && all.get(n + 1).is_some_and(|next| timeline_heading(next.1) == Some(""))
     });
     found.map_or(file.len(), |(_, (at, _))| from + at)
 }

@@ -27,6 +27,7 @@ import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import type { PageSnapshot } from '../src/core/page-state/types.ts';
+import examples from './fixtures/timeline-kept/examples.json';
 
 const backends = testBackends();
 const engines: BrainEngine[] = [];
@@ -365,6 +366,94 @@ describe('a rewrite that leaves the Timeline out (#13759, #13658)', () => {
       }), 60_000);
   }
 
+  const inText: Record<string, [body: string, corrected: [string, string]]> = {
+    'dated headings': ['### 2026-08-01 — Launch review\n\nIt went well.\n\n### 2026-08-03 — Pilot signed\n\nTwo years.', ['### 2026-08-03', '### 2026-08-04']],
+    'a sentence above its entries': [`What happened:\n\n${ENTRIES}`, ['**2026-08-03**', '**2026-08-04**']],
+    'month headings': [`### August\n\n${ENTRIES}`, ['**2026-08-03**', '**2026-08-04**']],
+    'cited bullets': ['- Launch review [Source: notes, 2026-08-01]\n- Pilot signed [Source: notes, 2026-08-03]', ['notes, 2026-08-03', 'notes, 2026-08-04']],
+  };
+  for (const [label, [body, [date, corrected]]] of Object.entries(inText)) for (const caller of ['remote', 'local'] as const) {
+    test(`a Timeline with ${label} beside a prose History is the Timeline of the page: left out, corrected and dropped in a ${caller} save`, () => {
+      const page_ = (timeline: string) => `${head}Widgets.\n\n## History\n\nStarted small.\n${timeline && `\n## Timeline\n\n${timeline}\n`}`;
+      return onPage(page_(body), async page => {
+        expect(await page.put(page[caller], page_(''))).toBe(caller === 'remote' ? 'timeline_rows_would_be_removed' : 'saved');
+        expect(await page.rows()).toEqual(ALL);
+        expect(await page.put(page.local, page_(body))).toBe('saved');
+        expect(await page.put(page[caller], page_(body.replace(date, corrected)))).toBe('saved');
+        expect(await page.rows()).toEqual([ALL[0]!, '2026-08-04 Pilot signed']);
+        expect(await page.put(page[caller], page_(''), { drop_timeline: true })).toBe('saved');
+        expect(await page.rows()).toEqual([]);
+      });
+    }, 60_000);
+  }
+
+  for (const caller of ['remote', 'local'] as const) for (const [label, before, after] of [
+    ['an entry of the Timeline copied into the dated History', `## History\n\n${founding}${TIMELINE}`, `## History\n\n${founding}\n${ENTRIES.split('\n')[1]}`],
+    ['that entry copied while the date beside it is corrected', `## History\n\n${founding}${TIMELINE}`, `## History\n\n${moved}\n${ENTRIES.split('\n')[1]}`],
+    ['other words and a new dated line under a prose Timeline', `${TEXTS['a prose Timeline section']}${TIMELINE}`, '## Timeline\n\nWe plan to launch next summer.\n\n- **2026-09-01** | notes — Plan agreed'],
+    ['the dated History that stood above a plain Timeline', `## History\n\n${founding}\n\n## Timeline\n\n${ENTRIES}\n`, `## History\n\n${founding}`],
+  ] as const) {
+    test(`${label} is not the whole Timeline in a ${caller} save`, () => onPage(`${head}Widgets.\n\n${before}`, async page => {
+      expect(await page.put(page[caller], `${head}Widgets.\n\n${after}\n`)).toBe(caller === 'remote' ? 'timeline_rows_would_be_removed' : 'saved');
+      expect(await page.rows()).toEqual(expect.arrayContaining(ALL));
+    }), 60_000);
+  }
+
+  const BROKEN_BLOCKS: Record<string, [text: string, rule: string]> = {
+    'never closes, above a rule': ['```\nmake build', '---\n\n'],
+    'opens in a list and closes at the margin': ['- Build:\n\n    ```\n    make build\n```', ''],
+    'closes with a word behind it': ['```sh\nmake build\n``` done', ''],
+  };
+  for (const caller of ['remote', 'local'] as const) for (const [label, [block, rule]] of Object.entries(BROKEN_BLOCKS))
+    test(`a Timeline below a code block that ${label} is the Timeline in a ${caller} save`, () => {
+      const [launch, pilot] = ENTRIES.split('\n') as [string, string], content = (word: string, entries: string[]) => `${head}${word} widgets.\n\n${block}\n\n${rule}## Timeline\n\n${entries.join('\n')}\n`;
+      return onPage(content('New', [launch, pilot]), async page => {
+        for (const [word, entries, left] of [['Better', [launch, pilot], ALL], ['Good', [launch, pilot.replace('08-03', '08-04')], [ALL[0]!, '2026-08-04 Pilot signed']], ['Best', [launch], [ALL[0]!]]] as const) {
+          expect(await page.put(page[caller], content(word, [...entries]))).toBe('saved');
+          expect(await page.rows()).toEqual([...left]);
+          const stored = (await page.local.engine.getPage(slug, { sourceId: page.local.sourceId }))!;
+          expect(stored.compiled_truth.trim()).toBe(`${word} widgets.\n\n${block}`);
+          expect(stored.timeline).toContain(launch);
+        }
+      });
+    }, 60_000);
+
+  test('every example of what a save leaves out is refused for a remote caller and kept by a local one, save after save', () => onPage(`${head}Widgets.${TIMELINE}`, async page => {
+    const { engine, sourceId } = page.local as { engine: BrainEngine; sourceId: string };
+    const text = async () => { const { compiled_truth, timeline } = (await engine.readPageSnapshot(slug, { sourceId }))!.page; return `${compiled_truth}\n\n${timeline}`; };
+    const says = (part: string) => part.split('\n').filter(line => line.trim());
+    let hidden = 0;
+    for (const example of examples.filter(each => each.left.length)) {
+      const revision = (await engine.readPageSnapshot(slug, { sourceId }))!.revision;
+      expect(await page.put(page.local, `${head}Empty.\n\n## Timeline\n\n## History\n`, { force: undefined, expected_revision: revision })).toBe('saved');
+      const seeded = await page.put(page.local, head + example.page);
+      // Most broken tables can only come in with a file; a save refuses the page itself.
+      if (example.hidden && seeded === 'invalid_params') continue;
+      expect([example.name, seeded]).toEqual([example.name, 'saved']);
+      hidden += Number(example.hidden ?? false);
+      const stored = await text();
+      expect([example.name, await page.put(page.remote, head + example.sent)]).toEqual([example.name, 'timeline_rows_would_be_removed']);
+      expect(await text()).toBe(stored);
+      // The parser takes a mark in a list for the Timeline's own, so there is no place below the text. What a broken table hides stays hidden.
+      if (example.no_place || example.hidden) {
+        expect([example.name, await page.put(page.local, head + example.sent)]).toEqual([example.name, 'timeline_rows_would_be_removed']);
+        expect(await text()).toBe(stored);
+        continue;
+      }
+      for (let i = 0; i < 2; i++) {
+        expect([example.name, await page.put(page.local, head + example.sent)]).toEqual([example.name, 'saved']);
+        const saved = (await text()).split('\n');
+        for (const line of example.left.flatMap(says)) expect([example.name, line, saved.filter(each => each === line).length]).toEqual([example.name, line, `${example.sent}\n${example.left.join('\n')}`.split('\n').filter(each => each === line).length]);
+      }
+    }
+    expect(hidden).toBeGreaterThan(0);
+  }), 240_000);
+
+  test('an example in a code block that was cut off is no Timeline', () => onPage(`${head}Widgets.${TIMELINE}`, async page => {
+    expect(await page.put(page.remote, `${head}Better widgets.\n\n\`\`\`markdown\n---\n\n## Timeline\n\n- **2020-01-01** | example — An example\n`)).toBe('timeline_rows_would_be_removed');
+    expect(await page.rows()).toEqual(ALL);
+  }), 60_000);
+
   test('drop_timeline deletes them', () => onPage(`${head}Widgets.\n\n${history}${TIMELINE}`, async page => {
     expect(await page.put(page.remote, `${head}Better widgets.\n\n${history}\n`, { drop_timeline: true })).toBe('saved');
     expect(await page.rows()).toEqual([]);
@@ -417,7 +506,9 @@ describe('which section of a rewrite is the Timeline', () => {
       stored('Text.\n\n## History of the company\n\nStarted small.', '## History\n\n- **2026-08-01** | notes — Launch review'), 'present'],
     ['an entry that also stood in the text', 'Text.\n\n## Timeline\n\n- **2026-08-01** | notes — Launch review', stored('Text.\n\n- **2026-08-01** | notes — Launch review'), 'present'],
     ['a new Timeline of plans', 'Text.\n\n## Timeline\n\nWe plan to launch next spring. [Source: notes, 2026-08-01]', stored('Text.'), 'omitted'],
-    ['entries under the heading that holds a bullet GBrain wrote', 'Text.\n\n## Timeline\n\n- **2026-07-09** | notes — Call held',
+    ['entries under the heading that holds a bullet GBrain wrote, and none of those below the mark', 'Text.\n\n## Timeline\n\n- **2026-07-09** | notes — Call held',
+      stored(`Text.\n\n## Timeline\n\n${renderMaterializedBullet({ date: '2026-07-01', source: 'notes', summary: 'Budget talk' }, slug)}\n- **2026-07-09** | notes — Call held`), 'omitted'],
+    ['those entries in one list with the ones below the mark, one left out', `Text.\n\n## Timeline\n\n- **2026-07-09** | notes — Call held\n${ENTRIES}`,
       stored(`Text.\n\n## Timeline\n\n${renderMaterializedBullet({ date: '2026-07-01', source: 'notes', summary: 'Budget talk' }, slug)}\n- **2026-07-09** | notes — Call held`), 'present'],
     ['a Timeline of plain dated bullets', 'Text.\n\n## Timeline\n\n- 2026-08-05: Call held\n', null, 'present'],
     ['plain dated bullets under a marker', 'Text.\n\n<!-- timeline -->\n\n- 2026-08-05: Call held\n', null, 'present'],
@@ -425,4 +516,11 @@ describe('which section of a rewrite is the Timeline', () => {
   ] as const) {
     test(`${label}: ${section}`, () => expect(timelineSectionOf(`${head}${content}`, slug, prior)).toBe(section));
   }
+
+  test('a long weekly log with a History heading in each week does not take the page again for every heading', () => {
+    const week = (i: number) => `## Week ${i}\n\n${Array.from({ length: 40 }, (_, k) => `Line ${k} of week ${i}, a quiet note about widgets and orders.`).join('\n')}\n\n## History of week ${i}\n\nWe talked about order ${i}.\n`;
+    const text = Array.from({ length: 800 }, (_, i) => week(i)).join('\n'), from = performance.now();
+    expect(timelineSectionOf(`${head}${text}`, slug, stored(text))).toBe('omitted');
+    expect(performance.now() - from).toBeLessThan(5_000);
+  }, 120_000);
 });
