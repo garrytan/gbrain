@@ -36,6 +36,7 @@ import { connectorAccountPinKey, connectorDbCursorKey, readConnectorDbCursor, wr
 import { connectorSignInWorked, resolveApiToken, takeOverSignIn } from '../connectors/credentials.ts';
 import { connectorRender } from '../connectors/connector-text.ts';
 import { storedConnectorPage } from '../connectors/fence-carry.ts';
+import { pageAsRendered } from '../google/own-text.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { ConnectorAccessDeniedError, ConnectorAuthError, ConnectorRateLimitedError, ConnectorRunLimitError } from '../connectors/client.ts';
 import {
@@ -47,7 +48,7 @@ import { slugifyPath } from '../sync.ts';
 import { VERSION } from '../../version.ts';
 import { SlackAging, type SlackPageMessage } from './aging.ts';
 import { SlackChannelUnavailableError, slackApi, type SlackApi } from './client.ts';
-import { forwardedMessages, nextSlackDay, renderSlackDay, skippedMessage, slackAlignToDay, slackDayFingerprint, slackDayKey, slackDayMessages, slackDayStartMs, slackPagePath, slackStoredMessages } from './render.ts';
+import { forwardedMessages, nextSlackDay, renderSlackDay, skippedMessage, slackAlignToDay, slackDayFingerprint, slackDayKey, slackDayMessages, slackDayStartMs, slackPagePath, slackStandingLines, slackStillThere, slackStoredMessages } from './render.ts';
 import type { SlackAccount, SlackChannelInfo, SlackMessage, SlackSourceConfig, SlackUser } from './types.ts';
 
 /** The user list is re-read when a message names a user it lacks, or once this old. */
@@ -236,16 +237,24 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
   const agedOut = async (channelId: string, day: string, shown: { messages: SlackMessage[]; replies: ReadonlyMap<string, SlackMessage[]> }): Promise<SlackPageMessage[] | null> => {
     const slug = slugifyPath(slackPagePath(channelId, day));
     // On a managed brain an earlier run's write of this page may still be on its way, and is waited for.
-    const page = managed ? await managed.page(slug) : await storedConnectorPage(engine, sourceId, slug, 'slack aged day');
+    const read = () => managed ? managed.page(slug) : storedConnectorPage(engine, sourceId, slug, 'slack aged day');
+    const page = await read();
     if (!page) return [];
     // It may have come after this run made the channel's pages private.
     if ((cfg.privateOnly || state.channels[channelId]!.private) && page.frontmatter?.visibility !== 'private') await makeDayPrivate(channelId, day);
     const start = slackDayStartMs(day, cfg.timezone);
-    const stored = slackStoredMessages({ text: page.compiled_truth, ids: page.frontmatter?.slack_ids }, start, slackDayMessages({ ...shown, users: state.users, skip: cfg.skip }));
+    // An agent that saves the page leaves out its header, and with it which messages these are.
+    const ids = page.frontmatter?.slack_ids ?? (await pageAsRendered(engine, page, 'slack')).frontmatter.slack_ids;
+    const stored = slackStoredMessages({ text: page.compiled_truth, ids }, start, slackDayMessages({ ...shown, users: state.users, skip: cfg.skip }));
     // A page that someone else made where the day's page goes, without the day's header, gives way to what Slack shows.
     const mayHaveSome = page.frontmatter?.slack_channel_id === channelId || !shown.messages.length;
     if (!stored.length) return mayHaveSome && await aging.isAged(channelId, start) ? null : [];
-    return aging.agedOut(channelId, stored, [...shown.messages, ...[...shown.replies.values()].flat()]);
+    const aged = await aging.agedOut(channelId, stored, [...shown.messages, ...[...shown.replies.values()].flat()]);
+    // What somebody took off the page or corrected there while Slack answered stays that way.
+    const now = aged.length ? await read() : page;
+    if (now?.compiled_truth === page.compiled_truth) return aged;
+    const still = slackStandingLines(now?.compiled_truth ?? '', stored), left = slackStillThere(aged, still);
+    return now && !left.length && !still.size && !shown.messages.length ? null : left;
   };
 
   const publishDay = async (info: SlackChannelInfo, day: string, messages: SlackMessage[], fp: string) => {

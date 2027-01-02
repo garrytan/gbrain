@@ -82,11 +82,11 @@ function changedHere(top: string, from: string, to: string): Changed[] | null {
   return changed.map(file => renamed.has(file.path) ? { ...file, arriving: renamed.get(file.path)! } : file);
 }
 
-/** What `commit` holds for `path`: as Git stores it, then as a checkout writes it (line endings and filters). Nothing is fetched. */
-function* versions(top: string, commit: string, path: string): Generator<Buffer> {
+/** What `commit` holds for `path`: as Git stores it, then as a checkout writes it (line endings and filters). Nothing is fetched. `env`: an object store of the caller's own. */
+export function* versions(top: string, commit: string, path: string, env: NodeJS.ProcessEnv = {}): Generator<Buffer> {
   for (const how of ['blob', '--filters']) {
     try {
-      yield execFileSync('git', ['-C', top, 'cat-file', how, `${commit}:${path}`], { stdio: ['ignore', 'pipe', 'ignore'], timeout: 60_000, maxBuffer: Infinity, env: gitChildEnv({ ...GIT_ENV, ...noLazyFetchEnv() }) }) as Buffer;
+      yield execFileSync('git', ['-C', top, 'cat-file', how, `${commit}:${path}`], { stdio: ['ignore', 'pipe', 'ignore'], timeout: 60_000, maxBuffer: Infinity, env: gitChildEnv({ ...GIT_ENV, ...noLazyFetchEnv(), ...env }) }) as Buffer;
     } catch { // silent-read-ok: not in that commit, not on this disk, or its filter fails; a file nothing vouches for is left alone
     }
   }

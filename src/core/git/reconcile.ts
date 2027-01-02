@@ -15,7 +15,9 @@ import { GIT_ENV_AUTH, GIT_SSRF_SUBCOMMAND_FLAGS, ownRemoteTransportFlags } from
 import { OperationError, opError } from '../ops/contract.ts';
 import { acquireNativeLock } from '../persistence/native-lock.ts';
 import { CHILD_ENV, resolveChildCliInvocation } from '../minions/job-isolation.ts';
-import { type BlockedFiles } from './fast-forward.ts';
+import type { Notice } from '../agent-output.ts';
+import { noteFetched, type Blocking } from './behind.ts';
+import type { Behind, BlockedFiles } from './fast-forward.ts';
 import { refusedBefore } from './user-hooks.ts';
 import { upstreamBeforeFetch, upstreamRewrite, type GitRead } from './upstream-history.ts';
 
@@ -29,6 +31,8 @@ export interface CheckoutReconcile {
   sha?: string; integrated?: number; reason?: string;
   /** `lagging`: the files that keep the checkout from advancing. */
   blocked_files?: BlockedFiles;
+  /** `lagging`: how far behind, each file in the way with its next step, and the question for the user once it has lasted (behind.ts). */
+  lag?: Behind; blocking?: Blocking[]; notices?: Notice[];
 }
 
 export function gitReader(root: string, timeoutMs = 120_000): GitRead {
@@ -65,6 +69,7 @@ export async function fetchLevel(root: string, read: GitRead, fetchTimeoutMs = 1
     }
     if (fetched.error) throw opError('fetch_failed', `git fetch ${remote} failed in ${root} (${String(fetched.stderr).trim().split('\n')[0] || fetched.error.message}); nothing changed.`,
       'Check the remote and its credentials, then retry.', { retryable: true });
+    noteFetched(root);
   }
   const head = (await read(['rev-parse', 'HEAD'])).stdout.trim();
   const target = (await read(['rev-parse', '@{upstream}'])).stdout.trim();
@@ -109,7 +114,7 @@ export async function commitPushChild(root: string, args: string[], timeoutMs = 
   if (!cli) throw opError('git_push_unavailable', `This process could not locate its own CLI executable to reconcile ${root}; nothing changed.`,
     `Set ${CHILD_ENV.childCliOverride} to the path of the CLI executable and retry.`);
   const child = await execFileBounded(cli.cmd, [...cli.argsPrefix, 'git', 'commit-push', ...args, '--path', root, '--json', ...(paths.length ? ['--', ...paths] : [])],
-    { timeout: timeoutMs, termGraceMs: 10_000, maxBuffer: 1024 * 1024, env: process.env, killTree: true });
+    { timeout: timeoutMs, termGraceMs: 10_000, maxBuffer: 64 * 1024 * 1024, env: process.env, killTree: true });
   let doc: Record<string, unknown> | null = null;
   try { doc = JSON.parse(String(child.stdout).trim()); } catch { /* reported below */ }
   if ((!child.error || child.error.code === CHECKOUT_BLOCKED_EXIT_CODE) && doc && typeof doc.code !== 'string') return doc;
@@ -121,7 +126,10 @@ export async function commitPushChild(root: string, args: string[], timeoutMs = 
     'Retry: a reconcile of a level checkout reports in_sync.', { retryable: true });
 }
 
-const blockedOf = (doc: Record<string, unknown>) => doc.blocked_files ? { blocked_files: doc.blocked_files as BlockedFiles } : {};
+const blockedOf = (doc: Record<string, unknown>) => ({
+  ...(doc.blocked_files ? { blocked_files: doc.blocked_files as BlockedFiles } : {}), ...(doc.behind ? { lag: doc.behind as Behind } : {}),
+  ...(doc.blocking ? { blocking: doc.blocking as Blocking[] } : {}), ...(doc.notices ? { notices: doc.notices as Notice[] } : {}),
+});
 
 const remoteMovedUnderPush = (error: unknown) => error instanceof OperationError && error.code === 'push_unconfirmed' && /after --expect-remote/.test(error.message);
 
