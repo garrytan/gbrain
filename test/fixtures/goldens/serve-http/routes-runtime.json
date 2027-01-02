@@ -1537,7 +1537,7 @@
         {
           "handlers": [
             "requireAdmin#4",
-            "rateLimit#12",
+            "rateLimit#13",
             "<anonymous>"
           ],
           "method": "get",
@@ -1546,7 +1546,7 @@
         {
           "handlers": [
             "requireAdmin#4",
-            "rateLimit#12",
+            "rateLimit#13",
             "<anonymous>"
           ],
           "method": "get",
@@ -1555,8 +1555,8 @@
         {
           "handlers": [
             "requireAdmin#4",
-            "rateLimit#12",
-            "guardMutation#13",
+            "rateLimit#13",
+            "guardMutation#14",
             "<anonymous>"
           ],
           "method": "post",
@@ -1565,8 +1565,8 @@
         {
           "handlers": [
             "requireAdmin#4",
-            "rateLimit#12",
-            "guardMutation#13",
+            "rateLimit#13",
+            "guardMutation#14",
             "<anonymous>"
           ],
           "method": "post",
@@ -1575,8 +1575,8 @@
         {
           "handlers": [
             "requireAdmin#4",
-            "rateLimit#12",
-            "guardMutation#13",
+            "rateLimit#13",
+            "guardMutation#14",
             "<anonymous>"
           ],
           "method": "post",
@@ -1585,8 +1585,8 @@
         {
           "handlers": [
             "requireAdmin#4",
-            "rateLimit#12",
-            "guardMutation#13",
+            "rateLimit#13",
+            "guardMutation#14",
             "<anonymous>"
           ],
           "method": "post",
@@ -3223,7 +3223,7 @@
         {
           "handlers": [
             "requireAdmin#4",
-            "rateLimit#12",
+            "rateLimit#13",
             "<anonymous>"
           ],
           "method": "get",
@@ -3232,7 +3232,7 @@
         {
           "handlers": [
             "requireAdmin#4",
-            "rateLimit#12",
+            "rateLimit#13",
             "<anonymous>"
           ],
           "method": "get",
@@ -3241,8 +3241,8 @@
         {
           "handlers": [
             "requireAdmin#4",
-            "rateLimit#12",
-            "guardMutation#13",
+            "rateLimit#13",
+            "guardMutation#14",
             "<anonymous>"
           ],
           "method": "post",
@@ -3251,8 +3251,8 @@
         {
           "handlers": [
             "requireAdmin#4",
-            "rateLimit#12",
-            "guardMutation#13",
+            "rateLimit#13",
+            "guardMutation#14",
             "<anonymous>"
           ],
           "method": "post",
@@ -3261,8 +3261,8 @@
         {
           "handlers": [
             "requireAdmin#4",
-            "rateLimit#12",
-            "guardMutation#13",
+            "rateLimit#13",
+            "guardMutation#14",
             "<anonymous>"
           ],
           "method": "post",
@@ -3271,8 +3271,8 @@
         {
           "handlers": [
             "requireAdmin#4",
-            "rateLimit#12",
-            "guardMutation#13",
+            "rateLimit#13",
+            "guardMutation#14",
             "<anonymous>"
           ],
           "method": "post",

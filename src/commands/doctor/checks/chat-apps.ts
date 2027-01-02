@@ -14,13 +14,15 @@ function onRust(ctx: DoctorContext): boolean {
 }
 
 async function runChatAppsCheck(ctx: DoctorContext): Promise<Check[]> {
-  if (!applies(ctx)) return [];
+  const checks: Check[] = [];
+  if (!applies(ctx)) return checks;
   const { messagesReport, notCollectedOnRust } = await import('../../../core/messages/report.ts');
   const { linked, problems } = messagesReport();
   const stopped = onRust(ctx) ? notCollectedOnRust() : null;
   const says = stopped ? [stopped] : problems;
-  if (says.length) return [{ name: 'chat_apps', status: 'warn', message: says.join(' '), details: { problems: says }, fix_unavailable_reason: 'no_safe_automatic_fix' }];
-  return linked.length ? [{ name: 'chat_apps', status: 'ok', message: `Messages are collected and saved: ${linked.join(', ')}.` }] : [];
+  if (says.length) checks.push({ name: 'chat_apps', status: 'warn', message: says.join(' '), details: { problems: says }, fix_unavailable_reason: 'no_safe_automatic_fix' });
+  else if (linked.length) checks.push({ name: 'chat_apps', status: 'ok', message: `Messages are collected and saved: ${linked.join(', ')}.` });
+  return checks;
 }
 
 export const chatAppsEntry: DoctorEntry = { name: 'chat_apps', emits: ['chat_apps'], tier: 'quick', unrecorded: true, ownerOnly: true, appliesTo: applies, run: runChatAppsCheck };
