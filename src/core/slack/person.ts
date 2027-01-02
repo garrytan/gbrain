@@ -162,6 +162,7 @@ export class SlackPersonMismatchError extends Error {
 }
 
 const ms = (ts: string | undefined) => Number(ts ?? NaN) * 1000;
+const unread = (): SlackChatPosition => ({ read_to: null, threads_at: 0, newest: null, recent: null, older: [], turn: 0, days: {} });
 const MENTION_RE = /<@([UW][A-Z0-9]+)(?:\|[^>]*)?>/g;
 
 function stopOf(error: unknown, signal?: AbortSignal): SlackStop | null {
@@ -218,7 +219,8 @@ export async function readSlackAsPerson(api: SlackApi, shelf: SlackShelf, settin
       ? 'slack: this token belongs to another workspace than the one these pages came from' : 'slack: this token belongs to another person than the one these pages came from');
   }
   if (!position.has_pages && position.account && (position.timezone !== settings.timezone || (settings.start ?? 0) > (position.start ?? 0))) {
-    Object.assign(position, { timezone: settings.timezone, start: settings.start, chats: {} });
+    Object.assign(position, { timezone: settings.timezone, start: settings.start, chats: Object.fromEntries(Object.keys(position.chats).map(id => [id, unread()])) });
+    await shelf.savePosition(position);
   }
   const moved = position.start !== undefined && position.start !== null && (settings.start === null || settings.start < position.start) ? position.start : null;
   if (!position.account || moved !== null) {
@@ -396,7 +398,7 @@ class PersonRun {
   }
 
   private chatPosition(id: string): SlackChatPosition {
-    return this.position.chats[id] ??= { read_to: null, threads_at: 0, newest: null, recent: null, older: [], turn: 0, days: {} };
+    return this.position.chats[id] ??= unread();
   }
 
   private async savePositionSometimes(): Promise<void> {

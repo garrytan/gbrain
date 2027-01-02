@@ -907,6 +907,34 @@ describe('when a page cannot be saved', () => {
     }
   });
 
+  test('other settings before the first page hold for every conversation, also when the next run is killed after its first page', async () => {
+    const fake = workspace(), history = [say(at(40, 9), 'Long ago.'), say(at(1, 9), 'Yesterday.')];
+    fake.channels = ['CFIRST0001', 'CSECOND001', 'CTHIRD0001'].map(id => ({ id, name: id.toLowerCase(), messages: [...history] }));
+    const parts = new Map<string, string>();
+    let isKilled = false;
+    const s = shelf({
+      position: async () => {
+        const rest = parts.get('');
+        return rest === undefined ? null : { ...JSON.parse(rest), chats: Object.fromEntries((JSON.parse(rest).chats as string[]).map(id => [id, JSON.parse(parts.get(id)!)])) };
+      },
+      savePosition: async (p, chat) => {
+        if (isKilled) throw Object.assign(new Error('killed'), { name: 'AbortError' });
+        for (const id of chat === undefined ? Object.keys(p.chats) : [chat]) parts.set(id, JSON.stringify(p.chats[id] ?? null));
+        parts.set('', JSON.stringify({ ...p, chats: Object.keys(p.chats).filter(id => parts.has(id)) }));
+        if (chat !== undefined && killAfterPage) isKilled = true;
+      },
+    });
+    let killAfterPage = false;
+    await run(fake, s, { settings: { start: NOW } });
+    expect(s.pages.size).toBe(0);
+    killAfterPage = true;
+    await run(fake, s, { now: NOW + HOUR, settings: { timezone: 'Asia/Tokyo' } }).catch(() => {});
+    expect(s.pages.size).toBeGreaterThan(0);
+    killAfterPage = isKilled = false;
+    await run(fake, s, { now: NOW + 2 * HOUR, settings: { timezone: 'Asia/Tokyo' } });
+    for (const { id } of fake.channels) for (const daysAgo of [40, 1]) expect([...s.pages.keys()]).toContain(page(id, daysAgo));
+  });
+
   test('a conversation that was read to its end isn\'t called missing for ever when the run stops before it says so', async () => {
     const fake = workspace(), told = new Set<string>();
     let isOver = false;
