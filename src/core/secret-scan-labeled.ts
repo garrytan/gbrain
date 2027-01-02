@@ -210,7 +210,8 @@ export function trailingDanglingLabel(text: string, opts: DanglingOpts): Danglin
  * ends it only when whitespace or the line end follows (`<REDACTED:x>.` ends a sentence; `<REDACTED:x>,s3cret!` is glued).
  */
 export function neutralizeRedactionMarkers(line: string): string {
-  return line.includes('<REDACTED:') ? line.replace(/<REDACTED:(?=[A-Za-z0-9_-]{1,64}>[*_]{0,2}(?:[\s/:"'`]|[.,;!?)\]}]{1,8}(?:\s|$)|$))/g, '<REDACTED_') : line;
+  // The secret store's marker (`<REDACTED:rule:ss_…>`) has a second colon; swap both (same length).
+  return line.includes('<REDACTED:') ? line.replace(/<REDACTED:([A-Za-z0-9_-]{1,64})(:ss_[0-9a-f]{12})?(?=>[*_]{0,2}(?:[\s/:"'`]|[.,;!?)\]}]{1,8}(?:\s|$)|$))/g, (_m, rule: string, id?: string) => `<REDACTED_${rule}${id ? `_${id.slice(1)}` : ''}`) : line;
 }
 
 /** Cheap gate before the label regexes run on a line. */
