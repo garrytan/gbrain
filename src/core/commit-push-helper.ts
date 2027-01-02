@@ -140,11 +140,7 @@ case "\${1:-}" in
         _at="$_p"; _d="$(dirname -- "$_p")"
         while [ "$_d" != "." ]; do { [ -L "$_d" ] || { [ -e "$_d" ] && [ ! -d "$_d" ]; }; } && _at="$_d"; _d="$(dirname -- "$_d")"; done
         { [ -e "$_at" ] || [ -L "$_at" ]; } || continue
-        if [ -d "$_at" ] && [ ! -L "$_at" ]; then
-          [ -n "$(git ls-files --others -- ":(literal)$_at" | head -n 1)" ] || continue
-        else
-          git ls-files --error-unmatch -- ":(literal)$_at" >/dev/null 2>&1 && continue
-        fi
+        [ -n "$(git ls-files --others -- ":(literal)$_at" | head -n 1)" ] || continue
         [ -f "$_p" ] && [ ! -L "$_p" ] && [ "$(git hash-object --no-filters -- "$_p")" = "$(git rev-parse "origin/$_branch:$_p")" ] && continue
         printf '  %s\\n' "$_at"
       done)"

@@ -170,18 +170,20 @@ describe('a sparse checkout, where git itself overwrites even a file that is not
     expect(c.head()).toBe(c.tip);
   }, 60_000);
 
-  test('the helper script without gbrain keeps a file in a folder that becomes a file, and text that a Git filter leaves out', () => {
-    for (const filtered of [false, true]) {
-      const c = checkout({ mine: null }), script = join(c.dir, 'brain-commit-push.sh'), mine = filtered ? 'note.md' : 'talks/mine.md', words = 'for everyone\nSECRET: only here\n';
+  test('the helper script without gbrain, and gbrain itself, keep a file in or in place of a folder that becomes a file, and text that a Git filter leaves out', () => {
+    for (const at of ['inside', 'instead', 'filtered']) {
+      const filtered = at === 'filtered', c = checkout({ mine: null }), script = join(c.dir, 'brain-commit-push.sh'), mine = filtered ? 'note.md' : at === 'inside' ? 'talks/mine.md' : 'talks', words = 'for everyone\nSECRET: only here\n';
       git(c.here, 'pull', '-q'); git(c.there, 'pull', '-q');
       put(c.there, filtered ? '.gitattributes' : 'talks/a.md', filtered ? 'note.md filter=strip\n' : 'a\n'); git(c.there, 'add', '-A'); git(c.there, 'commit', '-qm', 'base'); git(c.there, 'push', '-q'); git(c.here, 'pull', '-q');
       if (filtered) put(c.there, 'note.md', 'for everyone\n'); else { git(c.there, 'rm', '-rq', 'talks'); put(c.there, 'talks', 'a file now\n'); }
       git(c.there, 'add', '-A'); git(c.there, 'commit', '-qm', 'incoming'); git(c.there, 'push', '-q');
       git(c.here, 'config', 'filter.strip.clean', "grep -v '^SECRET:'"); git(c.here, 'config', 'filter.strip.smudge', 'cat');
-      git(c.here, 'sparse-checkout', 'set', '--no-cone', '/*'); put(c.here, mine, words);
+      git(c.here, 'sparse-checkout', 'set', '--no-cone', '/*', ...(at === 'instead' ? ['!/talks/'] : [])); put(c.here, mine, words);
       writeFileSync(script, renderCommitPushHelper()); chmodSync(script, 0o755);
       const before = c.head(), r = spawnSync('bash', [script, '--pull'], { cwd: c.here, encoding: 'utf8', env: { ...process.env, ...ENV, PATH: '/usr/bin:/bin' } as NodeJS.ProcessEnv });
       expect({ code: r.status, named: r.stderr.includes(filtered ? '  note.md\n' : '  talks\n'), head: c.head(), text: readFileSync(join(c.here, mine), 'utf8') }).toEqual({ code: 1, named: true, head: before, text: words });
+      cli(c, '--pull');
+      expect({ at, head: c.head(), text: readFileSync(join(c.here, mine), 'utf8') }).toEqual({ at, head: before, text: words });
     }
   }, 60_000);
 });
