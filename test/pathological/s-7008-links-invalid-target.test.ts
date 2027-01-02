@@ -20,7 +20,7 @@ import type { OperationContext } from '../../src/core/ops/contract.ts';
 import { publicEffectsForRequest } from '../../src/core/persistence/effect-journal.ts';
 import { listBlockingEffects } from '../../src/core/persistence/blocking-effects.ts';
 import { PARK_AFTER_FAILURES } from '../../src/core/persistence/effect-model.ts';
-import { disposePersistenceConsumer } from '../../src/core/persistence/service.ts';
+import { disposePersistenceConsumer, startPersistenceConsumer, withNonResidentEffectsPaused } from '../../src/core/persistence/service.ts';
 import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
 import { failLocks, passes } from './effects-fixture.ts';
 import { expectUnitNotAborted, managedBrain, pathologicalArms, runScopedErrors } from './harness.ts';
@@ -32,8 +32,8 @@ const INVALID = ['../outside-example', 'notes/a%2fb-example'];
 const note = (slug: string, body: string) => `---\ntype: note\ntitle: ${slug}\n---\n\n${body}\n`;
 const withInvalid = `See [[${TARGET}]], [[${INVALID[0]}]] and [[${INVALID[1]}]].`;
 
-type Row = { slug: string; request_id: string; state: string; error_code: string | null; outcome: Record<string, any> | null };
-const linksEffects = (engine: BrainEngine) => engine.executeRaw<Row>(`SELECT r.slug,r.id::text AS request_id,e.state,e.error_code,e.outcome
+type Row = { slug: string; request_id: string; state: string; error_code: string | null; attempts: number; outcome: Record<string, any> | null };
+const linksEffects = (engine: BrainEngine) => engine.executeRaw<Row>(`SELECT r.slug,r.id::text AS request_id,e.state,e.error_code,e.attempts,e.outcome
   FROM persistence_effects e JOIN persistence_requests r ON r.id=e.request_id WHERE e.kind='links' AND r.slug LIKE 'notes/m-%' ORDER BY r.slug`);
 const edges = (engine: BrainEngine, from: string) => engine.executeRaw<{ to_slug: string }>(`SELECT t.slug AS to_slug FROM links l
   JOIN pages f ON f.id=l.from_page_id JOIN pages t ON t.id=l.to_page_id WHERE f.source_id='default' AND f.slug=$1 AND l.link_source='mcp-remote-mention' ORDER BY t.slug`, [from]);
@@ -41,13 +41,17 @@ const edges = (engine: BrainEngine, from: string) => engine.executeRaw<{ to_slug
 async function remoteWrites(engine: BrainEngine, ctx: OperationContext, bodies: Map<string, string>): Promise<void> {
   const remote = { remote: true as const, transport: 'http' as const, config: ctx.config, sourceId: 'default', logger: ctx.logger,
     auth: { token: 'fixture', clientId: 'fixture-client', scopes: ['read', 'write'], sourceId: 'default' } };
-  for (const [slug, body] of [[TARGET, 'The target.'] as const, ...bodies]) {
-    const response = await dispatchToolCall(engine, 'put_page', { request_id: randomUUID(), slug, content: note(slug, body) }, remote);
-    const payload = JSON.parse((response.content[0] as { text: string }).text) as Record<string, unknown>;
-    expect({ slug, isError: response.isError === true, state: payload.state }).toEqual({ slug, isError: false, state: 'committed' });
-  }
-  // The test's passes are the only effect drainer from here on, so no effect is left running by the resident consumer.
-  await disposePersistenceConsumer(engine);
+  // The test's passes are the only effect drainer: the consumer that publishes these writes runs no effect, and is gone before its effects resume.
+  startPersistenceConsumer(engine, ctx.config);
+  await withNonResidentEffectsPaused(engine, async () => {
+    for (const [slug, body] of [[TARGET, 'The target.'] as const, ...bodies]) {
+      const response = await dispatchToolCall(engine, 'put_page', { request_id: randomUUID(), slug, content: note(slug, body) }, remote);
+      const payload = JSON.parse((response.content[0] as { text: string }).text) as Record<string, unknown>;
+      expect({ slug, isError: response.isError === true, state: payload.state }).toEqual({ slug, isError: false, state: 'committed' });
+    }
+    await disposePersistenceConsumer(engine);
+  });
+  expect((await linksEffects(engine)).map(row => ({ slug: row.slug, state: row.state }))).toEqual([...bodies.keys()].map(slug => ({ slug, state: 'queued' })));
 }
 
 for (const { backend, databaseUrl } of pathologicalArms()) {
@@ -71,10 +75,12 @@ for (const { backend, databaseUrl } of pathologicalArms()) {
     test('#7008 systemic: every page of the pass carrying an invalid target links on the first pass instead of retrying as item_failures_systemic', async () => {
       await managedBrain(async ({ engine, ctx }) => {
         await remoteWrites(engine, ctx, new Map(PAGES.map(slug => [slug, withInvalid])));
-        await expectUnitNotAborted(() => passes(engine, ctx.config, 1));
+        // A pass runs at most 20 effects, and these writes queue more of them: enough passes for each to run once, so a retry shows in `attempts`.
+        const [{ queued }] = await engine.executeRaw<{ queued: number }>("SELECT count(*)::int AS queued FROM persistence_effects WHERE state='queued'") as [{ queued: number }];
+        await expectUnitNotAborted(() => passes(engine, ctx.config, Math.ceil(queued / 20)));
         for (const row of await linksEffects(engine)) {
-          expect({ slug: row.slug, state: row.state, error_code: row.error_code, links: row.outcome?.links, added: row.outcome?.added })
-            .toEqual({ slug: row.slug, state: 'committed', error_code: null, links: 'committed', added: 1 });
+          expect({ slug: row.slug, state: row.state, attempts: Number(row.attempts), error_code: row.error_code, links: row.outcome?.links, added: row.outcome?.added })
+            .toEqual({ slug: row.slug, state: 'committed', attempts: 1, error_code: null, links: 'committed', added: 1 });
         }
         expect(await listBlockingEffects(engine)).toEqual([]);
       }, { databaseUrl });
