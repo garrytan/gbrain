@@ -14,7 +14,7 @@ import { connectorTextSql, pagesNamingItem } from '../connectors/owner-labels.ts
 import { collectorPagesWithoutHeader, readState, writeState } from '../connectors/saving-brain.ts';
 import type { CollectorSettings } from '../connectors/saving.ts';
 import type { BrainEngine } from '../engine.ts';
-import { markRendered, pageAsRendered, renderedParts } from '../google/own-text.ts';
+import { asRendered, lastRender, markRendered, renderedParts } from '../google/own-text.ts';
 import { connectorCheckpointKey, connectorIdentity } from '../persistence/connector-identity.ts';
 import { CONNECTOR_AUTHOR_PREFIX } from '../persistence/content-author-schema.ts';
 import { parseSourceConfig } from '../sources-load.ts';
@@ -57,7 +57,9 @@ async function itemsIn(engine: BrainEngine, source: string): Promise<CollectorIt
       SELECT *, ${connectorTextSql('pages')} AND body_storage IS DISTINCT FROM 'segmented' AS is_whole FROM pages WHERE source_id = $1 AND slug = ANY($2::text[])) pages`, [source, slugs.slice(at, at + AT_ONCE)]);
     for (const { slug, is_whole, ...row } of rows) {
       const page = is_whole ? { ...row, frontmatter: headerOf(row.frontmatter) } : await storedConnectorPage(engine, source, slug, 'engine move', true);
-      if (page) made.set(slug, madeOf(renderedParts(is_whole ? page : await pageAsRendered(engine, page as Page, COLLECTOR_KIND))));
+      // Where no version tells, the text may be somebody's.
+      const last = is_whole || !page ? 'page' : await lastRender(engine, page as Page, COLLECTOR_KIND);
+      if (page && last) made.set(slug, madeOf(renderedParts(asRendered(page, last))));
     }
   }
   return pages.map(({ slug, item, frontmatter }) => ({ item, slug, ...(typeof frontmatter?.collector_part === 'string' ? { part: frontmatter.collector_part } : {}), made: made.has(slug) ? [made.get(slug)!] : [] }));

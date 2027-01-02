@@ -130,7 +130,7 @@ describe.skipIf(!PROGRAM)('collectors on the rust-next engine', () => {
     expect(all.length).toBeGreaterThan(noted.length);
     await store.withAccount(source, async run => { expect((await run.savePage(pageOf('1', 'Three.'))).status).toBe('saved'); });
     const text = (await get(source, 'posts/1')).content;
-    expect([times(text, 'One.'), times(text, 'Two.'), times(text, 'Three.')]).toEqual([0, 0, 1]);
+    expect([times(text, 'One.'), times(text, 'Two.'), times(text, 'Three.')]).toEqual([1, 0, 1]);
     await update(1);
     await edit(source, 'posts/1', text => `${text.replace('Update 1.', 'Two.').trimEnd()}\n\nMine.\n`);
     await store.withAccount(source, async run => { await run.savePage(pageOf('1', 'Four.')); });
@@ -275,6 +275,20 @@ describe.skipIf(!PROGRAM)('collectors on the rust-next engine', () => {
     await store.withAccount(source, async run => { expect((await run.deletePage('1', 'service_deleted')).status).toBe('deleted'); });
     await offer('Sunday');
     expect(await said()).toEqual([0, 0, 1, 1]);
+  }, 60_000);
+
+  test('what the owner put back on a page from an older text of its service stays', async () => {
+    const say = (...lines: string[]) => store.withAccount(source, async run => { expect((await run.savePage(pageOf('1', lines.join('\n\n')))).status).toBe('saved'); });
+    await say('The frobnitz.', 'It costs 5.');
+    const first = (await get(source, 'posts/1')).content;
+    await say('The frobnitz.');
+    await edit(source, 'posts/1', () => first);
+    await say('The frobnitz.', 'It is blue.');
+    const text = (await get(source, 'posts/1')).content;
+    expect(['The frobnitz.', 'It costs 5.', 'It is blue.'].map(part => times(text, part)), text).toEqual([1, 1, 1]);
+    await say('The frobnitz.', 'It is red.');
+    const next = (await get(source, 'posts/1')).content;
+    expect(['The frobnitz.', 'It costs 5.', 'It is blue.', 'It is red.'].map(part => times(next, part)), next).toEqual([1, 1, 0, 1]);
   }, 60_000);
 
   test('a page that was saved without its header is still the item\'s', async () => {

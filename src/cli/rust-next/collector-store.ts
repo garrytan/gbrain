@@ -345,27 +345,30 @@ class RustRun {
     this.items.set({ item, slug, ...(part === undefined ? {} : { part }), made: [...(before?.made ?? []).filter(old => !isMade(old)), { ...made, ...by }].slice(-MADE_MOST) });
   }
 
-  /** What the collector last wrote on this page, as far as it is still known: of the page itself, or else of the newest version that has its text. */
+  /**
+   * What the collector last wrote on this page, as far as it is still known, of the page itself and its versions. A page that says what the collector wrote
+   * before that was put back so by somebody: that is a correction.
+   */
   private async lastMade(page: StoredPage, is: ParsedMarkdown, item: string, render?: ParsedMarkdown): Promise<{ sure: true; text: ParsedMarkdown } | null> {
     const made = this.items.all.get(item)?.made ?? [];
     if (!made.length) return null;
     const of = (text: Pick<ParsedMarkdown, 'compiled_truth' | 'title' | 'frontmatter'>) => {
-      const body = shortHash(renderedParts(text).text), ours = made.filter(one => one.text === body);
+      const body = shortHash(renderedParts(text).text), ours = made.filter(one => one.text === body), at = made.findLastIndex(one => one.text === body);
       if (!ours.length) return null;
       const known = new Set(ours.flatMap(one => one.fields));
       const fields = new Map([...renderedParts(text).fields].map(([key, value]) => [key, shortHash(value)]));
       // A field that is read back in another form, such as a date, counts as what it is on the page or in the new text.
       const inForm = (key: string) => [is, render].find(other => other && renderedParts(other).fields.has(key) && shortHash(renderedParts(other).fields.get(key)!) === fields.get(key))?.frontmatter[key];
-      return { sure: true as const, text: { ...is, compiled_truth: text.compiled_truth, title: known.has(fields.get('title')!) ? text.title : '',
-        frontmatter: Object.fromEntries(Object.entries(text.frontmatter).filter(([key]) => !fields.has(key) || known.has(fields.get(key)!)).map(([key, value]) => [key, inForm(key) ?? value])) } };
+      return { at, made: { sure: true as const, text: { ...is, compiled_truth: text.compiled_truth, title: known.has(fields.get('title')!) ? text.title : '',
+        frontmatter: Object.fromEntries(Object.entries(text.frontmatter).filter(([key]) => !fields.has(key) || known.has(fields.get(key)!)).map(([key, value]) => [key, inForm(key) ?? value])) } } };
     };
-    const here = of(is);
-    if (here) return here;
-    for await (const { title, frontmatter, truth } of this.savedTexts(page.slug)) {
+    let last = of(is);
+    if (last?.at !== made.length - 1) for await (const { title, frontmatter, truth } of this.savedTexts(page.slug)) {
       const found = of({ title, compiled_truth: truth, frontmatter });
-      if (found) return found;
+      if (found && found.at > (last?.at ?? -1)) last = found;
+      if (last?.at === made.length - 1) break;
     }
-    return null;
+    return last && last.made;
   }
 
   /** The new text with what somebody else has on the page. The engine keeps the tables of facts and takes itself. */

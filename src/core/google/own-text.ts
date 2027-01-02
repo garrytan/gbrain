@@ -93,7 +93,7 @@ async function renderBelow(engine: BrainEngine, pageId: number, connector: Conne
 }
 
 /** The text the connector last wrote. 'page': the stored page is it. `sure`: an origin says so. Null: no version tells. */
-async function lastRender(engine: BrainEngine, page: Page, connector: ConnectorKind): Promise<{ sure: boolean; text: Rendered } | 'page' | null> {
+export async function lastRender(engine: BrainEngine, page: Page, connector: ConnectorKind): Promise<{ sure: boolean; text: Rendered } | 'page' | null> {
   const sameMessages = connector !== 'google' ? 'false' : ['message_ids', 'message_id', 'message_count'].map(key => `v.frontmatter->'${key}' IS NOT DISTINCT FROM p.frontmatter->'${key}'`).join(' AND ');
   const [stored] = await engine.executeRaw<{ rendered: boolean; no_origin: boolean }>(
     `SELECT ${connectorTextSql('p')} OR ${renderedSql('p', connector)} AND NOT EXISTS (SELECT 1 FROM (SELECT * FROM page_versions WHERE page_id = p.id ORDER BY id DESC LIMIT 1) h

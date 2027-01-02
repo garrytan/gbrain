@@ -471,10 +471,12 @@ async function giveUp(engine: BrainEngine, reading: Reading, seen: Survey, to: n
     const kept = await reading(tx => versionsOf(tx, to));
     const { title, kind, frontmatter, deleted_at } = p.page as Raw, { truth, timeline } = p.body as Body;
     const texts = [...(p.versions as Array<[number, boolean, Raw]>).map(([, , v]) => v), { title, kind, frontmatter, at: deleted_at, reason: DELETED, truth, timeline }] as Raw[];
+    let newest = 0;
     for (const v of texts) {
       const same = kept.findLast(o => o.text === hashOf(s(v.truth), s(v.timeline)));
-      if (!same) await addVersion(engine, to, { ...v, frontmatter: JSON.parse(s(v.frontmatter)) } as Version, s(v.at), false);
+      if (!same || isBeforeDeletion(v, same.id, newest)) newest = await addVersion(engine, to, { ...v, frontmatter: JSON.parse(s(v.frontmatter)) } as Version, s(v.at), false);
       else if (v.reason === DELETED) await markDeleted(engine, same.id);
+      newest = Math.max(newest, same?.id ?? 0);
     }
   }
   await purgeDeletedPagesCoordinated(engine, 0, { only: p => p.source_id === page.source && p.slug === page.slug, allowBulkPurge: true });
@@ -687,23 +689,27 @@ async function keepVersions(engine: BrainEngine, reading: Reading, c: Change & {
   if (!now) return 0;
   const old = await reading(tx => versionsOf(tx, now.id));
   const isNew = old.some(v => v.at >= since);
-  let kept = 0;
+  let kept = 0, newest = 0;
   for (const [i, { number, at, text, v }] of versions.entries()) {
     const same = old.findLast(o => o.text === text && (!c.current || o.at.slice(0, 19) === at.slice(0, 19))) ?? (i === 0 && isCopied && isNew ? old.findLast(o => o.text === text) : undefined);
-    if (same) { if (v.reason === DELETED) await markDeleted(engine, same.id); continue; }
+    newest = Math.max(newest, same?.id ?? 0);
+    if (same && !isBeforeDeletion(v, same.id, newest)) { if (v.reason === DELETED) await markDeleted(engine, same.id); continue; }
     // Others get only a part of it there, or nothing, and here a version is theirs or the owner's.
     const isOpen = c.current === true && c.open_versions?.includes(number) === true;
-    await addVersion(engine, now.id, v, at || since, isOpen);
+    newest = await addVersion(engine, now.id, v, at || since, isOpen);
     kept++;
   }
   return kept;
 }
 /** The page was deleted with this text, so what came after can be another page under its name. */
 const markDeleted = (engine: BrainEngine, version: number) => writeRows(engine, tx => tx.executeRaw('UPDATE page_versions SET is_deleted = true WHERE id = $1 AND is_deleted IS NOT TRUE', [version]));
-async function addVersion(engine: BrainEngine, page: number, v: Version, at: string, isOpen: boolean): Promise<void> {
+/** The page was deleted with a text it had had before, and the version with that text is older than what came between. So the deletion gets its own. */
+const isBeforeDeletion = (v: { reason?: unknown }, same: number, newest: number) => v.reason === DELETED && same < newest;
+async function addVersion(engine: BrainEngine, page: number, v: Version, at: string, isOpen: boolean): Promise<number> {
   const fields = JSON.stringify({ ...v.frontmatter, ...(isOpen ? {} : { visibility: 'private' }) });
-  await writeRows(engine, tx => tx.executeRaw(`INSERT INTO page_versions (page_id, compiled_truth, timeline, frontmatter, title, type, snapshot_at, change_reason, is_deleted) VALUES ($1, $2, $3, $4::text::jsonb, $5, $6, COALESCE(NULLIF($7, '')::timestamptz, now()), $8, $9)`,
+  const [added] = await writeRows(engine, tx => tx.executeRaw<{ id: number }>(`INSERT INTO page_versions (page_id, compiled_truth, timeline, frontmatter, title, type, snapshot_at, change_reason, is_deleted) VALUES ($1, $2, $3, $4::text::jsonb, $5, $6, COALESCE(NULLIF($7, '')::timestamptz, now()), $8, $9) RETURNING id`,
     [page, v.truth ?? '', v.timeline ?? '', fields, v.title ?? null, v.kind ?? null, at, v.reason ?? null, v.reason === DELETED]));
+  return Number(added!.id);
 }
 export type Reading = <T>(what: (tx: BrainEngine) => Promise<T>) => Promise<T>;
 export const hashOf = (truth: string, timeline: string) => new Bun.CryptoHasher('md5').update(`${truth}\n${timeline}`).digest('hex');
