@@ -147,6 +147,14 @@ export async function matchingSavedFacts(ctx: OperationContext, scope: { sourceI
   const lang = getFtsLanguage();
   const doc = factsFtsDocument('f');
   // CJK words match as substrings; without one the scan is the any-word tsquery alone, which the facts keyword index serves.
+  // With one, the ids that share a word are picked first, in their own uncorrelated subquery. Written beside the guards,
+  // the match reads k, so Postgres joins on it after the scan and runs every visibility and withdrawal guard on every
+  // fact. The candidates test only the source and, without a cutoff, expiry: a superset of what the guards admit.
+  const candidates = `SELECT f.id FROM facts f WHERE f.source_id = ANY($1::text[])${scope.beforeDate ? '' : ' AND f.expired_at IS NULL'}`;
+  const wordFilter = pats.some(Boolean)
+    ? `f.id = ANY(ARRAY(${candidates} AND ${doc} @@ (SELECT anyq FROM k)
+             UNION ${candidates} AND lower(f.fact || ' ' || COALESCE(f.entity_slug, '')) LIKE ANY((SELECT pats FROM k)::text[])))`
+    : `${doc} @@ k.anyq`;
   try {
     // Most searches have no saved fact to find: the uncorrelated EXISTS is an indexed probe
     // (idx_facts_since) the planner runs once, before the keyword scan, and the scan is skipped
@@ -180,7 +188,7 @@ export async function matchingSavedFacts(ctx: OperationContext, scope: { sourceI
          FROM facts f, k
          WHERE ${active}
            ${eligible}
-           AND ${pats.some(Boolean) ? `(${doc} @@ k.anyq OR lower(f.fact || ' ' || COALESCE(f.entity_slug, '')) LIKE ANY(k.pats))` : `${doc} @@ k.anyq`}
+           AND ${wordFilter}
            AND EXISTS (SELECT 1 FROM facts f WHERE ${active} LIMIT 1)
        ) m
        WHERE cardinality(m.matched) >= CASE WHEN m.cue THEN LEAST(2, m.need) ELSE m.need END) p
