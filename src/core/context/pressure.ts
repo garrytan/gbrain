@@ -8,7 +8,7 @@
  * surface); the harness side measures fill and fires at most once per
  * compaction segment.
  */
-import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { resolveGbrainHome } from '../gbrain-home.ts';
@@ -269,4 +269,17 @@ export function claudeCodePressure(gate: PressureGate | null | undefined, transc
     usedTokens: measured.usedTokens, model: measured.model, boundary: measured.boundary,
     configuredModel: process.env.ANTHROPIC_MODEL ?? null,
   });
+}
+
+/**
+ * #15068: a compaction begins a new segment, so that segment's notice must be allowed to fire again. The
+ * PreCompact hook calls this, because the newest compact boundary can be pushed out of the read tail
+ * (TRANSCRIPT_TAIL_BYTES) before the next user prompt. decidePressure would then read boundary: null, keep the
+ * stored segment and carry warned: true across the compaction, so the new segment is never warned. Dropping the
+ * state only ever re-fires one notice (see writeState). The session key and default directory match
+ * claudeCodePressure, so both lanes act on the same state file.
+ */
+export function resetClaudeCodePressure(sessionId: string | undefined, stateDir?: string): void {
+  const dir = stateDir ?? join(resolveGbrainHome(), 'hooks', 'pressure');
+  try { rmSync(stateFile(dir, `claude-${sessionId ?? 'nosession'}`), { force: true }); } catch { /* best-effort: a lost state file can only re-fire one notice */ }
 }

@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  decidePressure, readTranscriptPressure, resolveContextWindow, scanTranscriptPressure, shouldWarn, validatePressureConfigValue,
+  decidePressure, readTranscriptPressure, resetClaudeCodePressure, resolveContextWindow, scanTranscriptPressure, shouldWarn, validatePressureConfigValue,
   type PressureGate,
 } from '../src/core/context/pressure.ts';
 
@@ -69,6 +69,19 @@ describe('window and decision', () => {
     expect(decidePressure({ ...base, usedTokens: 175_000, boundary: null }).reason).toBe('already_warned');
     expect(decidePressure({ ...base, usedTokens: 20_000, boundary: 'b-2' }).notice).toBeNull();
     expect(decidePressure({ ...base, usedTokens: 170_000, boundary: 'b-2' }).notice).not.toBeNull();
+  });
+
+  test('#15068: a compaction past the read tail still lets the next segment warn once the hook resets the state', () => {
+    const stateDir = tmp();
+    const base = { gate, sessionKey: 'claude-s-15068', stateDir, model: null };
+    expect(decidePressure({ ...base, usedTokens: 165_000, boundary: 'a' }).notice).toContain('remember');
+    expect(decidePressure({ ...base, usedTokens: 175_000, boundary: 'a' }).reason).toBe('already_warned');
+    // The compaction's boundary is now beyond the 256 KB read tail, so the lane reports boundary: null; the
+    // stored segment continues and the warned flag carries across the compaction, leaving the new segment quiet.
+    expect(decidePressure({ ...base, usedTokens: 170_000, boundary: null }).reason).toBe('already_warned');
+    // The PreCompact hook drops the session's pressure state, so the next prompt warns once for the new segment.
+    resetClaudeCodePressure('s-15068', stateDir);
+    expect(decidePressure({ ...base, usedTokens: 170_000, boundary: null }).notice).toContain('remember');
   });
 
   test('a large observed fill keeps the 1M window for the session', () => {

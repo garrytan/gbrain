@@ -105,7 +105,7 @@ import {
   type SessionStartBlockInput,
   type SessionStartComposeResult,
 } from '../core/context/session-start-output.ts';
-import { claudeCodePressure } from '../core/context/pressure.ts';
+import { claudeCodePressure, resetClaudeCodePressure } from '../core/context/pressure.ts';
 import { readManifest, readReceipt, type InstallReceipt } from '../core/bootstrap/format.ts';
 import { movedWorkspaceNotice } from '../core/bootstrap/moved-workspace.ts';
 import { duePublicRemoteNotices, githubOwnerRepoString } from '../core/repo-visibility.ts';
@@ -1489,6 +1489,12 @@ async function hookCompact(io: HookIo): Promise<number> {
     // 'unknown' bucket would cross-pollinate sessions). Treat it as absent.
     const sid = sanitizeSessionId(j?.session_id);
     const sessionId = sid === 'unknown' ? null : sid;
+    // #15068: a compaction is starting, so re-enable the save-before-compaction notice for the next segment. The
+    // user-prompt lane reads only the newest TRANSCRIPT_TAIL_BYTES, so once enough is written after the boundary
+    // it no longer sees it and would carry warned: true across the compaction. Reset here, before banking, so it
+    // runs whatever the window holds, keyed by the same raw session id that lane writes its pressure state under.
+    const pressureSessionId = typeof j.session_id === 'string' && j.session_id ? j.session_id : undefined;
+    if (pressureSessionId) resetClaudeCodePressure(pressureSessionId);
     if (!sessionId || turns.length === 0) {
       // Nothing to bank against — not an error, just nothing to do.
       if (outcome === 'ok') reason = sessionId ? 'empty_window' : 'no_session';
