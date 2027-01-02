@@ -770,7 +770,7 @@ async function runGenerate(args: string[]): Promise<void> {
 
   const { inferFrontmatter, serializeFrontmatter } = await import('../core/frontmatter-inference.ts');
   const { resolve, relative, join, basename } = await import('path');
-  const { readFileSync, writeFileSync, statSync, lstatSync } = await import('fs');
+  const { readFileSync, statSync, lstatSync } = await import('fs');
 
   const rootPath = resolve(targetPath);
   if (doFix) assertNotOwnedRoot(rootPath, 'frontmatter generate --fix refuses');

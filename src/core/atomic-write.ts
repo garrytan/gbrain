@@ -24,17 +24,21 @@ import {
   constants,
   existsSync,
   fchmodSync,
-  fsyncSync,
   fstatSync,
+  fsyncSync,
+  ftruncateSync,
   linkSync,
   lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
   readSync,
+  realpathSync,
   renameSync,
+  rmSync,
   statSync,
   unlinkSync,
+  writeFileSync,
   writeSync,
 } from 'fs';
 import { createHash, randomUUID } from 'crypto';
@@ -191,6 +195,39 @@ export function atomicWriteFileSync(filePath: string, content: string | Uint8Arr
     }
     throw err;
   }
+}
+
+/**
+ * Replace the text of a file in place, without leaving it cut short (#13521). A whole copy of the new text is on the disk
+ * beside it first, so a full disk shows there and the old text stays; when the file itself can't take the text after all,
+ * the copy becomes the file, for its owner alone. In place, because the file's age dates a page without a date of its own,
+ * and a new file would also lose its tags, its owner and its other names. Where the folder takes no copy, it is written
+ * without one.
+ */
+export function rewriteFileSync(path: string, content: string | Uint8Array): void {
+  if (!existsSync(path)) return writeFileSync(path, content);
+  const file = realpathSync(path), bytes = typeof content === 'string' ? Buffer.from(content) : Buffer.from(content), fd = openSync(file, constants.O_WRONLY);
+  try {
+    assertNotLossyRewrite(file, content);
+    const copy = atomicStagingPath(file);
+    let copied = true;
+    try { writeFileSync(copy, bytes, { flag: 'wx', mode: 0o600, flush: true }); } catch (error) {
+      if (!['EACCES', 'EPERM', 'EROFS'].includes((error as NodeJS.ErrnoException).code ?? '')) { rmSync(copy, { force: true }); throw error; }
+      copied = false;
+    }
+    try {
+      // The new text goes over the old one, which is cut to the new length last; a kill in between leaves the copy.
+      for (let at = 0; at < bytes.length;) at += writeSync(fd, bytes, at, bytes.length - at, at);
+      ftruncateSync(fd, bytes.length);
+      fsyncSync(fd);
+    } catch (error) {
+      if (!copied) throw error;
+      renameSync(copy, file);
+      if (process.platform !== 'win32' && fstatSync(fd).mode & 0o077) process.stderr.write(`[gbrain] ${file} could not be written over (${(error as Error).message}), so a new file has its place. All its text is there, but only its owner can open it now: give others their access back if they need it.\n`);
+      return;
+    }
+    if (copied) rmSync(copy, { force: true });
+  } finally { closeSync(fd); }
 }
 
 export function isHardlinkUnsupportedCode(code: string | undefined): boolean {

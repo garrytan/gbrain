@@ -86,6 +86,9 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
 
   const head = await pullAndResolveHead(engine, opts, company, repoPath, gitContextRoot);
   if ('done' in head) return head;
+  // #14140: a file that an update of the checkout left cut short or missing isn't the person's edit.
+  if (!company && !opts.dryRun) await (await import('../../core/git-remote.ts')).putBackUnfinished(gitContextRoot,
+    path => (!scoped || path.startsWith(`${syncScopeRelPath}/`)) && isSyncable(path, { strategy: opts.strategy }), opts.signal);
   const { detachedHead, lastCommit, pullAttempted, pullFailed, pullBlocked, preFetchUpstream, headCommit, originRemotePresent } = head;
   const bookmarkCommits: string[] = [];
   if (!opts.full) {
