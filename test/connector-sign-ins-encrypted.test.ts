@@ -610,3 +610,41 @@ test('without encryption everything stays in the readable files', async () => {
   expect(readable(m)).toEqual(SIGN_INS.map(cred => `connectors/${cred.provider}.json`).sort());
   expect(existsSync(vaultFile(m))).toBe(false);
 });
+
+test('doctor notes that Git has commits with saved keys, and counts no problem for it', async () => {
+  services(accepting);
+  const m = machine(), clean = machine(), note = 'Replace it at its service.';
+  const git = (...args: string[]) => expect(spawnSync('git', ['-C', m.gbrain, '-c', 'user.name=Alice Example', '-c', 'user.email=alice@example.com', ...args]).status).toBe(0);
+  writePlain(m, SLACK);
+  writePlain(clean, SLACK);
+  git('init', '-q');
+  git('add', '-f', 'connectors/slack.json');
+  git('commit', '-qm', 'saved');
+  git('rm', '-q', '--cached', 'connectors/slack.json');
+  git('commit', '-qm', 'removed');
+  for (const one of [m, clean]) await confirmed(one);
+  const [noted, plain] = [(await m.run(['doctor'])).json, (await clean.run(['doctor'])).json];
+  expect(noted.note).toContain(note);
+  expect(noted.findings.map((f: { code: string }) => f.code)).toEqual(plain.findings.map((f: { code: string }) => f.code));
+  expect(plain.note).toBeUndefined();
+  expect((await m.text(['doctor'])).out).toContain(note);
+});
+
+test('doctor also notes a saved key that was committed on a branch since merged and deleted', async () => {
+  services(accepting);
+  const m = machine();
+  const git = (...args: string[]) => expect(spawnSync('git', ['-C', m.gbrain, '-c', 'user.name=Alice Example', '-c', 'user.email=alice@example.com', ...args]).status).toBe(0);
+  writePlain(m, SLACK);
+  git('init', '-q', '-b', 'main');
+  git('commit', '-q', '--allow-empty', '-m', 'start');
+  git('checkout', '-qb', 'setup');
+  git('add', '-f', 'connectors/slack.json');
+  git('commit', '-qm', 'saved');
+  git('rm', '-q', '--cached', 'connectors/slack.json');
+  git('commit', '-qm', 'removed');
+  git('checkout', '-q', 'main');
+  git('merge', '-q', '--no-ff', '-m', 'merged', 'setup');
+  git('branch', '-qd', 'setup');
+  await confirmed(m);
+  expect((await m.run(['doctor'])).json.note).toContain('Replace it at its service.');
+});

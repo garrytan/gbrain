@@ -11,6 +11,9 @@ export function resolveOpenedBrain(flag: string | null | undefined): string {
   return openedBrain;
 }
 
+/** Whether this process opened this computer's main brain, not a mounted one. */
+export const opensHostBrain = (): boolean => (openedBrain ?? resolveBrainId(getCliOptions().brain)) === HOST_BRAIN_ID;
+
 /**
  * File storage is a setting of this computer's main brain, and a mounted brain has none of its own. Everything that
  * opens the configured storage asks here first: null for the main brain, otherwise the refusal to throw.

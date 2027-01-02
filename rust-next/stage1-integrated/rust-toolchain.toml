@@ -1,2 +1,3 @@
 [toolchain]
 channel = "1.99.0"
+# CI keeps what it compiled under the hash of this file and Cargo.lock. When the profile in Cargo.toml changes, change this too: thin link-time optimization is off since 2027-01-02.

@@ -40,7 +40,7 @@ import { shellPath, visible } from '../core/custody/shown.ts';
 import { refuseTypedKeys } from '../core/custody/typed-key.ts';
 import { CREDENTIAL_TYPES, type CredentialType } from '../core/custody/types.ts';
 import { requireUnnamed } from '../core/custody/unnamed.ts';
-import { readableSignInNotices } from '../core/connectors/sign-in-custody.ts';
+import { committedKeysNote, readableSignInNotices } from '../core/connectors/sign-in-custody.ts';
 import { mayNeedStoredKey, savedKeysProblem } from '../core/creds/vault-custody.ts';
 import { SAVED_KEYS_ID } from '../core/creds/vault-seal.ts';
 import { CredentialError } from '../core/creds/errors.ts';
@@ -285,7 +285,8 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
     if (saved) notices.push(saved);
     notices.push(...await readableSignInNotices());
     for (const { code, message } of notices) findings.push({ code, id: null, path: null, line: null, fix: message, snippet: null });
-    return { result: { ok: findings.length === 0, findings }, text: findings.length === 0 ? ['No problems found.'] : findings.flatMap(item => [`${item.code}${item.id ? ` (${item.id})` : ''}`, `  fix: ${item.fix}`]), exit: findings.length === 0 ? 0 : 1 };
+    const note = await committedKeysNote();
+    return { result: { ok: findings.length === 0, findings, ...(note ? { note } : {}) }, text: [...(findings.length === 0 ? ['No problems found.'] : findings.flatMap(item => [`${item.code}${item.id ? ` (${item.id})` : ''}`, `  fix: ${item.fix}`])), ...(note ? [note] : [])], exit: findings.length === 0 ? 0 : 1 };
   },
 
   async init(run) {

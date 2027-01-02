@@ -30,6 +30,7 @@ import { readFix } from '../ops/op-fix.ts';
 import type { Action } from '../agent-output.ts';
 import type { BrainEngine } from '../engine.ts';
 import { existingHostIdFor } from './identity.ts';
+import type { SqlEngine } from './model.ts';
 import { getWorktreeBinding, probeWorktreeWriter, type GitDurabilitySetting, type WorktreeBinding } from './ownership.ts';
 import { requireWriterAdminIntent, assertWriterAdminState, writerAdminState } from './admin-intent.ts';
 import { gitDurabilityPolicy, planGitDurabilityCatchUp, requeueGitDurabilityCatchUp } from './git-durability-policy.ts';
@@ -342,8 +343,11 @@ export async function runGitDurabilityAdministration(engine: BrainEngine, params
         { fix: statusFix(input.sourceId) });
     }
   }
-  const plan = target === 'enabled' ? await planGitDurabilityCatchUp(engine, binding) : [];
-  report.catch_up = { planned: plan.length, sources: [...new Set(plan.map(effect => effect.source_id))].sort(), paths: plan.slice(0, 50).map(effect => effect.relative_path ?? effect.slug) };
+  const planCatchUp = async (sql: SqlEngine) => {
+    const plan = target === 'enabled' ? await planGitDurabilityCatchUp(sql, binding) : [];
+    report.catch_up = { planned: plan.length, sources: [...new Set(plan.map(effect => effect.source_id))].sort(), paths: plan.slice(0, 50).map(effect => effect.relative_path ?? effect.slug) };
+    return plan;
+  };
   // #5808: a block `sources harden` rendered before activation tells agents to pull --rebase and run the push helper;
   // on this managed root it is replaced with the managed variant (a non-page file: the operator commits it).
   if (checkout) {
@@ -358,7 +362,7 @@ export async function runGitDurabilityAdministration(engine: BrainEngine, params
       commit_argv: ['gbrain', 'git', 'commit-push', '--path', root, '-m', `gbrain: durability rules for source ${input.sourceId}`, '--', file] } : {}) };
   }
   if (input.dryRun) {
-    const state = await writerAdminState(engine);
+    const state = await writerAdminState(engine), plan = await planCatchUp(engine);
     if (before === target && !token && !plan.length) return { ...report, queued_catch_up: 0, why: 'The setting is already as requested; nothing to apply.' };
     return { ...report, queued_catch_up: 0, why: 'Review this preview, then run the apply command; it records the setting on this host\'s binding and re-queues the listed effects.',
       fix: { argv: ['gbrain', 'sources', 'writer', 'git-durability', input.sourceId, ...(input.enable ? ['--enable'] : input.disable ? ['--disable'] : []),
@@ -373,7 +377,8 @@ export async function runGitDurabilityAdministration(engine: BrainEngine, params
       WHERE worktree_id=$1::uuid AND host_id=$2::uuid RETURNING git_durability`, [binding.worktree_id, binding.owner_host_id, target]);
     if (!updated) throw opError('source_changed', 'The host binding disappeared while the setting was being recorded.',
       `Source ${input.sourceId}'s host binding was removed by another topology change, so nothing was recorded. Inspect writer status before trying again.`, { fix: statusFix(input.sourceId) });
-    return target === 'enabled' ? await requeueGitDurabilityCatchUp(tx, binding, plan.map(effect => effect.id)) : [];
+    // Planned once the setting is written: an effect skipped before this is seen here, and a worker that skips one later sees the setting (catchUpIfTurnedOn).
+    return requeueGitDurabilityCatchUp(tx, binding, (await planCatchUp(tx)).map(effect => effect.id));
   });
   const running = target === 'disabled' && !await gitWorkEnded(engine, binding);
   return { ...report, applied: true, queued_catch_up: queued.length, fix: statusFix(input.sourceId),

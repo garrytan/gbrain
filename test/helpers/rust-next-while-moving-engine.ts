@@ -15,6 +15,7 @@ import { ask } from '../../src/cli/rust-next/client.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
+import { emptyDatabase } from './empty-database.ts';
 
 const PROGRAM = process.env.GBRAIN_TEST_RUST_NEXT_BIN!;
 const url = process.env.GBRAIN_TEST_COPY_DATABASE_URL;
@@ -149,11 +150,7 @@ describe.skipIf(!PROGRAM)('saves while a brain goes to the Rust engine and back'
     writeFileSync(join(home, '.gitconfig'), '[user]\nname = Alice Example\nemail = alice@example.com\n');
     writeFileSync(join(vault, 'plain.md'), '# Plain\n\nNothing happens to it.\n');
     expect([git('init', '-q', '-b', 'main'), git('add', '-A'), git('commit', '-qm', 'First')]).toEqual([true, true, true]);
-    if (url) {
-      const e = new PostgresEngine();
-      await e.connect({ engine: 'postgres', database_url: url });
-      try { await e.executeRaw('DROP SCHEMA public CASCADE'); await e.executeRaw('CREATE SCHEMA public'); } finally { await e.disconnect(); }
-    }
+    if (url) await emptyDatabase(url);
     await done(['init', ...(url ? ['--url', url] : ['--pglite']), '--no-embedding', '--non-interactive']);
     for (let i = 1; (await gbrain(['sources', 'add', 'vault', '--path', vault])).code !== 0; i++) { expect(i).toBeLessThan(10); await Bun.sleep(1000); }
     await done(['sync', '--source', 'vault', '--no-embed']);

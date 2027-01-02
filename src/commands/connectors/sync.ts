@@ -19,8 +19,8 @@ import { backgroundRequestKey, getCliOptions, cliOptsToProgressOptions } from '.
 import { isFailedConnectorSync, runConnectorSync } from '../../core/connectors/sync.ts';
 import type { ConnectorSyncResult } from '../../core/connectors/sync.ts';
 import { connectorProviderNames, isConnectorProviderName } from '../../core/connectors/registry.ts';
-import { listConnectorAccounts, SIGN_INS_LOCKED, signInStatus } from '../../core/connectors/credentials.ts';
-import { autoSyncKey, chooseSourceOfSignIn, connectorRef, connectorRefArgs, isTruthy, sourceIdKey, sourceNotChosen, sourceOfSignIn } from '../../core/connectors/config-keys.ts';
+import { listConnectorAccounts, loadCredential, SIGN_INS_LOCKED, signInStatus } from '../../core/connectors/credentials.ts';
+import { autoSyncKey, chooseSourceOfSignIn, chosenSource, connectorRef, connectorRefArgs, isTruthy, sourceIdKey, sourceNotChosen, syncJobOf, type ChosenSource } from '../../core/connectors/config-keys.ts';
 import { MAX_CONNECTOR_REQUESTS_PER_RUN } from '../../core/connectors/client.ts';
 import { parseDurationSeconds } from '../../core/sync-concurrency.ts';
 import type { ConnectorProviderName } from '../../core/connectors/types.ts';
@@ -40,6 +40,8 @@ interface SyncFlags {
   all: boolean;
   maxRequests?: number;
   deadlineSec?: number;
+  same?: string[];
+  asNew?: string[];
 }
 
 function deadlineFlagValue(raw: string | undefined): number {
@@ -51,6 +53,12 @@ function deadlineFlagValue(raw: string | undefined): number {
     // falls through to the usage error below
   }
   throw flagValueError('--deadline', raw, accepts, '30m');
+}
+
+function idsFlagValue(raw: string | undefined, flag: string): string[] {
+  const ids = raw === undefined || raw.startsWith('-') ? [] : raw.split(',').map((id) => id.trim()).filter(Boolean);
+  if (!ids.length) throw flagValueError(flag, raw, 'conversation ids separated by commas', '<ID>,<ID>');
+  return ids;
 }
 
 function parseFlags(args: string[]): { provider: string; providerIndex: number; flags: SyncFlags } {
@@ -70,13 +78,15 @@ function parseFlags(args: string[]): { provider: string; providerIndex: number; 
     else if (a === '--window-days') flags.windowDays = intFlagValue(args[++i], '--window-days', { min: 0, example: 30 });
     else if (a === '--max-requests') flags.maxRequests = intFlagValue(args[++i], '--max-requests', { min: 1, max: MAX_CONNECTOR_REQUESTS_PER_RUN, example: 500 });
     else if (a === '--deadline') flags.deadlineSec = deadlineFlagValue(args[++i]);
+    else if (a === '--same') flags.same = [...(flags.same ?? []), ...idsFlagValue(args[++i], '--same')];
+    else if (a === '--as-new') flags.asNew = [...(flags.asNew ?? []), ...idsFlagValue(args[++i], '--as-new')];
     else if (a === '--source') flags.source = args[++i];
     else if (!a.startsWith('-')) { provider = a; providerIndex = i; }
   }
   return { provider, providerIndex, flags };
 }
 
-const SYNC_USAGE = 'gbrain connectors sync <chatgpt|claude> [--account NAME]|--all [--full] [--dry-run] [--limit N] [--window-days N] [--max-requests N] [--deadline 30m] [--source id] [--embed] [--background] [--json]';
+const SYNC_USAGE = 'gbrain connectors sync <chatgpt|claude> [--account NAME]|--all [--full] [--dry-run] [--limit N] [--window-days N] [--max-requests N] [--deadline 30m] [--source id] [--same ID,ID] [--as-new ID,ID] [--embed] [--background] [--json]';
 
 /** Agent contract v1: usage errors are `invalid_params` (exit 2, one `--json` envelope) naming the usage and the fix. */
 function syncUsageError(message: string, fix: { argv: string[]; inputs: Array<{ name: string; how: string }> }) {
@@ -103,7 +113,7 @@ export async function runConnectorSyncCmd(engine: BrainEngine, argv: string[], d
   const { provider, providerIndex, flags } = parseFlags(args);
 
   // Resolve the target provider set.
-  let targets: Array<{ provider: ConnectorProviderName; account?: string; sourceId?: string }>;
+  let targets: Array<{ provider: ConnectorProviderName; account?: string; sourceId?: string; signIn?: string | null }>;
   if (flags.all) {
     if (account !== undefined) {
       throw syncUsageError('--all syncs every saved sign-in, so it takes no --account.', {
@@ -123,18 +133,28 @@ export async function runConnectorSyncCmd(engine: BrainEngine, argv: string[], d
     for (const p of credentialed) {
       if (isTruthy(await engine.getConfig(autoSyncKey(p)))) {
         for (const { account: name } of listConnectorAccounts(p)) {
-          const ref = connectorRef(p, name), last = await sourceOfSignIn(engine, ref);
+          const ref = connectorRef(p, name), chosen = await chosenSource(engine, ref);
           if (ref === p) targets.push({ provider: p, account: name });
-          else if (last === null) console.error(`Skipped ${ref}: ${sourceNotChosen(ref)}`);
-          else if (flags.source && flags.source !== last) console.error(`Skipped ${ref}: its conversations go to the source ${last}, not to ${flags.source}.`);
-          else targets.push({ provider: p, account: name, sourceId: last });
+          else if (chosen === null) console.error(`Skipped ${ref}: ${sourceNotChosen(ref)}`);
+          else if (flags.source && flags.source !== chosen.sourceId) console.error(`Skipped ${ref}: its conversations go to the source ${chosen.sourceId}, not to ${flags.source}.`);
+          else targets.push({ provider: p, account: name, ...chosen });
         }
       } else console.error(`Skipped ${p}: connectors.${p}.auto_sync is off (\`gbrain connectors sync ${p}\` syncs it explicitly).`);
     }
   } else if (isConnectorProviderName(provider)) {
     const ref = connectorRef(provider, account);
-    if (flags.source && !flags.dryRun) await chooseSourceOfSignIn(engine, ref, flags.source);
-    targets = [{ provider, account, sourceId: flags.source ?? await sourceOfSignIn(engine, ref) ?? undefined }];
+    if (ref === provider) targets = [{ provider, account, sourceId: flags.source }];
+    else {
+      if (flags.source && !flags.dryRun) await chooseSourceOfSignIn(engine, ref, flags.source);
+      const chosen: ChosenSource | null = await chosenSource(engine, ref);
+      if (!flags.dryRun && (!chosen || (flags.source && flags.source !== chosen.sourceId)) && loadCredential(provider, undefined, account)) {
+        console.error(`Nothing was synced: ${flags.source ? `there is no source ${flags.source} (gbrain sources list).` : `${ref}, ${sourceNotChosen(ref)}`}`);
+        if (flags.json) console.log(JSON.stringify({ results: [] }, null, 2));
+        setCliExitVerdict(1);
+        return;
+      }
+      targets = [{ provider, account, signIn: null, ...chosen, ...(flags.source ? { sourceId: flags.source } : {}) }];
+    }
   } else {
     const names = connectorProviderNames();
     throw syncUsageError(provider ? `Unknown connector provider '${provider}'; expected ${names.join(', ')} or --all.` : `Name a connector provider (${names.join(', ')}) or pass --all.`, {
@@ -147,7 +167,7 @@ export async function runConnectorSyncCmd(engine: BrainEngine, argv: string[], d
   const results: ConnectorSyncResult[] = [];
   const deadlineAt = flags.deadlineSec !== undefined ? Date.now() + flags.deadlineSec * 1000 : undefined;
 
-  for (const { provider: p, account: name, sourceId = scheduled } of targets) {
+  for (const { provider: p, account: name, sourceId = scheduled, signIn } of targets) {
     const ref = connectorRef(p, name);
     if (flags.background && !flags.dryRun) {
       const submitted = await submitBackground(engine, p, name, sourceId, flags);
@@ -161,6 +181,7 @@ export async function runConnectorSyncCmd(engine: BrainEngine, argv: string[], d
         provider: p,
         account: name,
         sourceId,
+        signIn,
         full: flags.full,
         dryRun: flags.dryRun,
         limit: flags.limit,
@@ -168,6 +189,8 @@ export async function runConnectorSyncCmd(engine: BrainEngine, argv: string[], d
         embed: flags.embed,
         maxRequests: flags.maxRequests,
         deadlineAt,
+        same: flags.same,
+        asNew: flags.asNew,
         onProgress: (pr) => reporter.heartbeat(`${pr.phase}: listed ${pr.listed}, fetched ${pr.fetched}, imported ${pr.imported}`),
       });
       results.push(r);
@@ -200,14 +223,16 @@ async function submitBackground(
   const queue = new MinionQueue(engine);
   const data = {
     provider, ...(ref === provider ? {} : { account }), sourceId, full: flags.full, limit: flags.limit, windowDays: flags.windowDays, embed: flags.embed,
-    maxRequests: flags.maxRequests, deadlineSec: flags.deadlineSec, explicit: !flags.all, requested: true,
+    maxRequests: flags.maxRequests, deadlineSec: flags.deadlineSec, same: flags.same, asNew: flags.asNew, explicit: !flags.all, requested: true,
   };
-  const job = await queue.add('connector-sync', data, {
+  const job = await queue.add(syncJobOf(ref), data, {
     idempotency_key: await backgroundRequestKey(engine, `cli:connector-sync:${ref}`, data), max_attempts: 2,
   });
   console.log(`Queued connector-sync for ${ref} (job ${job.id}). Track with \`gbrain jobs get ${job.id}\`.`);
   return true;
 }
+
+const MAYBE_SAME_NAMED = 10;
 
 function printResult(r: ConnectorSyncResult, sourceId: string): void {
   const i = r.ingest;
@@ -218,7 +243,16 @@ function printResult(r: ConnectorSyncResult, sourceId: string): void {
       (r.watermarkAdvancedTo ? `  watermark→${r.watermarkAdvancedTo}` : '') +
       (r.embedKickoff !== 'none' && r.embedKickoff !== 'below_threshold' ? `  embed:${r.embedKickoff}` : ''),
   );
-  if (i?.purged) console.log(`  ${i.purged} conversation(s) left out, because a page of theirs was purged (gbrain pages purges list --source ${sourceId}). To let one back in: gbrain pages unpurge <slug> --source ${sourceId}, then gbrain connectors sync ${r.provider} --source ${sourceId} --full`);
+  const p = r.preview;
+  if (p) {
+    console.log(`  new: ${p.new}  already there: ${p.already_there}  continued: ${p.continued}  unsure: ${p.unsure}`);
+    if (p.already_there) console.log('  The sync fetches the ones already there once to compare, and saves only messages that are missing there, on a page of their own.');
+    for (const m of p.maybe_same.slice(0, MAYBE_SAME_NAMED)) console.log(`  maybe the same: ${m.id}${m.title ? ` "${m.title}"` : ''}${m.page ? ` and ${m.page.slug} (source ${m.page.source_id})` : ''}`);
+    if (p.maybe_same.length > MAYBE_SAME_NAMED) console.log(`  and ${p.maybe_same.length - MAYBE_SAME_NAMED} more (--json lists them all)`);
+  }
+  if (!p && r.alreadyThere) console.log(`  ${r.alreadyThere} conversation(s) already on an older page from another program; nothing was saved for them`);
+  if (r.continued) console.log(`  ${r.continued} conversation(s) are on an older page in part; the messages it lacks are on a page of their own`);
+  if (i?.purged) console.log(`  ${i.purged} conversation(s) left out, because a page of theirs was purged (gbrain pages purges list names it and its source). To let one back in: gbrain pages unpurge <slug> --source <its source>, then gbrain connectors sync ${connectorRefArgs(connectorRef(r.provider, r.account)).join(' ')} --source ${sourceId} --full`);
   if (i?.deleted) console.log(`  ${i.deleted} conversation(s) left out, because their page was deleted from ${sourceId}. To bring them back, with all others: gbrain connectors sync ${connectorRefArgs(connectorRef(r.provider, r.account)).join(' ')} --source ${sourceId} --full`);
   if (r.hint) console.log(`  ${r.hint.split('\n')[0]}`);
 }

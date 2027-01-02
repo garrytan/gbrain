@@ -8,7 +8,7 @@
  * 3. Needs the built program: GBRAIN_TEST_RUST_NEXT_BIN is its absolute path. The brain is PGLite, or the empty database GBRAIN_TEST_COPY_DATABASE_URL names.
  * 4. No production seam: the commands run as their own processes.
  */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect } from 'bun:test';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -26,6 +26,7 @@ import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { labelledOnlyForSql, readHonorAliases, readPolicyFragment } from '../../src/core/search/private-visibility.ts';
 import { emptyDatabase } from './empty-database.ts';
+import { test } from './rust-next-part.ts';
 
 const PROGRAM = process.env.GBRAIN_TEST_RUST_NEXT_BIN!;
 const url = process.env.GBRAIN_TEST_COPY_DATABASE_URL;
@@ -299,7 +300,7 @@ describe.skipIf(!PROGRAM)('a brain with pages for certain readers', () => {
   }
 
   // A PGLite brain is open in one process at a time.
-  test.skipIf(!url)('a second start that is refused while the first one has the brain closed leaves no brain that takes saves and is given up', async () => {
+  if (url) test('a second start that is refused while the first one has the brain closed leaves no brain that takes saves and is given up', async () => {
     const home = await brain();
     const goOn = await heldMove(home);
     for (const args of [['move', '--to', folder(home)], ['back'], ['back', '--discard']]) expect(await gbrain(home, ['engine', ...args])).toMatchObject({ code: 1, err: expect.stringContaining('is running here') });
@@ -316,7 +317,7 @@ describe.skipIf(!PROGRAM)('a brain with pages for certain readers', () => {
     expect(await sql(home, "SELECT compiled_truth AS text FROM pages WHERE slug = 'notes/late'")).toEqual([{ text: expect.stringContaining('Saved afterwards.') }]);
   }, 600_000);
 
-  test.skipIf(!url)('whoever waited for another command sees what it did, also where a database keeps each transaction at one moment', async () => {
+  if (url) test('whoever waited for another command sees what it did, also where a database keeps each transaction at one moment', async () => {
     const home = await brain(), name = new URL(url!).pathname.slice(1);
     await sql(home, `ALTER DATABASE "${name}" SET default_transaction_isolation = 'repeatable read'`);
     try {

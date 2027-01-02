@@ -13,25 +13,28 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-// The workflow that builds the engine runs the files it names. This brings the copy from Postgres along.
-import './helpers/rust-next-copy-engine.ts';
-import './helpers/rust-next-over-and-back-engine.ts';
-import './helpers/rust-next-own-folder-engine.ts';
-import './helpers/rust-next-google-moved-engine.ts';
-import './helpers/rust-next-google-renamed-engine.ts';
-import './helpers/rust-next-google-own-page-engine.ts';
-import './helpers/rust-next-own-checkout-engine.ts';
-import './helpers/rust-next-open-rounds-engine.ts';
-import './helpers/rust-next-limited-engine.ts';
-import './helpers/rust-next-half-way-engine.ts';
-import './helpers/rust-next-hidden-chats-engine.ts';
-import './helpers/rust-next-made-from-engine.ts';
-import './helpers/rust-next-only-read-folder-engine.ts';
-import './helpers/rust-next-renamed-origin-engine.ts';
-import './helpers/rust-next-while-moving-engine.ts';
+import { sideBySide } from './helpers/rust-next-side-by-side.ts';
 
 const PROGRAM = process.env.GBRAIN_TEST_RUST_NEXT_BIN!;
 if (!PROGRAM && process.env.GBRAIN_TEST_REQUIRE_RUST_NEXT === '1') throw new Error('GBRAIN_TEST_REQUIRE_RUST_NEXT=1 needs GBRAIN_TEST_RUST_NEXT_BIN');
+// The workflow that builds the engine runs the files it names. This brings whole brains over and back.
+if (PROGRAM) await sideBySide([
+  ['rust-next-own-checkout-engine.ts', 8],
+  ['rust-next-made-from-engine.ts'],
+  ['rust-next-own-folder-engine.ts', 3],
+  ['rust-next-half-way-engine.ts', 3],
+  ['rust-next-over-and-back-engine.ts', 3],
+  ['rust-next-limited-engine.ts', 2],
+  ['rust-next-while-moving-engine.ts'],
+  ['rust-next-google-own-page-engine.ts'],
+  ['rust-next-copy-engine.ts'],
+  ['rust-next-google-moved-engine.ts'],
+  ['rust-next-renamed-origin-engine.ts'],
+  ['rust-next-google-renamed-engine.ts'],
+  ['rust-next-hidden-chats-engine.ts'],
+  ['rust-next-only-read-folder-engine.ts'],
+  ['rust-next-open-rounds-engine.ts'],
+]);
 const home = mkdtempSync(join(tmpdir(), 'me-'));
 const dir = join(home, 'b');
 const PLAN = '---\ntitle: The plan\n---\n\nAsk [[people/zed-example]] about the harbour first.\n';
