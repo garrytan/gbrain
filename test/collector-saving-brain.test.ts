@@ -95,6 +95,10 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
       expect(await sync(source, async run => { positions.push(run.position()); })).toMatchObject({ status: 'up_to_date' });
       await sync(source, async run => { positions.push(run.position()); }, { full: true });
       expect(positions).toEqual([2, null]);
+      await sync(source, async run => { await run.keep(3); });
+      await runCollectorSync(engine, source.id, await config(source), { ...options, sourceId: source.id, full: true },
+        { front: { everyMinutes: 15, load: async () => ({ service: 'front', rereads: false, collect: async run => { positions.push(run.position()); } }) } });
+      expect(positions.at(-1)).toBe(3);
       expect(await header(source, 'posts/1')).toMatchObject({ collector_item: '1', source_kind: 'front', ingested_via: 'connector:collector', visibility: 'private' });
       await expect(runCollectorSync(engine, source.id, await config(source), options, {})).rejects.toThrow('has no collector for front');
       await expect(performSync(engine, { ...options, sourceId: source.id })).rejects.toThrow('has no collector for front');

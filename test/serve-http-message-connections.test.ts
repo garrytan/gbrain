@@ -15,6 +15,7 @@ import { noteStart } from '../src/core/messages/gap.ts';
 import { messagesDir, openQueue as openQueueFile, type MessageQueue } from '../src/core/messages/queue.ts';
 import { finishRun, startRun, turnOn } from '../src/core/messages/status.ts';
 import { MemoryCollectorStore } from '../src/core/connectors/saving-memory.ts';
+import type { SourcesMade } from '../src/core/messages/source.ts';
 import { message as made, sourcesMade } from './helpers/message-brain.ts';
 
 const BASE = '/admin/api/v1/message-connections';
@@ -345,10 +346,10 @@ describe('/admin/api/v1/message-connections', () => {
   });
 
   /** A server whose brain goes by another name, on the folder `root`. */
-  const other = (root: string, over: { id?: () => Promise<string>; host?: boolean } = {}) => {
+  const other = (root: string, over: { id?: () => Promise<string>; host?: boolean; sources?: SourcesMade } = {}) => {
     const pages = memoryBrain();
     const lines: string[] = [];
-    const brain = { id: over.id ?? (async () => 'brain-b'), host: over.host ?? true, sources: sourcesMade(pages.store) };
+    const brain = { id: over.id ?? (async () => 'brain-b'), host: over.host ?? true, sources: over.sources ?? sourcesMade(pages.store) };
     const collectors = new MessageCollectors({ root, log: line => lines.push(line), brain, settings, store: pages.store, vault: vault(t.secrets), command: { cmd: ['false'], env: {} }, times: { takeOver: 30, first: 30 } });
     return { collectors, taken: pages.text, lines, brain };
   };
@@ -381,8 +382,61 @@ describe('/admin/api/v1/message-connections', () => {
       expect(queue.unsavedCount()).toBe(1);
       expect(queue.db.query('SELECT count(*) AS n FROM runs WHERE ok=0').get()).toEqual({ n: 0 });
       team.brain.id = async () => 'brain-a';
-      await until('the page', async () => (await team.taken()).includes('for the first brain only'));
+      await until('the server to take over', () => queue.get('moved') !== null);
+      queue.receive([message('b', 'from then on')]);
+      await team.collectors.save();
+      expect(await team.taken()).toContain('from then on');
+      expect(await team.taken()).not.toContain('for the first brain only');
+      expect(await team.collectors.connection('whatsapp')).toMatchObject({ unsaved_messages: 0, kept_back: { messages: 1 } });
     } finally { await team.collectors.stop(); queue.close(); }
+  });
+
+  test('a server that waits for the first brain’s gets nothing of what that one still receives', async () => {
+    t = await setUp();
+    await link();
+    const queue = openQueue('whatsapp', t.root);
+    await t.collectors.save();
+    const team = other(t.root, { id: async () => 'brain-a' });
+    try {
+      await team.collectors.save();
+      await Bun.sleep(5);
+      queue.receive([message('a', 'while it waited')]);
+      await t.collectors.save();
+      expect(await t.pages.text()).toContain('while it waited');
+      await t.collectors.stop();
+      await team.collectors.save();
+      queue.receive([message('b', 'from then on')]);
+      await team.collectors.save();
+      expect(await team.taken()).toContain('from then on');
+      expect(await team.taken()).not.toContain('while it waited');
+    } finally { await team.collectors.stop(); queue.close(); }
+  });
+
+  test('a server that gives the messages back while it looks whose they are saves none of them and notes nothing', async () => {
+    t = await setUp();
+    await link();
+    const queue = openQueue('whatsapp', t.root);
+    await t.collectors.save();
+    await t.collectors.stop();
+    queue.receive([message('a', 'for the first brain only')]);
+    const whose = () => ['claim', 'source', 'taken', 'moved'].map(key => queue.get(key));
+    const before = whose();
+    const made = sourcesMade(memoryBrain().store);
+    const asked = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<void>();
+    const team = other(t.root, { id: async () => 'brain-a', sources: { add: made.add, has: async id => { asked.resolve(); await answer.promise; return made.has(id); } } });
+    try {
+      const saving = team.collectors.save();
+      await asked.promise;
+      team.brain.id = async () => 'brain-b';
+      expect(await team.collectors.connection('whatsapp')).toMatchObject({ problem: { code: 'other_brain' } });
+      await team.collectors.retry('whatsapp').catch(() => {});
+      answer.resolve();
+      await saving;
+      expect(whose()).toEqual(before);
+      expect(await team.taken()).toBe('');
+      expect(queue.unsavedCount()).toBe(1);
+    } finally { answer.resolve(); await team.collectors.stop(); queue.close(); }
   });
 
   test('a copy of the message file alone still belongs to its brain', async () => {
@@ -415,7 +469,7 @@ describe('/admin/api/v1/message-connections', () => {
     expect(await t.pages.text()).not.toContain('not for the new name');
     expect(queue.unsavedCount()).toBe(1);
     // It holds nothing any more, so the brain the messages belong to can go on.
-    const owner = other(t.root, { id: async () => 'brain-a' });
+    const owner = other(t.root, { id: async () => 'brain-a', sources: t.brain.sources });
     await owner.collectors.save();
     expect(await owner.taken()).toContain('not for the new name');
     await owner.collectors.stop();

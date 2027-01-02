@@ -71,6 +71,7 @@ import type { BrainEngine } from '../engine.ts';
 import type { PhaseStatus, CyclePhase } from '../cycle.ts';
 import { guestSourceExclusionSql } from '../guests/derived.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
+import { COLLECTOR_KIND } from '../connectors/collector-config.ts';
 
 /**
  * Bump when the extractor prompt or the JSON output shape changes. Old
@@ -341,6 +342,9 @@ async function listCandidatePages(
   if (types) {
     params.push(types);
     where.push(`type = ANY($${params.length}::text[])`);
+  } else {
+    // What a collector saves is mostly other people's chats and grows all day, so it is read only when the types name it.
+    where.push(`NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = pages.source_id AND s.config->>'kind' = '${COLLECTOR_KIND}')`);
   }
   params.push(limit);
   return engine.executeRaw<ProposeTakesPageRow>(

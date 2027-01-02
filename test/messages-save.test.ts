@@ -1,15 +1,17 @@
 /** Saving chat messages into a real brain: an owner-only source of their own, on PGLite and Postgres, managed and not. Made-up chats only. */
 import { describe, expect, test } from 'bun:test';
-import { copyFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { runCollectorSync } from '../src/core/connectors/collector-sync.ts';
 import type { CollectorRun, CollectorStore } from '../src/core/connectors/saving.ts';
 import { BrainCollectorStore } from '../src/core/connectors/saving-brain.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { possibleGap } from '../src/core/messages/gap.ts';
 import { messageBlocks } from '../src/core/messages/page.ts';
 import { MessageQueue, openQueue } from '../src/core/messages/queue.ts';
 import { RETRY_MS, saveOptionsOf, saveWaiting } from '../src/core/messages/save.ts';
-import { messagesBrain, messageSettings, messageSource, messageSourcesMade, pagesFromRefusal } from '../src/core/messages/source.ts';
+import { claimQueue, messageCollector, messagesBrain, messageSettings, messageSource, messageSourcesMade, pagesFromRefusal } from '../src/core/messages/source.ts';
 import type { ChatMessage } from '../src/core/messages/types.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { materializedSnapshot } from '../src/core/persistence/segmented-apply.ts';
@@ -103,6 +105,42 @@ describe.each(brains)('saving into %s', (_, withBrain) => {
     });
   }, 120_000);
 
+  test.each(['deleted', 'purged'])('a %s day stays off the pages after an older message file was put back and a full sync ran', async how => {
+    const root = mkdtempSync(join(tmpdir(), 'gbrain-message-full-'));
+    const file = join(root, 'whatsapp/queue.sqlite');
+    try {
+      await withBrain(async ({ engine, ctx, store }) => {
+        let queue = openQueue('whatsapp', root);
+        try {
+          queue.set('account', '15550009999');
+          queue.set('brain', 'brain-a');
+          const { source } = await saveInto(store, queue);
+          queue.receive([msg('gone')]);
+          queue.db.query('VACUUM INTO ?').run(join(root, 'older.sqlite'));
+          await saveInto(store, queue);
+          const [page] = await pages(engine);
+          await change(ctx, 'delete_page', page!.slug, how === 'purged' ? { purge: true } : {});
+          await saveInto(store, queue);
+          const { queueId } = queue;
+          queue.close();
+          for (const end of ['', '-wal', '-shm']) rmSync(file + end, { force: true });
+          copyFileSync(join(root, 'older.sqlite'), file);
+          const [{ config }] = await engine.executeRaw<{ config: Record<string, unknown> }>('SELECT config FROM sources WHERE id=$1', [source.id]) as [{ config: Record<string, unknown> }];
+          const sync = () => runCollectorSync(engine, source.id, config, { ...options, sourceId: source.id, full: true }, { whatsapp: { everyMinutes: 15, load: async () => messageCollector('whatsapp', root) } });
+          expect(await sync()).toMatchObject({ added: 0 });
+          queue = openQueue('whatsapp', root);
+          expect(queue.queueId).not.toBe(queueId);
+          expect(queue.unsavedCount()).toBe(0);
+          for (let i = 0; i < 2; i++) await saveInto(store, queue);
+          expect(await pages(engine)).toEqual([]);
+          queue.receive([msg('another day', { sentAt: '2026-12-28T10:00:00Z' })]);
+          await sync();
+          expect(await all(engine)).toMatch(/: another day/);
+        } finally { queue.close(); }
+      });
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }, 120_000);
+
   test('no text a stranger sends can keep a chat from being saved, hide it or change the page around it', async () => {
     await withBrain(async ({ engine, store }) => {
       const queue = memory();
@@ -187,10 +225,10 @@ describe.each(brains)('saving into %s', (_, withBrain) => {
     });
   }, 120_000);
 
-  test('a brain from before the link gets everything, a source the owner removed gets nothing again', async () => {
+  test('another brain gets what arrives from then on, a source the owner removed gets nothing again', async () => {
     const queue = memory();
     queue.receive([msg('one')]);
-    const save = async ({ engine, store }: Brain & { store: CollectorStore }) => messageSource(store, queue, '15550009999', { name: 'brain-a', sources: messageSourcesMade(engine) }, { timezone: 'UTC', groups: 'joined' })
+    const save = async ({ engine, store }: Brain & { store: CollectorStore }) => messageSource(store, queue, '15550009999', { name: 'brain-a', sources: messageSourcesMade(engine) }, await messageSettings(engine, 'whatsapp'))
       .then(source => store.withAccount(source, async run => { await saveWaiting(queue, run, saveOptionsOf(source.settings)); }));
     await withBrain(async brain => {
       await save(brain);
@@ -202,8 +240,16 @@ describe.each(brains)('saving into %s', (_, withBrain) => {
       expect(await all(brain.engine)).toContain('two');
     });
     await withBrain(async brain => {
-      await save(brain);
-      expect(times(await all(brain.engine), ': two')).toBe(1);
+      await claimQueue(queue, messageSourcesMade(brain.engine));
+      await Bun.sleep(5);
+      queue.receive([msg('three')]);
+      for (let i = 0; i < 2; i++) await save(brain);
+      expect(times(await all(brain.engine), ': three')).toBe(1);
+      expect(await all(brain.engine)).not.toMatch(/one|two/);
+      expect(queue.keptBack()).toBe(1);
+      await brain.engine.setConfig('messages.whatsapp.pages_from', '2000-01-01T00:00:00Z');
+      for (let i = 0; i < 2; i++) await save(brain);
+      for (const text of ['two', 'three']) expect(times(await all(brain.engine), `: ${text}`)).toBe(1);
       expect(await all(brain.engine)).not.toContain('one');
     });
   }, 120_000);
@@ -239,8 +285,41 @@ describe.each(brains)('saving into %s', (_, withBrain) => {
       anew.receive([later[1]!, later[2]!, msg('fifth', { sentAt: first.sentAt })]);
       const { failed } = await saveInto(store, anew);
       expect(failed).toBe(0);
-      for (const text of ['third', 'fourth', 'fifth']) expect(times(await all(engine), `: ${text}`)).toBe(1);
+      for (const text of ['third', 'fourth']) expect(times(await all(engine), `: ${text}`)).toBe(1);
+      // Nobody can tell whether it was on one of the deleted pages.
+      expect(await all(engine)).not.toContain('fifth');
+      expect(possibleGap(anew)).toEqual({ from: first.sentAt, to: first.sentAt });
       expect((await pages(engine)).map(page => page.slug.slice(-2))).toEqual(['-3']);
+    });
+  }, 240_000);
+
+  test.each(['deleted', 'purged'])('a %s day stays off when the message file is put back or new, and what was never on a page is named', async how => {
+    await withBrain(async ({ engine, store, ctx }) => {
+      const root = mkdtempSync(join(tmpdir(), 'gbrain-messages-removed-'));
+      try {
+        const [gone, kept] = [msg('gone'), msg('other day', { sentAt: '2026-12-19T10:00:00Z' })];
+        let queue = openQueue('whatsapp', join(root, 'one'));
+        queue.receive([gone, kept]);
+        queue.db.query('VACUUM INTO ?').run(join(root, 'copy.sqlite'));
+        await saveInto(store, queue);
+        const slug = (await pages(engine)).find(page => page.slug.endsWith('2026-12-20'))!.slug;
+        await change(ctx, 'delete_page', slug, how === 'purged' ? { purge: true } : {});
+        await saveInto(store, queue);
+        queue.close();
+        mkdirSync(join(root, 'two/whatsapp'), { recursive: true });
+        copyFileSync(join(root, 'copy.sqlite'), join(root, 'two/whatsapp/queue.sqlite'));
+        for (const from of ['two', 'three']) {
+          queue = openQueue('whatsapp', join(root, from));
+          if (from === 'three') queue.receive([gone, kept]);
+          for (let i = 0; i < 2; i++) await saveInto(store, queue);
+          expect(await all(engine)).not.toContain('gone');
+          expect(possibleGap(queue)).toEqual({ from: gone.sentAt, to: gone.sentAt });
+          queue.receive([msg(`later in ${from}`, { sentAt: new Date(Date.now() + 60_000).toISOString() })]);
+          expect(await saveInto(store, queue)).toMatchObject({ failed: 0, unsaved: 0 });
+          queue.close();
+        }
+        for (const text of ['other day', 'later in two', 'later in three']) expect(times(await all(engine), `: ${text}`)).toBe(1);
+      } finally { rmSync(root, { recursive: true, force: true }); }
     });
   }, 240_000);
 

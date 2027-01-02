@@ -20,7 +20,7 @@ import { splitJsonLines } from './json-lines.ts';
 import type { PairingMethod, PairingProblem, PairingStatus } from './pairing.ts';
 import { connectionsHere, holdLock, messagesDir, openQueue, SERVER_WAITS_MS, whenFree, type MessageQueue } from './queue.ts';
 import { saveOptionsOf, saveWaiting, type Saved } from './save.ts';
-import { accountIn, messageAppName, messageSource, type SourcesMade } from './source.ts';
+import { accountIn, claimQueue, messageAppName, messageSource, type SourcesMade } from './source.ts';
 import { finishRun, isLinked, isOn, messageConnection, startLinking, startRun, turnOff, type MessageConnection } from './status.ts';
 import { appOf, isConnection, MESSAGES_BRAIN_KEY, type Connection, type MessageApp } from './types.ts';
 import { tryAgain, WhatsAppLogin } from './whatsapp/login.ts';
@@ -153,7 +153,8 @@ export class MessageCollectors {
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
   /** Turning off, linking and starting one connection never overlap. */
   private readonly turns = new Map<Connection, Promise<unknown>>();
-  private readonly locks = new Map<Connection, Database>();
+  /** `ready`: whose queue it is has been noted. */
+  private readonly locks = new Map<Connection, { lock: Database; ready: Promise<void>; over: AbortController }>();
   private saving: Promise<void> | null = null;
   /** Since when we know that the messages of a connection belong to another brain. */
   private readonly foreignSince = new Map<Connection, string>();
@@ -182,7 +183,7 @@ export class MessageCollectors {
     await Promise.all([...[...this.running.values()].map(run => this.end(run, 'stop', this.times.stop)), this.saving && within(this.times.stop, this.saving)]);
     for (const { queue } of this.queues.values()) queue.close();
     this.queues.clear();
-    for (const lock of this.locks.values()) lock.close();
+    for (const { lock, over } of this.locks.values()) { over.abort(); lock.close(); }
     this.locks.clear();
   }
 
@@ -320,8 +321,11 @@ export class MessageCollectors {
   /** Runs also when nothing waits, so that the brain knows when the collector last reported (gap.ts). */
   private async saveOne(queue: MessageQueue, account: string): Promise<string | null> {
     const { store } = this.options;
-    const source = await messageSource(store, queue, account, { name: queue.get('brain')!, sources: this.options.brain.sources }, await this.options.settings(queue.app));
-    const { stopped } = await store.withAccount(source, async run => { await saveWaiting(queue, run, saveOptionsOf(source.settings)); }, { signal: this.stopping.signal });
+    const held = this.locks.get(queue.connection);
+    if (!held) return null;
+    const { signal } = held.over;
+    const source = await messageSource(store, queue, account, { name: queue.get('brain')!, sources: this.options.brain.sources, signal }, await this.options.settings(queue.app));
+    const { stopped } = await store.withAccount(source, async run => { await saveWaiting(queue, run, saveOptionsOf(source.settings)); }, { signal: AbortSignal.any([this.stopping.signal, signal]) });
     return stopped && !['busy', 'cancelled'].includes(stopped.reason) ? stopped.message : null;
   }
 
@@ -404,7 +408,7 @@ export class MessageCollectors {
     if (!this.foreignSince.has(connection)) {
       this.foreignSince.set(connection, new Date().toISOString());
       // Only here, where the machine's owner reads it: with that name anyone who may write to this brain could take the messages.
-      if (owner) this.options.log(`[messages] ${connection} belongs to another brain. To save its messages in this one from now on: gbrain config set ${MESSAGES_BRAIN_KEY} ${owner}`);
+      if (owner) this.options.log(`[messages] ${connection} belongs to another brain. To save its messages in this one from now on: gbrain config set ${MESSAGES_BRAIN_KEY} ${owner}. Only this brain’s owner can read them, until he shares their source. Older ones aren’t put on its pages; they stay on this machine, and docs/guides/message-apps.md says how to add them.`);
     }
     return { queue, foreign: owner ? 'The messages of this app on this machine belong to another gbrain brain, so this one leaves them alone. The log of this server names the command that brings them here.'
       : 'The messages of this app on this machine are its main brain’s, so this one leaves them alone.' };
@@ -418,12 +422,19 @@ export class MessageCollectors {
       await this.letGo(connection);
       throw new NotOurs(foreign);
     }
-    if (!this.locks.has(connection)) {
+    let held = this.locks.get(connection);
+    if (!held) {
       const lock = holdLock(messagesDir(connection, this.root), 'server');
       if (!lock) throw new NotOurs('Another gbrain server on this machine runs the chat apps. Use that one, or stop it.');
-      this.locks.set(connection, lock);
-      await whenFree(() => noteStart(queue));
+      const over = new AbortController();
+      held = { lock, over, ready: whenFree(() => { over.signal.throwIfAborted(); noteStart(queue); }).then(() => claimQueue(queue, this.options.brain.sources, over.signal)) };
+      this.locks.set(connection, held);
     }
+    try { await held.ready; } catch (error) {
+      if (this.locks.get(connection) === held) await this.letGo(connection);
+      throw error;
+    }
+    if (held.over.signal.aborted) throw new NotOurs('This server gave the messages of this app away meanwhile.');
     return queue;
   }
 
@@ -461,7 +472,9 @@ export class MessageCollectors {
   private async letGo(connection: Connection): Promise<void> {
     const run = this.running.get(connection);
     if (run) await this.end(run, 'stop', this.times.stop);
-    this.locks.get(connection)?.close();
+    const held = this.locks.get(connection);
+    held?.over.abort();
+    held?.lock.close();
     this.locks.delete(connection);
   }
 

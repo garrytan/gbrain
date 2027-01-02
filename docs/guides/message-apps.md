@@ -70,6 +70,16 @@ the command in that server's log (`gbrain config set messages.brain <id>`) there
 a new, empty brain. If the first brain's server goes on running, give that brain another ID (`gbrain config set messages.brain <any other word>`), or
 both take the messages. The brain's ID is in `queue.sqlite`, so a restored copy still belongs to it.
 
+**The new brain gets what arrives once its server has the app.** Only that brain's owner can read it, until he shares the
+source. Older messages are on none of its pages: they stay on this machine, and `kept_back` and `gbrain doctor` count them. To add
+them too, if everyone who may read the source there may read them, run this in the new brain:
+
+```bash
+gbrain config set messages.whatsapp.pages_from 2000-01-01T00:00:00Z
+```
+
+That brings the messages of the last 30 days and the ones that were on no page yet, without the days whose page you deleted.
+
 **On the Rust engine** gbrain doesn't collect WhatsApp yet: after `gbrain engine move` no new message is
 saved. `gbrain doctor` says so, and the move itself doesn't yet. `gbrain engine back` starts it again.
 
@@ -94,7 +104,8 @@ The login in it is encrypted; its key is in the [credential vault](credential-va
 readable for this device leaves a line in its chat after 24 hours.
 
 **If you delete a day's page,** it stays deleted, and what arrives later that day goes onto a page of its own. You can still
-restore the first one.
+restore the first one. gbrain remembers the deletion from its next save on, within five minutes (an hour with more than 500
+pages), in the brain and in `queue.sqlite`. So the day also stays off the pages when you put back an older copy of one of them.
 
 **Backups:** `gbrain backup create` names `queue.sqlite` and leaves it out. Keep a copy from the same moment with the backup,
 because messages of groups you haven't written in are nowhere else:
@@ -111,12 +122,14 @@ sqlite3 ~/.gbrain/messages/whatsapp/queue.sqlite ".restore whatsapp-copy.sqlite"
 ```
 
 Link the phone again afterwards: a login from a copy is out of date, and WhatsApp may refuse it. What arrived in those groups
-since the copy is missing. gbrain notices that, and `possible_gap` says from when to when for 30 days.
+since the copy is missing. gbrain notices that, and `possible_gap` says from when to when for 30 days. It also names
+messages of a day whose page you deleted: an older copy doesn't know whether they were on that page, so they stay off.
 
 After `gbrain backup restore` of the brain alone, gbrain puts what was saved since that backup onto its pages again, from
 `queue.sqlite`, for up to 30 days back. If you had shared the source, share it again: it comes back readable by you and your
 own agents only. If the backup is from before you linked WhatsApp, the restored brain doesn't know that the messages are its own: it shows
-`other_brain` and saves none of them until you run the command that its server's log names, and restart the server.
+`other_brain` and saves none of them until you run the command that its server's log names, and restart the server. It then
+saves what arrives from there on; the command under "One brain per machine" adds the older ones.
 
 **Moving to another server:** turn WhatsApp off, take `~/.gbrain/messages` along, and link it there.
 

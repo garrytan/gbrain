@@ -17,10 +17,15 @@ import { dirname, join } from 'node:path';
 import { gbrainPath } from '../config.ts';
 import { appOf, isConnection, type ChatMessage, type Connection, type MessageApp } from './types.ts';
 
+/** The collector item of a day's page, or of a further part of it. */
+export const itemOf = ({ day, part }: Pick<Batch, 'day' | 'part'>): string => (part === 1 ? day : `${day}/${part}`);
+
 export const KEEP_SAVED_DAYS = 30;
 /** How the error of an arrival starts that is a part of the history and not one message. */
 export const HISTORY_UNREAD = 'Part of the chats from before the link could not be fetched';
 const DAY_MS = 86_400_000;
+/** How far the clocks of a phone and this machine may be apart. */
+const CLOCKS_MS = 10 * 60_000;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS messages (
@@ -50,6 +55,7 @@ CREATE TABLE IF NOT EXISTS people (chat TEXT NOT NULL, sender TEXT NOT NULL, nam
 CREATE TABLE IF NOT EXISTS chats (id TEXT PRIMARY KEY, page_key TEXT NOT NULL, name TEXT, is_group INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS joined (chat TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS days (day TEXT PRIMARY KEY, part INTEGER NOT NULL, bytes INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS removed (item TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS aliases (alias TEXT PRIMARY KEY, chat TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS aliases_of ON aliases(chat);
 CREATE TABLE IF NOT EXISTS runs (
@@ -69,6 +75,9 @@ export interface Batch {
   head: string;
   text: string;
   attempts: number;
+  /** When its oldest and its newest message were sent. */
+  firstSent: string;
+  lastSent: string;
 }
 
 export type NewBatch = Pick<Batch, 'day' | 'part' | 'head' | 'text'> & {
@@ -338,7 +347,7 @@ export class MessageQueue {
     const id = randomUUID();
     this.db.query('INSERT INTO batches(id,day,part,head,text,known,first_sent,last_sent,created_at) VALUES(?,?,?,?,?,?,?,?,?)').run(id, day, part, head, text, known, sent.first, sent.last, now);
     const at = this.dayPart(day);
-    this.setDayPart(day, { part, bytes: (at.part === part ? at.bytes : 0) + Buffer.byteLength(text, 'utf8') });
+    if (part >= at.part) this.setDayPart(day, { part, bytes: (at.part === part ? at.bytes : 0) + Buffer.byteLength(text, 'utf8') });
     const mark = this.db.query('UPDATE messages SET batch=? WHERE id=? AND batch IS NULL');
     for (const message of ids) if (mark.run(id, message).changes !== 1) throw new Error('a waiting message was taken by another save');
   }
@@ -346,7 +355,7 @@ export class MessageQueue {
   /** Batches whose turn it is, oldest first. A batch waits while an earlier one of its day waits, so a day keeps its order. */
   dueBatches(now: number): Batch[] {
     return this.db.query<Batch, [number]>(
-      `SELECT id,day,part,head,text,attempts FROM batches b WHERE saved_at IS NULL AND next_try_at<=?1
+      `SELECT id,day,part,head,text,attempts,first_sent AS firstSent,last_sent AS lastSent FROM batches b WHERE saved_at IS NULL AND next_try_at<=?1
          AND NOT EXISTS (SELECT 1 FROM batches e WHERE e.saved_at IS NULL AND e.day=b.day AND e.ord<b.ord AND e.next_try_at>?1) ORDER BY ord`).all(now);
   }
 
@@ -394,11 +403,62 @@ export class MessageQueue {
       .map(({ head, first_sent, last_sent, ...row }) => ({ ...row, kept: head !== '', first: Date.parse(first_sent), last: Date.parse(last_sent) }));
   }
 
+  /** Messages sent before about this time may be on a page already, so each is compared with its day's page. */
+  compare(now: number): void { this.set('compare_before', new Date(now + CLOCKS_MS).toISOString()); }
+
+  /** The same, and this file doesn't know which of them were on a page that the owner has removed since. */
+  unsure(now: number): void { this.compare(now); this.set('unsure_before', new Date(now).toISOString()); }
+
+  /** The pages of this queue the owner removed, by their item: what was on them stays off, also once an older copy of the brain or of this file is put back. */
+  removed(): Set<string> { return new Set(this.db.query<{ item: string }, []>('SELECT item FROM removed').all().map(row => row.item)); }
+
+  setRemoved(items: ReadonlySet<string>): void {
+    this.tx(() => {
+      this.db.query('DELETE FROM removed').run();
+      const add = this.db.query('INSERT INTO removed(item) VALUES(?)');
+      for (const item of items) add.run(item);
+    });
+  }
+
+  /** The pages this queue has saved to, also long ago: an older copy of this file still has their messages. */
+  savedPages(): Array<{ day: string; part: number }> {
+    return this.db.query<{ day: string; part: number }, [string]>('SELECT DISTINCT day,part FROM batches WHERE seq>CAST(? AS INTEGER)').all(this.get('asked_from') ?? '0');
+  }
+
+  /**
+   * From here on another brain gets the messages: the ones that arrived before `at` stay here and wait, unless the
+   * owner chooses another time than `chosen`, the one that was set when it began. What was on a page or in a
+   * source he removed never comes along. That brain may have had these messages before, so they are compared with its pages.
+   */
+  moveOn(at: number, chosen: string | null): void {
+    const removed = this.removed();
+    const forget = this.db.query("UPDATE batches SET head='',text='',known='' WHERE day=? AND part=? AND saved_at IS NOT NULL");
+    this.db.query("UPDATE batches SET head='',text='',known='' WHERE seq<=CAST(? AS INTEGER)").run(this.get('asked_from') ?? '0');
+    for (const page of this.savedPages()) if (removed.has(itemOf(page))) forget.run(page.day, page.part);
+    this.db.exec(`UPDATE messages SET batch=NULL,saved_at=NULL WHERE body<>'' AND batch IN (SELECT id FROM batches WHERE head<>'');
+      DELETE FROM batches WHERE head<>'';`);
+    this.beginAnew();
+    this.unsure(at);
+    this.set('moved', JSON.stringify({ at: new Date(at).toISOString(), chosen }));
+  }
+
+  /** When this brain took the messages over from another one, while that is why older ones are on none of its pages. */
+  get movedAt(): string | null { const { at } = JSON.parse(this.get('moved') ?? '{}') as { at?: string }; return at && at === this.pagesFrom ? at : null; }
+
+  /** From when on messages go onto pages, where the owner's setting is `chosen`. */
+  pagesFromHere(chosen: string | null): string | null {
+    const moved = JSON.parse(this.get('moved') ?? 'null') as { at: string; chosen: string | null } | null;
+    if (!moved) return chosen;
+    if (chosen !== moved.chosen) { this.set('moved', null); return chosen; }
+    return chosen === 'later' || (chosen !== null && chosen > moved.at) ? chosen : moved.at;
+  }
+
   /** The next page is the first of a new source: what was saved before is no longer asked about. */
   beginAnew(): void {
     this.set('asked_from', String(this.seq));
     this.set('compare_before', null);
-    this.db.query('DELETE FROM days').run();
+    this.set('unsure_before', null);
+    this.db.exec('DELETE FROM days; DELETE FROM removed;');
   }
 
   /** The brain doesn't have this batch any more: its messages wait again. */

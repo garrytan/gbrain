@@ -27,8 +27,32 @@ export const messageSourcesMade = (engine: BrainEngine): SourcesMade => ({
   add: made => engine.insertConfigIfAbsent(`messages.made.${made}`, '1'),
 });
 
+/** Since when a brain's server has the queue of another one; `by` is on that brain's list, so a third one doesn't take its time. */
+interface Taken { at: number; by: string }
+const takenOf = (queue: MessageQueue): Taken | null => JSON.parse(queue.get('taken') ?? 'null') as Taken | null;
+
+/**
+ * Notes whose queue this is, for a server that has just got its lock: `claim` is on the list of the brain it belongs to,
+ * also before its first save. Another brain's server notes since when it has the queue. `signal`: the lock is gone.
+ */
+export async function claimQueue(queue: MessageQueue, sources: SourcesMade, signal?: AbortSignal): Promise<void> {
+  const write = (change: () => void) => whenFree(() => { if (!signal?.aborted) queue.tx(change); });
+  const claim = queue.get('claim') ?? queue.get('source');
+  if (claim !== null && !await sources.has(claim)) {
+    const taken = takenOf(queue);
+    if (taken && await sources.has(taken.by)) return;
+    const now: Taken = { at: Date.now(), by: randomUUID() };
+    await sources.add(now.by);
+    await write(() => queue.set('taken', JSON.stringify(now)));
+    return;
+  }
+  const made = claim ?? randomUUID();
+  if (claim === null) await sources.add(made);
+  await write(() => { queue.set('claim', made); queue.set('taken', null); });
+}
+
 /** The source of a queue's account, made or brought up to date. */
-export async function messageSource(store: CollectorStore, queue: MessageQueue, account: string, brain: { name: string; sources: SourcesMade }, chosen: CollectorSettings): Promise<CollectorSource> {
+export async function messageSource(store: CollectorStore, queue: MessageQueue, account: string, brain: { name: string; sources: SourcesMade; signal?: AbortSignal }, chosen: CollectorSettings): Promise<CollectorSource> {
   const { app, connection } = queue;
   const wanted = accountIn(app, account);
   const known = (await store.sources(app)).find(source => source.account.id === wanted.id);
@@ -36,20 +60,33 @@ export async function messageSource(store: CollectorStore, queue: MessageQueue, 
   const open = (sourceId?: string, name?: string) => store.openSource({ account: wanted, ownerOnly: true, ...(sourceId ? { sourceId } : {}), ...(name ? { name } : {}), settings });
   const source = known ?? await open(connection.replace(':', '-'), `${NAMES[app]} ${wanted.label}`).catch(() => open());
   const made = String(source.settings.made);
+  // A brain that has no position for a source it had already has lost it (save.ts).
+  const first = known ? null : '1';
   const before = queue.get('source');
   if (before !== made) {
-    // What was in a source the owner removed is not put into the new one. A brain that never had it is another one, or
-    // older than it, and gets everything.
+    // What was in a source the owner removed is not put into the new one. Another brain, or this one from before the link,
+    // gets what arrives from now on, because other people may read there, and the rest only if its owner says so.
     const removed = before !== null && await brain.sources.has(before);
+    const claim = queue.get('claim') ?? before;
+    const moved = claim !== null && !removed && !await brain.sources.has(claim);
     await brain.sources.add(made);
-    await whenFree(() => queue.tx(() => { if (removed) queue.beginAnew(); queue.set('source', made); }));
+    await whenFree(() => queue.tx(() => {
+      brain.signal?.throwIfAborted();
+      if (removed) queue.beginAnew();
+      if (moved) queue.moveOn(takenOf(queue)?.at ?? Date.now(), typeof chosen.pages_from === 'string' ? chosen.pages_from : null);
+      if (moved || claim === null) queue.set('claim', made);
+      queue.set('taken', null);
+      queue.set('source', made);
+    }));
   }
+  if (queue.get('first_save') !== first) await whenFree(() => { brain.signal?.throwIfAborted(); queue.set('first_save', first); });
   return isDeepStrictEqual(source.settings, { ...settings, made }) ? source : store.configure(source, { ...settings, made });
 }
 
 /** Saves what the server on this machine has received, for a `gbrain sync` while that server doesn't run. */
 export const messageCollector = (app: MessageApp, root?: string): Collector => ({
   service: app,
+  rereads: false,
   async collect(run) {
     for (const connection of connectionsHere(app, root)) {
       const queue = openQueue(connection, root, SERVER_WAITS_MS);
@@ -57,6 +94,8 @@ export const messageCollector = (app: MessageApp, root?: string): Collector => (
         const account = queue.get('account');
         const brain = queue.get('brain');
         if (!account || !brain || accountIn(app, account).id !== run.source.account.id || brainMark(brain) !== run.source.settings.brain || queue.get('source') !== run.source.settings.made) continue;
+        // Only a server makes a source; this file may be from while it did.
+        await whenFree(() => queue.set('first_save', null));
         await saveWaiting(queue, run, saveOptionsOf(run.source.settings));
         return;
       } finally { queue.close(); }

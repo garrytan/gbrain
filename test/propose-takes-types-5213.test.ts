@@ -78,4 +78,14 @@ describe('cycle.propose_takes.types (#5213, P7.1)', () => {
     expect(await scanned(context())).toEqual(['meetings/2026-10-01']);
     expect(await scanned(context('other'))).toEqual(['meetings/elsewhere']);
   });
+
+  test('a run over every source reads what a collector saved only when its type is listed', async () => {
+    await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('whatsapp', 'whatsapp', '{"kind":"collector","service":"whatsapp"}'::jsonb), ('mail', 'mail', '{"kind":"google"}'::jsonb)`);
+    await put('whatsapp/chat/2026-10-01', 'whatsapp', 'whatsapp');
+    await put('mail/thread', 'email', 'mail');
+    const everySource = { ...context(), sourceId: undefined } as unknown as OperationContext;
+    expect(await scanned(everySource)).toEqual(['handoffs/weekly', 'mail/thread', 'meetings/2026-10-01', 'notes/scratch']);
+    await engine.setConfig('cycle.propose_takes.types', '["whatsapp"]');
+    expect(await scanned(everySource)).toEqual(['whatsapp/chat/2026-10-01']);
+  });
 });

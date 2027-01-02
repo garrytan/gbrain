@@ -29,7 +29,9 @@ export function messagesReport(root: string = gbrainPath('messages'), now: numbe
         const row = messageConnection(queue);
         const on = isOn(queue);
         const kept = row.kept_back;
-        if (on) linked.push(!kept ? name : `${name} (${kept.until === 'later' ? 'no pages yet' : `pages from ${kept.until} on`}, because of ${messagePagesFromKey(row.app)}; ${count(kept.messages)} kept in the queue only)`);
+        const moved = queue.movedAt;
+        if (on) linked.push(!kept ? name : moved ? `${name} (pages from ${moved} on, when this brain began to save it; ${count(kept.messages)} from before kept in the queue only. To put them on pages too, where everyone who may read that source finds them: gbrain config set ${messagePagesFromKey(row.app)} 2000-01-01T00:00:00Z)`
+          : `${name} (${kept.until === 'later' ? 'no pages yet' : `pages from ${kept.until} on`}, because of ${messagePagesFromKey(row.app)}; ${count(kept.messages)} kept in the queue only)`);
         const waiting = row.unsaved_messages ? ` ${count(row.unsaved_messages)} received and not on a page yet.` : '';
         if (row.problem) problems.push(`${name}: ${row.problem.message} Since ${row.problem.since}.${waiting}`);
         else if (on && Date.parse(row.report_good_until!) + LATE_MS < now) problems.push(`${name}: nothing was collected since ${row.last_ok_at ?? row.report_good_until}. New messages arrive only while \`gbrain serve --http\` runs.${waiting}`);
