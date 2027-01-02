@@ -197,7 +197,7 @@ shared brain.
 
 | Flag | Default | What it does |
 |---|---|---|
-| `--channels` | required | Comma-separated channel ids. Direct messages are not supported. |
+| `--channels` | required | Comma-separated channel ids. For direct messages, read [Slack as yourself](slack-as-yourself.md). |
 | `--history-days` | 14 | How far back the first sync reaches. |
 | `--lookback-days` | 7 | Recent days re-read on every sync, so edits, deletions and new replies converge. |
 | `--timezone` | `UTC` | The IANA zone whose midnight starts a day page. |
