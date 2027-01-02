@@ -10,17 +10,24 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import { settleSavedKeyModels } from '../core/ai/gateway.ts';
 import { checkProviderKey } from '../core/ai/provider-key-check.ts';
+import { keyInConfigFile } from '../core/ai/provider-env.ts';
 import { otherKeyInUseNotice, providerKeyReport, savedKeyWarning } from '../core/ai/saved-key-report.ts';
 import { ALL_SAVED_KEY_PROVIDERS, isProviderKeyId, savedKeyId, SAVED_KEY_PROVIDERS } from '../core/ai/saved-provider-keys.ts';
 import { DEFAULT_GITHUB_TOKEN_ENV, type RepoAccess } from '../core/github-saved-key.ts';
-import { setGitHubSource, withGitHubSources } from './serve-http-connections-github.ts';
+import { setGitHubSource, sourcesOnce, withGitHubSources } from './serve-http-connections-github.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { ConnectorClient, probeFailure, type ConnectorFetch } from '../core/connectors/client.ts';
+import { withRequestConfigSnapshot } from '../core/config-snapshot.ts';
 import {
   commitConnectorCredentialAsync,
+  connectorSignInWorked,
   connectorEnvVarNames,
   deleteCredentialAsync,
+  listConnectorAccounts,
   loadCredential,
+  readableCopies,
+  savedSignIn,
+  takeOverSignIn,
 } from '../core/connectors/credentials.ts';
 import { getConnectorProvider } from '../core/connectors/registry.ts';
 import {
@@ -62,11 +69,13 @@ import {
   type CredentialVault,
   type ProviderClientRecord,
 } from '../core/creds/vault.ts';
+import { ACCOUNT_NEEDS_NEWER_GBRAIN } from '../core/meetings/source-config.ts';
 import { meetingProvider } from '../core/meetings/providers/index.ts';
 import { slackApi } from '../core/slack/client.ts';
 import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 import { loadAllSources, parseSourceConfig } from '../core/sources-load.ts';
 import { safeHexEqual } from '../core/timing-safe.ts';
+import { assertNever } from '../core/types.ts';
 import { VERSION } from '../version.ts';
 import {
   CONNECTIONS_API_VERSION,
@@ -128,6 +137,9 @@ const PROVIDER_NAMES: ReadonlyArray<readonly [string, string]> = [
   ...ALL_SAVED_KEY_PROVIDERS.map((p) => [p.provider, p.name] as const),
   ['google', 'Google'], ['slack', 'Slack'], ['fireflies', 'Fireflies'], ['chatgpt', 'ChatGPT'], ['claude', 'Claude'], ['imessage', 'iMessage'],
 ];
+
+/** The names under which a connector's sign-ins are saved. */
+const signInsOf = (provider: CredentialProviderName, gbrainHome?: string): string[] => listConnectorAccounts(provider, gbrainHome).map(saved => saved.account);
 
 /** The source setting that names a source's own token variable. */
 const OWN_KEY_FIELDS: Readonly<Record<string, { key: string; provider?: true }>> = {
@@ -226,12 +238,17 @@ export class ConnectionsService {
         deadlineAt: Date.now() + 20_000,
         fetchImpl: this.fetchImpl as unknown as ConnectorFetch,
       };
-      if (provider === 'fireflies') {
-        const account = await meetingProvider(provider, common).probe();
-        return { ok: true, accountId: account.userId, accountLabel: account.email ?? account.name };
+      switch (provider) {
+        case 'fireflies': {
+          const account = await meetingProvider(provider, common).probe();
+          return { ok: true, accountId: account.userId, accountLabel: account.email ?? account.name };
+        }
+        case 'slack': {
+          const account = await slackApi({ ...common, minDelayMs: 0 }).authTest();
+          return { ok: true, accountId: account.teamId, accountLabel: account.team ?? account.teamId };
+        }
+        default: return assertNever(provider);
       }
-      const account = await slackApi({ ...common, minDelayMs: 0 }).authTest();
-      return { ok: true, accountId: account.teamId, accountLabel: account.team ?? account.teamId };
     }
     const chatProv = getConnectorProvider(provider);
     if (chatProv) {
@@ -325,7 +342,7 @@ export class ConnectionsService {
       for (const meta of metas) {
         if (meta.provider === ONEPASSWORD_PROVIDER) continue; // it has routes of its own (serve-http-onepassword.ts)
         const entry = await this.vault.get(meta.id);
-        if (!entry) continue;
+        if (!entry || entry.secret.sign_in) continue;
         const shadow = detectEnvShadow(entry.provider, this.env);
         out.push(buildVaultConnectionRecord(entry, shadow, nowMs, Boolean(meta.refreshable)));
       }
@@ -333,20 +350,22 @@ export class ConnectionsService {
     if (!filter?.store || filter.store === 'connector') {
       for (const prov of CONNECTOR_STORE_PROVIDERS) {
         if (filter?.provider && filter.provider !== prov) continue;
-        const cred = loadCredential(prov, this.gbrainHome);
-        const shadow = detectEnvShadow(prov, this.env);
-        if (!cred && !shadow.shadowed) continue;
-        out.push(buildConnectorConnectionRecord(prov, cred, shadow, nowMs));
+        for (const account of new Set(['default', ...signInsOf(prov, this.gbrainHome)])) {
+          const cred = loadCredential(prov, this.gbrainHome, account);
+          const shadow = detectEnvShadow(prov, this.env, account);
+          if (cred || shadow.shadowed) out.push(buildConnectorConnectionRecord(prov, cred, shadow, nowMs, account));
+        }
       }
     }
     return out.sort((a, b) => a.credential_id.localeCompare(b.credential_id));
   }
 
-  /** Every provider the page can offer, with the key each one uses now. */
+  /** Every provider the page can offer, with the key each one uses now. The brain is asked for its settings once and for its sources once, not for each provider: with a busy database the page waited for every one of them. */
   async listProviders(filter?: { provider?: string; store?: ConnectionStore }): Promise<ProviderRow[]> {
-    const rows = await Promise.all(PROVIDER_NAMES
+    const read = () => Promise.all(PROVIDER_NAMES
       .filter(([provider]) => (!filter?.provider || filter.provider === provider) && (!filter?.store || (filter.store === 'connector') === isConnectorStoreProvider(provider)))
       .map(([provider]) => this.providerRow(provider)));
+    const rows = await (this.engine ? withRequestConfigSnapshot(this.engine, read) : read());
     return rows.filter((row): row is ProviderRow => row !== null);
   }
 
@@ -355,19 +374,20 @@ export class ConnectionsService {
     if (!name) return null;
     const ai = await providerKeyReport(provider, this.env, this.engine);
     if (ai) {
-      const row: ProviderRow = { ...ai, input: 'api_key', saved_key_used: true, can_test: false, sources_using_other_keys: await this.sourcesWithOwnKey(provider) };
+      const row: ProviderRow = { ...ai, input: 'api_key', saved_key_used: true, can_test: false, saved_key_encrypted: await this.encryptedFor(provider) && !keyInConfigFile(provider), sources_using_other_keys: await this.sourcesWithOwnKey(provider) };
       return provider === 'github' ? withGitHubSources(row, this.engine, this.env) : row;
     }
     const shadow = detectEnvShadow(provider, this.env);
     const connector = isConnectorStoreProvider(provider);
     const used = connector || provider === GOOGLE_PROVIDER;
-    const saved = connector ? loadCredential(provider, this.gbrainHome) !== null : (await this.vault.list({ provider })).length > 0;
+    const saved = connector ? signInsOf(provider, this.gbrainHome).length > 0 : (await this.vault.list({ provider })).length > 0;
     return {
       provider,
       display_name: name,
       input: connector ? connectorKindFromStrategy(null, provider) : provider === GOOGLE_PROVIDER ? 'oauth2' : 'api_key',
       saved_key_used: used,
       can_test: used && provider !== 'imessage',
+      saved_key_encrypted: await this.encryptedFor(provider),
       key_in_use: shadow.shadowed ? 'environment' : saved && used ? 'saved' : 'none',
       env_var_name: shadow.envVarName,
       saved_key: !saved ? 'none' : used ? 'on' : 'off',
@@ -380,14 +400,19 @@ export class ConnectionsService {
     };
   }
 
+  /** Whether the saved secrets of a provider are encrypted, now and from now on. A readable file of a sign-in counts until it is gone. */
+  private async encryptedFor(provider: string): Promise<boolean> {
+    return this.vault instanceof FileVaultBackend && await this.vault.encrypted() && !(isConnectorStoreProvider(provider) && readableCopies(provider, this.gbrainHome).length > 0);
+  }
+
   private async sourcesWithOwnKey(provider: string): Promise<ProviderRow['sources_using_other_keys']> {
     const field = OWN_KEY_FIELDS[provider];
     if (!this.engine || !field) return [];
     try {
-      return (await loadAllSources(this.engine)).flatMap((s) => {
+      return (await sourcesOnce(this.engine)).flatMap((s) => {
         const cfg = parseSourceConfig(s.config);
         const name = cfg[field.key];
-        return !s.archived && typeof name === 'string' && name.trim() && !(provider === 'github' && name === DEFAULT_GITHUB_TOKEN_ENV) && (!field.provider || (cfg.m_provider ?? provider) === provider) ? [{ source_id: s.id, env_var_name: name.trim() }] : [];
+        return !s.archived && typeof name === 'string' && name.trim() && name !== ACCOUNT_NEEDS_NEWER_GBRAIN && !(provider === 'github' && name === DEFAULT_GITHUB_TOKEN_ENV) && (!field.provider || (cfg.m_provider ?? provider) === provider) ? [{ source_id: s.id, env_var_name: name.trim() }] : [];
       });
     } catch (err) { // silent-read-ok: null is the answer for "could not check", never an empty list
       rethrowCapabilityRefusal(err);
@@ -525,7 +550,7 @@ export class ConnectionsService {
     }
     const expiresAt = typeof body.expires_at === 'string' ? body.expires_at : undefined;
 
-    const shadow = detectEnvShadow(parsed.provider, this.env);
+    const shadow = detectEnvShadow(parsed.provider, this.env, parsed.account);
     if (shadow.secretValue) secretsOut.push(shadow.secretValue);
 
     const defaultKind: ConnectionKind = parsed.store === 'connector'
@@ -558,7 +583,7 @@ export class ConnectionsService {
     let priorExists = false;
     let currentGen: number | null = null;
     if (parsed.store === 'connector') {
-      const existing = loadCredential(parsed.provider as CredentialProviderName, this.gbrainHome);
+      const existing = loadCredential(parsed.provider as CredentialProviderName, this.gbrainHome, parsed.account);
       collectConnectorSecrets(existing, secretsOut);
       priorExists = existing !== null;
       currentGen = existing ? (existing.grantGeneration ?? 0) : null;
@@ -646,7 +671,7 @@ export class ConnectionsService {
     if (parsed.store === 'connector') {
       const prov = parsed.provider as CredentialProviderName;
       const cred: ConnectorCredential = {
-        provider: prov,
+        provider: prov, account: parsed.account,
         strategy: kind === 'browser_session' ? 'browser-session' : 'api-token',
         ...(kind === 'browser_session' ? { cookie: validatedSecret } : { accessToken: validatedSecret }),
         ...(probedAccountId ? { accountId: probedAccountId } : {}),
@@ -658,12 +683,12 @@ export class ConnectionsService {
         ...(verified ? { lastVerifiedAt: nowIso } : {}),
       };
       const saved = await commitConnectorCredentialAsync(cred, {
-        gbrainHome: this.gbrainHome,
+        gbrainHome: this.gbrainHome, ownKeyToo: true,
         ...(expectedGen !== undefined ? { expectedGeneration: expectedGen } : {}),
       });
       return {
         api_version: CONNECTIONS_API_VERSION,
-        connection: buildConnectorConnectionRecord(prov, saved, shadow, nowMs),
+        connection: buildConnectorConnectionRecord(prov, saved, shadow, nowMs, parsed.account),
         verified,
         save_mode: saveMode,
         prior_secret_replaced: priorExists,
@@ -1102,7 +1127,7 @@ export class ConnectionsService {
       }
       if (newClient) this.clientFiles.drop(parsed.credentialId, newClient);
 
-      const shadow = detectEnvShadow(parsed.provider, this.env);
+      const shadow = detectEnvShadow(parsed.provider, this.env, parsed.account);
       return {
         api_version: CONNECTIONS_API_VERSION,
         connection: buildVaultConnectionRecord(committed, shadow, this.now(), true),
@@ -1139,7 +1164,7 @@ export class ConnectionsService {
     connection: ConnectionRecord;
   }> {
     const parsed = parseConnectionId(rawId, correlationId);
-    const shadow = detectEnvShadow(parsed.provider, this.env);
+    const shadow = detectEnvShadow(parsed.provider, this.env, parsed.account);
     if (shadow.secretValue) secretsOut.push(shadow.secretValue);
 
     const nowMs = this.now();
@@ -1147,7 +1172,8 @@ export class ConnectionsService {
 
     if (parsed.store === 'connector') {
       const prov = parsed.provider as CredentialProviderName;
-      const cred = loadCredential(prov, this.gbrainHome);
+      await takeOverSignIn(prov, this.gbrainHome);
+      const cred = savedSignIn(prov, parsed.account, this.gbrainHome)?.cred ?? null;
       collectConnectorSecrets(cred, secretsOut);
       if (!cred && !shadow.shadowed) {
         throw new ConnectionProblemError(
@@ -1215,6 +1241,7 @@ export class ConnectionsService {
 
       let updatedCred = cred;
       if (cred) {
+        await connectorSignInWorked(prov, parsed.account, this.gbrainHome);
         const candidate: ConnectorCredential = { ...cred, verificationStatus: 'verified', lastVerifiedAt: nowIso };
         try {
           updatedCred = await commitConnectorCredentialAsync(candidate, {
@@ -1223,10 +1250,10 @@ export class ConnectionsService {
             preserveGeneration: true,
           });
         } catch {
-          updatedCred = loadCredential(prov, this.gbrainHome) ?? cred;
+          updatedCred = loadCredential(prov, this.gbrainHome, parsed.account) ?? cred;
         }
       }
-      const record = buildConnectorConnectionRecord(prov, updatedCred, shadow, nowMs);
+      const record = buildConnectorConnectionRecord(prov, updatedCred, shadow, nowMs, parsed.account);
       return {
         api_version: CONNECTIONS_API_VERSION,
         ok: true,
@@ -1361,7 +1388,7 @@ export class ConnectionsService {
     const parsed = parseConnectionId(rawId, correlationId);
     const expectedGen = parseExpectedGeneration(body, correlationId);
     const revokeAtProvider = body.revoke_at_provider !== false;
-    const shadow = detectEnvShadow(parsed.provider, this.env);
+    const shadow = detectEnvShadow(parsed.provider, this.env, parsed.account);
     if (shadow.secretValue) secretsOut.push(shadow.secretValue);
 
     const nowMs = this.now();
@@ -1383,10 +1410,10 @@ export class ConnectionsService {
 
     if (parsed.store === 'connector') {
       const prov = parsed.provider as CredentialProviderName;
-      const existing = loadCredential(prov, this.gbrainHome);
+      const existing = loadCredential(prov, this.gbrainHome, parsed.account);
       collectConnectorSecrets(existing, secretsOut);
       fileDeleted = await deleteCredentialAsync(prov, {
-        gbrainHome: this.gbrainHome,
+        gbrainHome: this.gbrainHome, account: parsed.account, ownKeyToo: true,
         ...(expectedGen !== undefined ? { expectedGeneration: expectedGen } : {}),
       });
     } else {
@@ -1497,7 +1524,7 @@ export class ConnectionsService {
           : null;
 
     const connection: ConnectionRecord = parsed.store === 'connector'
-      ? buildConnectorConnectionRecord(parsed.provider as CredentialProviderName, null, shadow, nowMs)
+      ? buildConnectorConnectionRecord(parsed.provider as CredentialProviderName, null, shadow, nowMs, parsed.account)
       : {
           credential_id: parsed.credentialId,
           provider: parsed.provider,

@@ -11,6 +11,8 @@ import { runPersistenceAdministration } from '../core/persistence/administration
 import { managedPersistenceEnabled } from '../core/persistence/ownership.ts';
 import { assertTopologyCommitted } from '../core/persistence/managed-sources.ts';
 import { parseSourceLifecycleArgs, type ParsedSourceLifecycle } from './sources-lifecycle-args.ts';
+import { collectorToAdd } from '../core/connectors/collectors.ts';
+import { runCollectorAdd } from './sources-add-collector.ts';
 import { reportPersistenceCliError } from './persistence-delegate.ts';
 import { adminHostConfig } from './persistence-admin.ts';
 import type { AddSourceOpts } from '../core/sources-ops.ts';
@@ -102,15 +104,20 @@ export async function runConnectedSourceLifecycle(engine: BrainEngine, args: str
 }
 
 export async function runSourceLifecycleCli(args: string[], getEngine: () => Promise<BrainEngine>): Promise<void> {
-  if (args.some(arg => arg === '--help' || arg === '-h')) { console.log(SOURCE_LIFECYCLE_HELP); return; }
+  const collector = collectorToAdd(args);
+  if (!collector && args.some(arg => arg === '--help' || arg === '-h')) { console.log(SOURCE_LIFECYCLE_HELP); return; }
   try {
+    const configOf = (brain?: string) => {
+      const brainId = resolveBrainId(brain ?? getCliOptions().brain);
+      return adminHostConfig(persistenceConfigForBrain(brainId === 'host' ? loadConfig() : null, brainId, brainId === 'host' ? [] : loadMounts()), brainId,
+        'Source administration', `sources ${args[0] ?? ''}`.trim());
+    };
+    if (collector) { await runCollectorAdd(collector, args, configOf(), getEngine); return; }
     let parsed: ParsedSourceLifecycle | undefined;
     let parseError: unknown;
     try { parsed = parseSourceLifecycleArgs(args); } catch (error) { parseError = error; }
     // Global CLI routing has already consumed --brain; parsing retains it for direct callers too.
-    const brainId = resolveBrainId(parsed?.brain ?? getCliOptions().brain);
-    const config = adminHostConfig(persistenceConfigForBrain(brainId === 'host' ? loadConfig() : null, brainId, brainId === 'host' ? [] : loadMounts()), brainId,
-      'Source administration', `sources ${args[0] ?? ''}`.trim());
+    const config = configOf(parsed?.brain);
     if (args[0] === 'set-path' && args.includes('--clear')) {
       const { runSetPath } = await import('./sources-set-path.ts');
       await runSetPath(await getEngine(), args.slice(1));

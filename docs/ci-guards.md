@@ -225,7 +225,9 @@ owner can restore it. Per file under `src/` it counts:
 - `text_rewrite`: a write or rename onto a path that the same outermost function
   also read as UTF-8 text. Letters that are not UTF-8, and edits made between
   the two, are lost for good. Exact reads and create-only writes don't count;
-- `page_erase`: calls to `deletePage` or `deletePages`.
+- `page_erase`: calls to `deletePage` or `deletePages`. A collector's
+  `run.deletePage(item, 'read_empty')` or `'service_deleted'` hides the page and
+  doesn't count.
 
 Rows in `scripts/user-text-rewrites-baseline.tsv` are
 `path<TAB>metric<TAB>count<TAB>note`. The note starts with `own state:` (a file

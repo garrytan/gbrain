@@ -6,6 +6,7 @@
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { parseMarkdown } from '../markdown.ts';
+import { CHAT_ID_IN_TEXT, chatIdsIn, uuidOf } from '../transcripts/chat-id.ts';
 import { endsInHashOf, isPageOfItem, isSurelyPageOfItem, ITEM_IDS, itemIds, keptPageSql, onceConnectorTextSql, pagesNamingItem } from './owner-labels.ts';
 
 const MARK = 'item:';
@@ -34,6 +35,17 @@ async function pagesNaming(engine: BrainEngine, sourceId: string, item: Record<s
   return pages.map(page => ({ ...page, sure: own.has(page.slug) }));
 }
 
+/** The provider's ids of the chats a page is about: those in its name or header, or the only one its text links to. */
+async function chatsOf(engine: BrainEngine, pageId: number, page: LivePage): Promise<string[]> {
+  const named = chatIdsIn(`${page.slug} ${JSON.stringify(page.frontmatter ?? {})}`);
+  if (named.length) return named;
+  const linked = await engine.executeRaw<{ cid: string }>(`SELECT DISTINCT lower(m[1]) AS cid FROM (
+      SELECT COALESCE(compiled_truth, '') || ' ' || COALESCE(timeline, '') AS text FROM pages WHERE id=$1
+      UNION ALL SELECT convert_from(t.body, 'UTF8') FROM page_body_manifest b JOIN page_segment_texts t ON t.source_id = b.source_id AND t.sha256 = b.sha256 WHERE b.page_id=$1 AND b.staging_id IS NULL AND b.gen_to IS NULL
+    ) body, regexp_matches(body.text, '${CHAT_ID_IN_TEXT}', 'gi') m LIMIT 2`, [pageId]);
+  return linked.length === 1 ? [linked[0]!.cid] : [];
+}
+
 /**
  * What a purge keeps about the item its page was made for, to store beside the hashes of the page's text. The first mark
  * is the purge's own and says that it looked: without another one its page's name keeps no item out.
@@ -44,6 +56,7 @@ export async function purgedItemMarks(tx: BrainEngine, sourceId: string, pageId:
   if (!page) return marks;
   const { id } = (page.frontmatter ?? {}) as Record<string, unknown>;
   if (typeof id === 'string' && CHAT_PAGE.test(id)) marks.push(`${MARK}${id}`);
+  for (const chat of await chatsOf(tx, pageId, page)) marks.push(markOf({ chat }));
   for (const item of itemIds((page.frontmatter ?? {}) as Record<string, unknown>)) {
     if (isPageOfItem(page, item) && !(await pagesNaming(tx, sourceId, item, pageId)).some(other => other.sure)) marks.push(markOf(item));
   }
@@ -104,6 +117,29 @@ export async function purgedPageOfChat(engine: BrainEngine, sourceId: string, pa
         THEN substr(g.content_hash, ${MARK.length + 1}) ELSE $2 || COALESCE(substring(g.slug from '-p([0-9]+)$'), '1') END)
     ORDER BY g.purged_at DESC, g.slug LIMIT 1`, [sourceId, pages, `-${hash}(-p[0-9]+)?$`, `-${label}${hash}(-p[0-9]+)?$`]);
   return purge?.slug ?? null;
+}
+
+/**
+ * The purged page about a chat that keeps it out of the brain wherever that page was, also one that another program wrote,
+ * or null. A whole page of the chat in this source goes on getting its messages; one with only what the purged page
+ * lacked (`rest`) stays as it is, because what was purged would come back on it.
+ */
+export async function purgedCopyOfChat(engine: BrainEngine, sourceId: string, partId: string, sessionId: string): Promise<{ slug: string; source_id: string } | null> {
+  const chat = uuidOf(sessionId);
+  if (!chat) return null;
+  const [purge] = await engine.executeRaw<{ slug: string; source_id: string }>(`SELECT slug, source_id FROM page_purges WHERE content_hash=$1 AND source_id IN (SELECT id FROM sources)
+      AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id=$2 AND p.deleted_at IS NULL AND p.frontmatter->>'id'=$3 AND p.frontmatter->'transcript_import'->>'rest' IS DISTINCT FROM 'true')
+    ORDER BY purged_at DESC LIMIT 1`, [markOf({ chat }), sourceId, partId]);
+  return purge ?? null;
+}
+
+/** Whether a chat's pages were deleted here and none of it is left. The nightly cleanup erases a deleted page later; the owner's kept copy still has its header. */
+export async function deletedPageOfChat(engine: BrainEngine, sourceId: string, partId: string): Promise<boolean> {
+  const pages = CHAT_PAGE.exec(partId)![1]!;
+  const [row] = await engine.executeRaw<{ was: boolean }>(`SELECT NOT EXISTS (SELECT 1 FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND starts_with(frontmatter->>'id', $2))
+    AND (EXISTS (SELECT 1 FROM pages WHERE source_id=$1 AND deleted_at IS NOT NULL AND starts_with(frontmatter->>'id', $2))
+      OR EXISTS (SELECT 1 FROM kept_pages k JOIN kept_page_rows r ON r.kept_id=k.id AND r.tbl='pages' WHERE k.source_id=$1 AND k.restored_at IS NULL AND starts_with(r.data->'frontmatter'->>'id', $2))) AS was`, [sourceId, pages]);
+  return row!.was;
 }
 
 /** The command that reads a connector's items again, also those that did not change. Without managed writes nothing makes Google mail do that. */

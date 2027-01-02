@@ -24,7 +24,7 @@ import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { parseTranscriptMaxBytes } from '../core/transcripts/byte-cap.ts';
 import { TOOL_RESULTS_MISSING } from '../core/libraries/session-mark.ts';
 import { TRANSCRIPT_PROVIDER_ERROR, TRANSCRIPT_PROVIDER_RE, unclearRemovalsNote, type TranscriptFormat } from '../core/transcripts/types.ts';
-import { ownerDecides, unmatchedLines } from '../core/transcripts/known-conversations.ts';
+import { ownerDecides } from '../core/transcripts/known-conversations.ts';
 import { runTranscriptsIngest, type TranscriptsIngestResult } from '../core/transcripts/ingest.ts';
 import { isOpenclawCheckpointFile } from '../core/transcripts/openclaw.ts';
 import { isGrokSessionSidecarStrict } from '../core/transcripts/grok.ts';
@@ -373,18 +373,16 @@ export function fmtSummary(r: TranscriptsIngestResult, sourceId = 'default'): st
       (r.partsDeleted ? `, ${r.partsDeleted} stale parts deleted` : ''),
   );
   if (r.sessionsSkippedPurged) {
-    const slugs = r.files.flatMap(f => f.sessions).flatMap(s => s.purgedSlug ?? []);
-    lines.push(`left out: ${slugs.length} chat(s) with a page that was purged. To let one back in, run its command, then import the chat again without --since:`,
-      ...slugs.slice(0, PURGED_NAMED).map(slug => `  gbrain pages unpurge ${slug} --source ${sourceId}`),
-      ...(slugs.length > PURGED_NAMED ? [`  and ${slugs.length - PURGED_NAMED} more: gbrain pages purges list --source ${sourceId}`] : []));
+    const purged = r.files.flatMap(f => f.sessions).filter(s => s.purgedSlug);
+    lines.push(`left out: ${purged.length} chat(s) with a page that was purged. To let one back in, run its command, then import the chat again without --since:`,
+      ...purged.slice(0, PURGED_NAMED).map(s => `  gbrain pages unpurge ${s.purgedSlug} --source ${s.purgedSource ?? sourceId}`),
+      ...(purged.length > PURGED_NAMED ? [`  and ${purged.length - PURGED_NAMED} more: gbrain pages purges list --source ${sourceId}`] : []));
   }
   if (r.sessionsAlreadyThere) lines.push(`already there: ${r.sessionsAlreadyThere} chat(s) on an older page from another program; nothing was saved for them`);
-  if (r.sessionsContinued) lines.push(`continued: ${r.sessionsContinued} chat(s) on an older page from another program, with their new messages`);
-  const partly = r.files.flatMap(f => f.sessions).filter(s => s.unmatched && !ownerDecides(s.code));
-  if (partly.length) lines.push(...unmatchedLines(partly.map(s => ({ id: s.sessionId, title: s.title, page: s.olderPage!, messages: s.unmatched! }))));
+  if (r.sessionsContinued) lines.push(`continued: ${r.sessionsContinued} chat(s) that an older page from another program holds in part; the messages it lacks are on a page of their own`);
   if (r.sessionsUndecided) {
     const waiting = r.files.flatMap(f => f.sessions).filter(s => ownerDecides(s.code));
-    lines.push(`not saved: ${waiting.length} chat(s), because an older page may be the same one or its new messages can't go there (gbrain may not write to it, others could read them, or it holds other chats too). To save one on a page of its own as well, import again with --as-new <ID,ID>:`,
+    lines.push(`not saved: ${waiting.length} chat(s), because an older page may be the same one. To save one on a page of its own as well, import again with --as-new <ID,ID>:`,
       ...waiting.slice(0, UNDECIDED_NAMED).map(s => `  ${s.sessionId}${s.title ? ` "${s.title}"` : ''}${s.olderPage ? ` and ${s.olderPage.slug} (source ${s.olderPage.source_id})` : ''}`),
       ...(waiting.length > UNDECIDED_NAMED ? [`  and ${waiting.length - UNDECIDED_NAMED} more (--json lists them all)`] : []));
   }

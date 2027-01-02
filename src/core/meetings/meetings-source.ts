@@ -34,7 +34,7 @@ import { connectorAccountChanged } from '../persistence/connector-errors.ts';
 import { sameConnectorAccount, type ConnectorAccount } from '../persistence/connector-state.ts';
 import { ConnectorHoldSession, connectorHoldsResult } from '../connectors/connector-hold-session.ts';
 import { connectorAccountPinKey, connectorDbCursorKey, readConnectorDbCursor, writeConnectorDbCursor } from '../connectors/db-cursor.ts';
-import { resolveApiToken } from '../connectors/credentials.ts';
+import { connectorSignInWorked, resolveApiToken, takeOverSignIn } from '../connectors/credentials.ts';
 import { connectorRender } from '../connectors/connector-text.ts';
 import { pagesNamingItem } from '../connectors/owner-labels.ts';
 import { ConnectorAccessDeniedError, ConnectorAuthError, ConnectorRateLimitedError } from '../connectors/client.ts';
@@ -89,12 +89,12 @@ export function meetingsConnectorAccount(cfg: Pick<MeetingsSourceConfig, 'provid
   return { kind: 'meetings', provider: cfg.provider, userId: account.userId, email: account.email };
 }
 
-export function meetingsAuthRequired(sourceId: string, cfg: Pick<MeetingsSourceConfig, 'provider' | 'tokenEnv'>, detail?: string): OperationError {
-  const where = cfg.tokenEnv ? `the environment variable ${cfg.tokenEnv} (the source's --token-env)` : `${'GBRAIN_CONNECTOR_' + cfg.provider.toUpperCase() + '_TOKEN'} or ~/.gbrain/connectors/${cfg.provider}.json`;
+export function meetingsAuthRequired(sourceId: string, cfg: Pick<MeetingsSourceConfig, 'provider' | 'tokenEnv' | 'account'>, detail?: string): OperationError {
+  const where = cfg.tokenEnv ? `the environment variable ${cfg.tokenEnv} (the source's --token-env)` : cfg.account ? `the saved sign-in ${cfg.account} (the source's --account)` : `${'GBRAIN_CONNECTOR_' + cfg.provider.toUpperCase() + '_TOKEN'} or ~/.gbrain/connectors/${cfg.provider}.json`;
   const error = new OperationError('connector_auth_required',
     `Meetings source ${sourceId} has no working ${cfg.provider} API key${detail ? ` (${detail})` : ''}. Nothing was imported.`,
     cfg.tokenEnv ? `Set ${cfg.tokenEnv} to a valid ${cfg.provider} API key in the environment that runs the sync, then run: gbrain sync --source ${sourceId}`
-      : `Ask the user for their ${cfg.provider} API key and save it on stdin: gbrain connectors auth ${cfg.provider} --token - ; then run: gbrain sync --source ${sourceId}. The key was read from ${where}.`,
+      : `Ask the user for their ${cfg.provider} API key and save it on stdin: gbrain connectors auth ${cfg.provider}${cfg.account ? ` --account ${cfg.account}` : ''} --token - ; then run: gbrain sync --source ${sourceId}. The key was read from ${where}.`,
     'docs/guides/meeting-and-slack-sources.md#connector_auth_required');
   return error;
 }
@@ -127,7 +127,8 @@ async function runMeetingsSyncInner(engine: BrainEngine, sourceId: string, cfg: 
   const runId = randomUUID();
   let provider = deps.provider;
   if (!provider) {
-    const key = resolveApiToken(cfg.provider, cfg.tokenEnv);
+    await takeOverSignIn(cfg.provider);
+    const key = resolveApiToken(cfg.provider, cfg.tokenEnv, cfg.account);
     if (!key) throw meetingsAuthRequired(sourceId, cfg);
     provider = meetingProvider(cfg.provider, { token: key.token, userAgent: `gbrain/${VERSION} (+https://github.com/garrytan/gbrain)`, now });
   }
@@ -137,6 +138,7 @@ async function runMeetingsSyncInner(engine: BrainEngine, sourceId: string, cfg: 
     if (e instanceof ConnectorRateLimitedError && e.retryAt) await recordRateLimit(engine, sourceId, e.retryAt);
     throw translate(sourceId, cfg, e);
   }
+  if (!deps.provider) await connectorSignInWorked(cfg.provider, cfg.account);
   const resolved = meetingsConnectorAccount(cfg, account);
 
   const [source] = await engine.executeRaw<{ incarnation: string; local_path: string | null; config: Record<string, unknown> }>(

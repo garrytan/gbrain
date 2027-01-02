@@ -756,7 +756,6 @@ src/core/connectors/api-source.ts#recordRateLimit	capability_refusal_swallowed	1
 src/core/connectors/api-source.ts#recordRateLimit	promise_catch_empty	1
 src/core/connectors/connector-hold-session.ts#ConnectorHoldSession.open	capability_refusal_swallowed	1
 src/core/connectors/connector-hold-session.ts#ConnectorHoldSession.open	promise_catch_empty	2
-src/core/connectors/credentials.ts#loadCredential	catch_empty	1
 src/core/connectors/spool.ts#pruneSpool	catch_empty	1
 src/core/consent.ts#readApproval	catch_empty	1
 src/core/consent.ts#spendPostureIsTokenmax	catch_empty	1
