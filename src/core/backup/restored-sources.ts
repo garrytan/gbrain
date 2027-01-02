@@ -11,6 +11,7 @@ import { isOwnerOnlySourceConfig, OWNER_ONLY_FLAG } from '../access/owner-only.t
 import { COLLECTOR_KIND } from '../connectors/collector-config.ts';
 import { extractAtomsOffConfig } from '../cycle/source-atom-policy.ts';
 import type { BrainEngine } from '../engine.ts';
+import { isMessageApp } from '../messages/types.ts';
 import { parseSourceConfig } from '../sources-load.ts';
 
 /** The kinds of a source that holds skill bundles, not pages. */
@@ -29,6 +30,7 @@ const OWNER_CHOICES = [
 /**
  * What a collector's source is found by, with what the owner chose for it. Without them the next collecting would make a
  * second source for the same account, and what was collected between the backup and the restore would be in neither.
+ * A source of chats comes back owner-only: new messages go into it at once, so its owner shares it again himself.
  */
 const COLLECTOR_IDENTITY = ['kind', 'service', 'account_id', 'account_label', 'settings'] as const;
 
@@ -36,7 +38,7 @@ const kept = (config: Record<string, unknown>, keys: readonly string[]): Record<
 
 export function settingsKeptOnRestore(config: Record<string, unknown>): Record<string, unknown> {
   return {
-    ...(isOwnerOnlySourceConfig(config) ? { [OWNER_ONLY_FLAG]: true } : {}),
+    ...(isOwnerOnlySourceConfig(config) || config.kind === COLLECTOR_KIND && isMessageApp(config.service) ? { [OWNER_ONLY_FLAG]: true } : {}),
     ...(extractAtomsOffConfig(config) ? { extract_atoms: false } : {}),
     ...(SKILL_SOURCE_KINDS.has(config.kind) ? { kind: config.kind } : {}),
     ...(config.kind === COLLECTOR_KIND ? kept(config, COLLECTOR_IDENTITY) : {}),

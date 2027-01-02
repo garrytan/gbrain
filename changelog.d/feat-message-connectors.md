@@ -18,7 +18,7 @@ It only reads: nothing is ever sent.
 
 ### Fixed
 - An iMessage day no longer disappears from search because somebody wrote "verify you are human" or "access denied" in it. GBrain's check for scraped error pages now skips chat pages, and `gbrain doctor` no longer calls them hidden.
-- After `gbrain backup restore`, a source that a collector fills stays that account's source, so collecting goes on in it instead of in a second one. Its automatic sync is off until you turn it on.
+- After `gbrain backup restore`, a source that a collector fills stays that account's source, so collecting goes on in it instead of in a second one. Its automatic sync is off until you turn it on. A source with chats comes back readable by its owner only, so share it again if you had.
 
 Many of the cases in which a message could have been lost, doubled or hidden were found and reported by @DaCal90.
 

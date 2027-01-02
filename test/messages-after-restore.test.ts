@@ -28,7 +28,7 @@ async function inBrain<T>(home: string, work: (engine: BrainEngine) => Promise<T
   try { return await work(engine); } finally { await engine.disconnect(); }
 }
 
-test('what was saved after the backup goes onto its page again, in the source it was in', async () => {
+test('what was saved after the backup goes onto its page again, in the source it was in, which its owner shares again himself', async () => {
   const [home, into, archive] = [join(root, 'home'), join(root, 'restored'), join(root, 'brain.gbrain-backup')];
   mkdirSync(home);
   await cli(home, 'init', '--pglite', '--no-embedding');
@@ -45,6 +45,7 @@ test('what was saved after the backup goes onto its page again, in the source it
     return engine.executeRaw<{ source_id: string; text: string }>('SELECT source_id, compiled_truth AS text FROM pages WHERE deleted_at IS NULL');
   });
   await save(home, 'before the backup');
+  await inBrain(home, engine => engine.updateSourceConfig('whatsapp', { owner_only: false }));
   await cli(home, 'backup', 'create', '--output', archive, '--json');
   await save(home, 'after the backup');
   await cli(home, 'backup', 'restore', archive, '--into', into, '--json');
