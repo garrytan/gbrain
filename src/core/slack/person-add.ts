@@ -30,7 +30,7 @@ export function slackPersonFlags(flags: Readonly<Record<string, string>>, now = 
   if (timezone !== undefined && !isValidTimeZone(timezone)) wrong('timezone', 'as an IANA zone name such as America/Los_Angeles; a day page starts at midnight there');
   const from = (): number | null => {
     if (start === 'all') return null;
-    const day = start!.slice(0, 10), isDay = new Date(Date.parse(`${day}T00:00:00Z`) || 0).toISOString().startsWith(day);
+    const day = start!.slice(0, 10), isDay = day.length === 10 && new Date(Date.parse(`${day}T00:00:00Z`) || 0).toISOString().startsWith(day);
     const at = start === 'now' ? now : !isDay ? NaN : start === day ? slackDayStartMs(day, timezone ?? 'UTC') : MOMENT.test(start!) ? Date.parse(start!) : NaN;
     return at <= now ? at : wrong('start', 'as now, all, a day such as 2026-06-01, or a moment such as 2026-06-01T09:00:00Z, and not in the future');
   };
