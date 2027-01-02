@@ -242,7 +242,9 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
     if ((cfg.privateOnly || state.channels[channelId]!.private) && page.frontmatter?.visibility !== 'private') await makeDayPrivate(channelId, day);
     const start = slackDayStartMs(day, cfg.timezone);
     const stored = slackStoredMessages({ text: page.compiled_truth, ids: page.frontmatter?.slack_ids }, start, slackDayMessages({ ...shown, users: state.users, skip: cfg.skip }));
-    if (!stored.length) return await aging.isAged(channelId, start) ? null : [];
+    // A page that someone else made where the day's page goes, without the day's header, gives way to what Slack shows.
+    const mayHaveSome = page.frontmatter?.slack_channel_id === channelId || !shown.messages.length;
+    if (!stored.length) return mayHaveSome && await aging.isAged(channelId, start) ? null : [];
     return aging.agedOut(channelId, stored, [...shown.messages, ...[...shown.replies.values()].flat()]);
   };
 
