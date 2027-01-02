@@ -105,19 +105,23 @@ export const namesPassword = (head: string): boolean => /passw(?:or)?d|passphras
  * in no word, name, number, hash or date of a link. Of random values of 43 letters, digits, `-` and `_`, one in a million isn't.
  */
 export function looksGenerated(value: string): boolean {
-  const mixed = value.replace(/[.,;:!?)]+$/, '').split(/[-_./:]/).filter((part) => !/^(?:[A-Z]?[a-z0-9]*|[A-Z0-9]+)$/.test(part));
+  const mixed = value.split(/[-_./:]/).filter((part) => !/^(?:[A-Z]?[a-z0-9]*|[A-Z0-9]+)$/.test(part));
   return mixed.length > 2 || mixed.some((part) => !/^(?=.{1,16}$)[a-z]*[A-Z]*[a-z]*[A-Z]*[a-z]*\d*$/.test(part));
 }
 /**
- * True for a value that a text can also say: words or names, with a number behind or between them (`postgres`,
- * `wordpress2024`, `GitHub`, `notes-2026-10-02`). A hash, a UUID or what a password generator makes isn't one.
+ * True for a value that a text can also say: words or names, in small letters also with a number behind or between them
+ * (`postgres`, `GitHub`, `wordpress2024`, `notes-2026-10-02`). A hash, a UUID or what a password generator makes isn't one.
  */
 export function canBeWords(value: string): boolean {
+  const digits = value.replace(/\D/g, '').length;
   const parts = value.split(/[-_./:]/);
-  return !looksGenerated(value) && !parts.some((part) => /\d[A-Za-z]|\d{9}/.test(part)) && !(/[A-Z]/.test(value) && parts.some((part) => /[A-Za-z]\d/.test(part)));
+  if (looksGenerated(value) || !/[A-Za-z]/.test(value) || (digits > 0 && /[A-Z]/.test(value))) return false;
+  return digits <= 8 && !parts.some((part) => /\d[a-z]/.test(part)) && parts.filter((part) => /[a-z]\d/.test(part)).length < 3;
 }
-/** The same after a password or login label, and not after one that names a key or token (`password_reset_token:`). */
-export const wordsAfterLabel = (head: string, value: string): boolean => !/secret|token|key/i.test(head) && canBeWords(value);
+/** True for a password label that names a key or token as well (`password_reset_token:`). */
+export const namesKeyToo = (label: string): boolean => /secret|token|key|credential_/i.test(label);
+/** `canBeWords` after a password or login label that names no key or token. */
+export const wordsAfterLabel = (head: string, value: string): boolean => !namesKeyToo(head) && canBeWords(value);
 /** The legacy (pre-punctuation) value class, whole-value form. */
 const LEGACY_ASSIGNMENT_VALUE_RE = /^[A-Za-z0-9+/_=-]+$/;
 /** A dotted member path in code (`process.env.DB_PASSWORD_2`): every segment an identifier. */

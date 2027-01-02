@@ -22,8 +22,8 @@ import { unreadMessage, type UnreadSessions } from '../../core/transcripts/archi
 import { parseTranscriptMaxBytes } from '../../core/transcripts/byte-cap.ts';
 import { createHermesSnapshotPool } from '../../core/transcripts/hermes-snapshot.ts';
 import { redactAgain, type KnownRedaction } from '../../core/transcripts/known-secrets.ts';
-import { loadImportRedactionPatterns, PART_TARGET_BYTES, redactSession, renderPartContent, type RenderedPart } from '../../core/transcripts/render.ts';
-import { linksBefore, shownBefore, textsOf, VOYAGE_MARK, withoutAddedText, type SavedTurn } from '../../core/transcripts/saved-page.ts';
+import { loadImportRedactionPatterns, PART_TARGET_BYTES, redactSession, renderPartContent, type RedactedSession, type RenderedPart } from '../../core/transcripts/render.ts';
+import { shownBefore, startsAsBefore, textsOf, withoutAddedText, type SavedTurn } from '../../core/transcripts/saved-page.ts';
 import { asBefore, goneFrom, joinParts, openMarks, turnOf } from '../../core/transcripts/saved-turns.ts';
 import { fileHasTimes, transcriptFullId, type ParsedSession, type TranscriptMessage } from '../../core/transcripts/types.ts';
 import { ask, refuseIfLeft, rustNextConfig } from './client.ts';
@@ -99,13 +99,13 @@ const split = (page: Saved) => {
 };
 const TURN = String.raw`\*\*[^*\n]+\*\* \(\d{4}-\d{2}-\d{2} [^)\n]*\): `;
 const turns = (body: string): string[] => body.split(new RegExp(`^(?=${TURN})`, 'm')).map(t => t.trim()).filter(t => new RegExp(`^${TURN}`).test(`${t} `));
-/** Whether a turn says what the saved one said, to the letter. It may have grown, hide something of which nothing was hidden before, and show a link that an earlier version took for a key. */
-const covers = (turn: string, raw: string | undefined, saved: string) => turn.startsWith(saved) || (saved.includes(VOYAGE_MARK) && linksBefore(turn).startsWith(saved)) || !saved.includes('<REDACTED:') && raw?.startsWith(saved) === true;
+/** Whether a turn says what the saved one said, to the letter. It may have grown, hide something of which nothing was hidden before, and show a link or word that an earlier version took for a secret. */
+const covers = (turn: string, raw: string | undefined, saved: string, words: RedactedSession['besideLabel']) => turn.startsWith(saved) || startsAsBefore(turn, saved, words) || !saved.includes('<REDACTED:') && raw?.startsWith(saved) === true;
 /** Whether every turn of the saved page is in the new one, in order. `raw`: the new one's turns with nothing hidden. */
-function holds(whole: string, raw: Map<string, string>, saved: string): boolean {
+function holds(whole: string, raw: Map<string, string>, saved: string, words: RedactedSession['besideLabel']): boolean {
   const all = turns(whole);
   let at = 0;
-  return turns(saved).every(t => { while (at < all.length && !covers(all[at]!, raw.get(all[at]!), t)) at++; return at++ < all.length; });
+  return turns(saved).every(t => { while (at < all.length && !covers(all[at]!, raw.get(all[at]!), t, words)) at++; return at++ < all.length; });
 }
 const isPrivate = (page: ReturnType<typeof split>) => String(page.frontmatter.visibility).trim().toLowerCase() === 'private';
 /** What the archive says of a page is its own. Everything else stays as whoever changed it left it. */
@@ -144,7 +144,7 @@ async function saveDay(brain: Pages, input: ArchiveDayInput, before: ReadonlySet
   };
   const [shown, plain] = [day.parts, there.length ? renderArchiveDay({ ...input, redacted: { ...input.redacted, session }, slice: { ...input.slice, messages: input.slice.indexes.map(i => session.messages[i]!) } }).parts : []].map(parts => parts.flatMap(p => turns(p.body)));
   const raw = new Map(shown!.length === plain!.length ? shown!.map((t, i) => [t, plain![i]!]) : []);
-  const isOurs = there.every((p, i) => p.archived?.body_sha256 === mark(p.body) && day.parts[i] && holds(day.parts[i].body, raw, p.body));
+  const isOurs = there.every((p, i) => p.archived?.body_sha256 === mark(p.body) && day.parts[i] && holds(day.parts[i].body, raw, p.body, input.redacted.besideLabel));
   if (isOurs) {
     let wrote = false;
     // The last one first: the first says how many there are.

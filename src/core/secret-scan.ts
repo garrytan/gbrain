@@ -221,7 +221,7 @@ const PROVIDER_KEYS_SINCE = '0.60.502.0';
  * `\xNN`, `\UXXXXXXXX`, a quoted-printable `=3D` and a terminal color code
  * (`ESC[…m`, raw or written `\u001b[`, `\x1b[`, `\033[`, `\e[`).
  */
-const ESCAPE_BOUNDARY = '(?:\\\\(?:[bfnrt]|u[0-9A-Fa-f]{4}|x[0-9A-Fa-f]{2}|U[0-9A-Fa-f]{8})|%[0-9A-Fa-f]{2}|=3[Dd]|(?:\\x1b|\\\\(?:u001[bB]|x1[bB]|033|e))\\[[0-9;]{0,32}m)';
+export const ESCAPE_BOUNDARY = '(?:\\\\(?:[bfnrt]|u[0-9A-Fa-f]{4}|x[0-9A-Fa-f]{2}|U[0-9A-Fa-f]{8})|%[0-9A-Fa-f]{2}|=3[Dd]|(?:\\x1b|\\\\(?:u001[bB]|x1[bB]|033|e))\\[[0-9;]{0,32}m)';
 const ESCAPE_IN_LINE_RE = /\\[bfnrtuxUe0]|%[0-9A-Fa-f]{2}|=3[Dd]|\x1b\[/;
 const JWT_VALUE = '(eyJ[A-Za-z0-9_-]{8,4096}\\.[A-Za-z0-9_-]{8,4096}\\.[A-Za-z0-9_-]{8,4096})';
 const BEARER_ANCHOR = '[Bb](?:earer|EARER)\\s+)((?=(?:[A-Za-z0-9._~+/=-]|\\\\/){20})[A-Za-z0-9._~+/=-]*(?:\\\\/[A-Za-z0-9._~+/=-]*)*)';
@@ -930,7 +930,7 @@ function scanInternal(text: string, opts: ScanOpts): RawHit[] {
       hits.push({ pattern, value, start, abs: lineStart + start, from: lineStart + from, line: i + 1, lineText: line, spans, ...(part ? { part } : {}), ...(besideLabelOnly ? { besideLabelOnly } : {}) });
     };
     for (const p of patterns) {
-      if (p.continuation && p.continuation !== dangling) continue;
+      if (p.continuation && p.continuation !== (dangling === 'single_key' ? 'single' : dangling)) continue;
       if (p.afterEscape && !(escaped ??= ESCAPE_IN_LINE_RE.test(line))) continue;
       if (p.precheck && !p.precheck(line)) continue;
       p.re.lastIndex = 0;
@@ -964,7 +964,7 @@ function scanInternal(text: string, opts: ScanOpts): RawHit[] {
             continue;
           }
         }
-        const beside = p.besideLabelOnly?.(head, value) && !(opts.transcriptRules && COOKIE_PRECHECK_RE.test(line));
+        const beside = p.besideLabelOnly?.(p.continuation && dangling === 'single_key' ? 'key' : head, /[!?]/.test(line[end] ?? '') && /\d|[a-z][A-Z]/.test(value) ? `${value}!` : value) && !(opts.transcriptRules && COOKIE_PRECHECK_RE.test(line));
         if (!taken) {
           taken = new Uint8Array(line.length);
         } else if (anyTaken(taken, start, end)) {
@@ -988,7 +988,7 @@ function scanInternal(text: string, opts: ScanOpts): RawHit[] {
         claim(p.name, value, start, m.index, false, beside);
       }
     }
-    for (const c of cells) if (!taken || !anyTaken(taken, c.start, c.start + c.value.length)) { taken ??= new Uint8Array(line.length); claim('labeled_credential', c.value, c.start, c.start, false, canBeWords(c.value)); }
+    for (const c of cells) if (!taken || !anyTaken(taken, c.start, c.start + c.value.length)) { taken ??= new Uint8Array(line.length); claim('labeled_credential', c.value, c.start, c.start, false, wordsAfterLabel(c.label, c.value)); }
     // GST-2768: cookie values (transcript lane), union coverage around anything already claimed.
     if (opts.transcriptRules === true && COOKIE_PRECHECK_RE.test(line)) {
       for (const c of cookieHeaderValues(line, inCurl)) {
@@ -1330,10 +1330,10 @@ export interface RedactOpts extends ScanOpts {
   /**
    * Shared echo dictionary. `planRedaction` ADDS the eligible values it
    * claims (shared floors and caps, claim order); `applyRedaction` reads the
-   * map at apply time. Pass one map across every field of a document for
-   * session-wide echo coverage. Default: a fresh map per `planRedaction`.
+   * map at apply time. Pass one map for every field of a document. Default: a fresh map per `planRedaction`.
    */
   echoValues?: EchoDictionary;
+  besideLabel?: EchoDictionary; // gets the values that are hidden beside their label only
 }
 
 /** The scan half of a redaction: what `applyRedaction` splices. */
@@ -1388,7 +1388,7 @@ export function planRedaction(text: string, opts: RedactOpts = {}): RedactionPla
     if (valueAllowlisted(fullHex, allowlist)) continue;
     redactions.push(toFinding(hit, fullHex));
     claimed.push({ abs: hit.abs, end: hit.abs + hit.value.length, pattern: hit.pattern, ...(hit.part ? { part: true } : {}) });
-    if (!hit.besideLabelOnly) addEchoValue(echoValues, hit.pattern, hit.value);
+    if (!hit.besideLabelOnly || opts.besideLabel) addEchoValue(hit.besideLabelOnly ? opts.besideLabel! : echoValues, hit.pattern, hit.value);
   }
   claimed.sort((a, b) => a.abs - b.abs);
   return { redactions, echoValues, text, claimed, ...(opts.work ? { work: opts.work } : {}) };

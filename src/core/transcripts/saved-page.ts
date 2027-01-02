@@ -16,6 +16,7 @@ import { bodyLines } from '../page-body/segment-lines.ts';
 import { inlineRegions } from '../page-body/tail-digest.ts';
 import { isDatedTimelineLine } from '../timeline-citations.ts';
 import { MESSAGE_ANCHOR_RE } from '../outside-content.ts';
+import { ESCAPE_BOUNDARY } from '../secret-scan.ts';
 import { loadPatterns } from '../skillpack/harvest-lint.ts';
 import { importerWroteLiveTextSql } from './importer-provenance.ts';
 import { renderPartContent, type RenderedPart } from './render.ts';
@@ -124,7 +125,7 @@ export const USER_MARK = '<REDACTED:user-pattern>';
 /** A text in pieces: what was masked then has `was`. */
 export function maskedBefore(text: string): Array<{ text: string; was?: string }> {
   let pieces: Array<{ text: string; was?: string }> = [{ text }];
-  for (const pattern of FORMERLY_MASKED) {
+  for (const pattern of text.includes('@') ? FORMERLY_MASKED : FORMERLY_MASKED.slice(0, 1)) {
     pieces = pieces.flatMap(piece => {
       if (piece.was) return [piece];
       const out: typeof pieces = [];
@@ -144,15 +145,97 @@ export const shownBefore = (text: string) => maskedBefore(text).map(piece => pie
 export const LABEL_MARK = USER_MARK.replace(':', ' ');
 export const labelBefore = (label: string) => maskedBefore(label).map(piece => (piece.was ? LABEL_MARK : piece.text)).join('');
 
-/** Earlier versions took every `pa-` with 20 characters behind it for a Voyage key, in links and page names too (#13744). */
-export const VOYAGE_MARK = '<REDACTED:voyage>';
-const VOYAGE_BEFORE_RE = /<REDACTED:voyage>|pa-[A-Za-z0-9_-]{20,}/g;
-export const linksBefore = (text: string) => text.replace(VOYAGE_BEFORE_RE, VOYAGE_MARK);
-/** `text` as such a page shows it, with what the chat's own message has in the places of these marks. */
-export function withLinks(text: string, message: string): string {
-  const has = message.match(VOYAGE_BEFORE_RE) ?? [];
-  let k = 0;
-  return text.split(VOYAGE_MARK).length - 1 === has.length ? text.replaceAll(VOYAGE_MARK, () => has[k++]!) : text;
+/** Earlier versions took every `pa-` at the start of a word with 20 characters behind it for a Voyage key, in links and page names too (#13744). */
+const VOYAGE_MARK = '<REDACTED:voyage>';
+const LINK_BEFORE = `(?:(?<![A-Za-z0-9_])|(?<=${ESCAPE_BOUNDARY}))pa-[A-Za-z0-9_-]{20,}`;
+/** The marks that an earlier version also put over ordinary text. */
+const FORMER_MARKS = [USER_MARK, VOYAGE_MARK, '<REDACTED:labeled_credential>', '<REDACTED:high_entropy_assignment>'];
+export const hasFormerMark = (text: string) => FORMER_MARKS.some(mark => text.includes(mark));
+
+// An address of which an earlier version hid a part: a link's or a password's word in it.
+const MASKED_IN_PART = `(?<![\\w.%+-])(?:[\\w.%+-]*(?:${FORMER_MARKS.join('|')})[\\w.%+-]*@[\\w-]+(?:\\.[\\w-]+)*\\.[A-Za-z]{2,}|[\\w.%+-]+@[\\w.-]*(?:${FORMER_MARKS.join('|')})[\\w-]*(?:\\.[\\w-]+)*\\.[A-Za-z]{2,})`;
+
+/**
+ * A text in pieces, as `maskedBefore` gives them, for everything that an earlier version hid: names and addresses, links, and
+ * `words` that stood after a password label somewhere in the chat (`RedactedSession.besideLabel`). A mark is such a piece too.
+ */
+export function piecesBefore(text: string, words: ReadonlyMap<string, string> = new Map()): ReturnType<typeof maskedBefore> {
+  const said = [...words.keys()].sort((a, b) => b.length - a.length).map(word => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp -- every word is escaped
+  const hidden = new RegExp([`(?<part>${MASKED_IN_PART})`, ...FORMER_MARKS, LINK_BEFORE, ...said].join('|'), 'g');
+  return maskedBefore(text).flatMap(piece => {
+    if (piece.was) return [piece];
+    const out: ReturnType<typeof maskedBefore> = [];
+    let at = 0;
+    for (const { 0: found, index, groups } of piece.text.matchAll(hidden)) {
+      const rule = words.get(found);
+      out.push({ text: piece.text.slice(at, index) }, { text: found, was: groups?.part ? USER_MARK : FORMER_MARKS.includes(found) ? found : rule ? `<REDACTED:${rule}>` : VOYAGE_MARK });
+      at = index + found.length;
+    }
+    return [...out, { text: piece.text.slice(at) }];
+  });
+}
+/** Whether `saved` is the start of `text` with links and words hidden that are ordinary text now. Names and addresses it hides have to be hidden in `text` too. */
+export function startsAsBefore(text: string, saved: string, words?: ReadonlyMap<string, string>): boolean {
+  if (!hasFormerMark(saved)) return false;
+  const [now, then] = [text, saved].map(one => piecesBefore(one, words)) as [ReturnType<typeof maskedBefore>, ReturnType<typeof maskedBefore>];
+  const shown = (pieces: typeof now) => pieces.map(piece => piece.was ?? piece.text).join('');
+  const has = now.filter(piece => piece.was);
+  return shown(now).startsWith(shown(then)) && then.filter(piece => piece.was).every((piece, k) => piece.text === has[k]!.text || (piece.text !== USER_MARK && (piece.text === piece.was || fillWords(piece.text, has[k]!.text) !== null)));
+}
+/** What such a page shows of a message, with the message's own links and words where both have as many in the same order. Names and addresses stay hidden. */
+export function withFormer(text: string, message: string, words?: ReadonlyMap<string, string>): string {
+  const [shown, own] = [text, message].map(one => piecesBefore(one, words)) as [ReturnType<typeof maskedBefore>, ReturnType<typeof maskedBefore>];
+  const has = own.filter(piece => piece.was && piece.was !== USER_MARK);
+  const gaps = shown.filter(piece => piece.was && piece.was !== USER_MARK);
+  if (has.length !== gaps.length || has.some((piece, k) => piece.was !== gaps[k]!.was)) return text;
+  const fills = new Map(gaps.map((piece, k) => [piece, has[k]!.text]));
+  return shown.map(piece => (piece.text === piece.was ? fills.get(piece) ?? piece.text : piece.text)).join('');
+}
+
+// ── A page's marks on the words of a message ─────────────────────────────────
+
+export const MARK_RE = /<REDACTED:([A-Za-z0-9_.-]+)>/g;
+export const MAX_SECRET_CHARS = 4_096;
+
+/** What a text has where the page has its marks. */
+export interface Filler { rule: string; from: number; to: number }
+
+/** The end of the word at `at`: up to the next space, or to the closing quote when it is quoted. */
+function wordEnd(text: string, at: number): number {
+  const part = text.slice(at, at + MAX_SECRET_CHARS);
+  const quoted = /^(["'`])[^\n]*?\1\S*/.exec(part)?.[0] ?? (/["'`]/.test(text[at - 1] ?? '') ? part.slice(0, Math.max(0, part.indexOf(text[at - 1]!))) : '');
+  return at + (quoted || (/^\S+/.exec(part)?.[0] ?? '')).length;
+}
+
+/** The end of a mark that stands at `at`, else 0. */
+export const markEnd = (text: string, at: number) => (text.startsWith('<REDACTED:', at) ? text.indexOf('>', at) + 1 : 0);
+
+/** What `text` has where `marked` has each of its marks, one word each; null when it is another text. */
+export function fillWords(marked: string, text: string): Filler[] | null {
+  const pieces = marked.split(MARK_RE);
+  if (pieces.length < 2 || !text.startsWith(pieces[0]!)) return null;
+  let at = pieces[0]!.length;
+  const fillers: Filler[] = [];
+  for (let k = 1; k < pieces.length; k += 2) {
+    const next = pieces[k + 1]!;
+    const word = markEnd(text, at) || wordEnd(text, at);
+    const to = next === '' ? word : text.lastIndexOf(next, word);
+    if (to <= at || !text.startsWith(next, to)) return null;
+    fillers.push({ rule: pieces[k]!, from: at, to });
+    at = to + next.length;
+  }
+  return at === text.length ? fillers : null;
+}
+
+/** Where the words of one of `messages` end in a turn that shows marks in place of some of them: a mark hides no line break. 0 when it shows none of them. */
+function ownEnd(text: string, messages: readonly string[]): number {
+  const lines = text.split('\n');
+  return Math.max(0, ...messages.map(message => {
+    const one = message.trimEnd();
+    const own = lines.slice(0, one.split('\n').length).join('\n').trimEnd();
+    return fillWords(own, one) ? own.length : 0;
+  }));
 }
 
 /** Where a turn stands; a message without a time of its own can stand anywhere. */
@@ -178,9 +261,7 @@ export async function readOwnText(engine: BrainEngine, sourceId: string, baseSlu
  */
 function ownLengths(part: Pick<SavedPart, 'edited' | 'turns'>, now: readonly SavedTurn[], own: OwnText, last: readonly string[] = []): number[] {
   const masked = part.edited && part.turns.some(turn => turn.text.includes(USER_MARK) || turn.label.includes(LABEL_MARK));
-  const linked = part.edited && part.turns.some(turn => turn.text.includes(VOYAGE_MARK));
-  const forms = linked ? [...now, ...now.map(turn => ({ ...turn, text: linksBefore(turn.text) }))] : now;
-  const said = Map.groupBy(masked ? [...forms, ...forms.map(turn => ({ ...turn, label: labelBefore(turn.label), text: shownBefore(turn.text) }))] : forms, place);
+  const said = Map.groupBy(masked ? [...now, ...now.map(turn => ({ ...turn, label: labelBefore(turn.label), text: shownBefore(turn.text) }))] : now, place);
   return part.turns.map((turn, i) => {
     const { text } = turn;
     if (!part.edited) return text.length;
@@ -188,11 +269,12 @@ function ownLengths(part: Pick<SavedPart, 'edited' | 'turns'>, now: readonly Sav
     const shown = new Set(masked ? maskedBefore(text).filter(piece => piece.was).map(piece => piece.text) : []);
     const beside = (one: string) => (masked ? maskedBefore(one).map(piece => (shown.has(piece.text) ? piece.text : piece.was ?? piece.text)).join('') : one);
     const ends = (length: number) => length > 0 && (length === text.length || text[length] === '\n');
+    const ones = [...[...(said.get(place(turn)) ?? []), ...(said.get(place({ ...turn, timestamp: '' })) ?? [])].map(one => one.text), ...(i === part.turns.length - 1 ? last : [])];
     const lengths = [
-      ...[...[...(said.get(place(turn)) ?? []), ...(said.get(place({ ...turn, timestamp: '' })) ?? [])].map(one => one.text), ...(i === part.turns.length - 1 ? linked ? [...last, ...last.map(linksBefore)] : last : [])].flatMap(one => [one, beside(one)]).map(one => one.trimEnd()).filter(one => text.startsWith(one)).map(one => one.length),
+      ...ones.flatMap(one => [one, beside(one)]).map(one => one.trimEnd()).filter(one => text.startsWith(one)).map(one => one.length),
       ...(own[hashOf(place(turn))] ?? []).map(one => one.split('.')).filter(([length, hash]) => ends(Number(length)) && hashOf(text.slice(0, Number(length))) === hash).map(([length]) => Number(length)),
     ];
-    return Math.max(0, ...lengths.filter(ends)) || text.length;
+    return Math.max(0, ...lengths.filter(ends)) || (hasFormerMark(text) && ownEnd(text, ones)) || text.length;
   });
 }
 

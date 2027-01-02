@@ -9,7 +9,7 @@ important: data-loss
 
 **What this means for your passwords:** if your password is made of words or looks like one (`sunflower2024`), and you use it again in a sentence, it stays readable in that sentence of the saved chat.
 
-**Chats you already have:** when a chat goes on or is imported again, GBrain puts the links back from the program's own log. Update before your program deletes its old logs (Claude Code does after 30 days by default).
+**Chats you already have:** when a chat goes on or is imported again, GBrain puts the links back from the program's own log. Update before your program deletes its old logs (Claude Code does after 30 days by default). Words that were taken out of a whole chat earlier mostly stay hidden where they were; new messages keep them.
 
 <!-- behavior-change: chats_keep_ordinary_words_13618 -->
 

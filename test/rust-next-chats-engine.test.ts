@@ -120,6 +120,15 @@ describe.skipIf(!PROGRAM)('chats on the rust-next engine', () => {
     expect(day(await old(), slug)).toEqual(['saved']);
     const text = await page(slug);
     for (const has of [link, 'The postgres volume is safe. Thank you.', 'The key is <REDACTED:voyage>']) expect(text.split(has).length).toBe(2);
+
+    // And with the word that one hid in the whole chat.
+    const [, top, rest] = /^---\n([^]*?)\n---\n([^]*)$/.exec(text)!;
+    const hid = rest!.replaceAll('postgres', '<REDACTED:labeled_credential>').trim();
+    await over(slug, `---\n${top!.replace(/body_sha256: \w+/, `body_sha256: ${createHash('sha256').update(hid).digest('hex')}`)}\n---\n\n${hid}\n`);
+    expect(await page(slug)).not.toContain('The postgres volume');
+    chat(id(74), [...turns, ['2026-11-04T09:00:00.000Z', 'user', 'The postgres volume is safe. Thank you. Bye.']]);
+    expect(day(await old(), slug)).toEqual(['saved']);
+    for (const has of ['image: postgres:16', 'then start postgres.', 'The postgres volume is safe. Thank you. Bye.', 'POSTGRES_PASSWORD: <REDACTED:labeled_credential>']) expect((await page(slug)).split(has).length).toBe(2);
   }, 180_000);
 
   test('what somebody wrote into a page stays, and so do turns the chat has lost', async () => {

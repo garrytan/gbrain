@@ -59,6 +59,8 @@
  * (pinned in test/secret-scan-perf.test.ts).
  */
 
+import { namesKeyToo } from './secret-scan-assignment.ts';
+
 const LEFT = '(?:^|[^A-Za-z0-9])';
 const LABEL_END = '(?![A-Za-z0-9_-])';
 const SINGLE_LABEL = '(?:pass(?:word|wd|code|phrase)|pwd)';
@@ -80,7 +82,8 @@ const CLI_HEAD = '(?:^|\\s)--?(?!(?:no|skip|ask|prompt|reset|show|print|change|c
 const OPENSSL_PASS_HEAD = '(?:^|\\s)-pass(?:in|out)\\s{1,4}pass:';
 
 /** The label form a line leaves dangling for the next line: `key` is the transcript-lane key or token label. */
-export type DanglingForm = 'single' | 'pair' | 'key' | 'netrc';
+/** `single_key`: a password label that also names a key or token (`password_reset_token:`). */
+export type DanglingForm = 'single' | 'single_key' | 'pair' | 'key' | 'netrc';
 
 export interface LabeledPattern {
   source: string;
@@ -231,11 +234,12 @@ export function endsWithDanglingPair(line: string): boolean {
  * alice /`), `single` (`password:` with nothing after it), or null. Only the
  * last 128 characters are tested, so a long line costs constant work.
  */
-export function danglingLabel(line: string): 'single' | 'pair' | null {
+export function danglingLabel(line: string): 'single' | 'single_key' | 'pair' | null {
   if (!LABELED_PRECHECK_RE.test(line)) return null;
   if (endsWithDanglingPair(line)) return 'pair';
   const tail = line.length > 128 ? line.slice(-128) : line;
-  return SINGLE_DANGLING_RE.test(tail) ? 'single' : null;
+  const label = SINGLE_DANGLING_RE.exec(tail);
+  return label && (namesKeyToo(label[0]) ? 'single_key' : 'single');
 }
 
 /**
@@ -392,7 +396,7 @@ function cellValue(cell: TableCell): { start: number; value: string } | null {
 }
 
 /** Per-scan table state for `tableCredentialCells`: the credential column indexes of the table the scan is in. */
-export interface TableScanState { columns: number[] | null; previous: TableCell[] | null }
+export interface TableScanState { columns: Map<number, string> | null; previous: TableCell[] | null }
 
 export function newTableScanState(): TableScanState {
   return { columns: null, previous: null };
@@ -404,9 +408,9 @@ export function newTableScanState(): TableScanState {
  * key cell in a row that is not itself a header. `next` is the following
  * line (a header row is the one above a separator). Linear in the line.
  */
-export function tableCredentialCells(line: string, next: string | undefined, state: TableScanState): Array<{ start: number; value: string }> {
+export function tableCredentialCells(line: string, next: string | undefined, state: TableScanState): Array<{ start: number; value: string; label: string }> {
   const cells = line.includes('|') ? tableCells(line) : null;
-  const out: Array<{ start: number; value: string }> = [];
+  const out: Array<{ start: number; value: string; label: string }> = [];
   if (!cells) {
     state.columns = null;
     state.previous = null;
@@ -414,21 +418,20 @@ export function tableCredentialCells(line: string, next: string | undefined, sta
   }
   if (isSeparatorRow(cells)) {
     const header = state.previous;
-    state.columns = header ? header.flatMap((c, k) => (isLabelCell(c.text) ? [k] : [])) : null;
+    state.columns = header ? new Map(header.flatMap((c, k): Array<[number, string]> => (isLabelCell(c.text) ? [[k, c.text]] : []))) : null;
     state.previous = null;
     return out;
   }
   state.previous = cells;
-  const claim = (cell: TableCell | undefined): void => {
+  const claim = (cell: TableCell | undefined, label: string): void => {
     const v = cell ? cellValue(cell) : null;
-    if (v && !isLabelCell(v.value) && labeledValueIsCredential(v.value, 'single')) out.push(v);
+    if (v && !isLabelCell(v.value) && labeledValueIsCredential(v.value, 'single')) out.push({ ...v, label });
   };
-  // One Set per row keeps the key/value pass linear in cells (W12 S3).
-  const columns = new Set(state.columns ?? []);
-  for (const k of columns) claim(cells[k]);
+  const columns = state.columns ?? new Map<number, string>();
+  for (const [k, label] of columns) claim(cells[k], label);
   if (next === undefined || !isSeparatorRow(tableCells(next))) {
     for (let k = 0; k + 1 < cells.length; k++) {
-      if (isLabelCell(cells[k]!.text) && !columns.has(k + 1)) claim(cells[k + 1]);
+      if (isLabelCell(cells[k]!.text) && !columns.has(k + 1)) claim(cells[k + 1], cells[k]!.text);
     }
   }
   return out;

@@ -17,8 +17,10 @@ import { redactFindings, scanText, TRANSCRIPT_LANE_SCAN_OPTS } from '../src/core
 import { ARCHIVE_TIMEZONE_KEY, runTranscriptArchive, setArchiveEnabled } from '../src/core/transcripts/archive.ts';
 import { runTranscriptsIngest } from '../src/core/transcripts/ingest.ts';
 import { redactSession } from '../src/core/transcripts/render.ts';
+import { withoutAddedText } from '../src/core/transcripts/saved-page.ts';
 import { keepSavedTurns } from '../src/core/transcripts/saved-turns.ts';
-import type { ParsedSession } from '../src/core/transcripts/types.ts';
+import { setFilteredMessages, type ParsedSession } from '../src/core/transcripts/types.ts';
+import { withholdReply } from '../src/core/libraries/session-mark.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { archivedPages, conversation, openTranscriptEngine, staticReader, type Turn } from './helpers/transcript-archive.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -126,11 +128,20 @@ describe('a value after a password label is hidden there only', () => {
   });
   test('a generated password is still hidden wherever the chat repeats it', () => {
     for (const value of [['Xk29fjQ2', 'mmzPq81'].join(''), ['Tr0ub4', 'dor&3x'].join(''), ['k7Qw-Zr2mX', 'b9_TtLc4V'].join(''), ['9f3a7c1e4b8d2056', 'a1f9e3c7b2d48019'].join(''),
-      ['9F3A7C1E4B8D2056', 'A1F9E3C7B2D48019'].join(''), '550e8400-e29b-41d4-a716-446655440000', ['K7Q2M9X4P8', 'V3N6W1R5T2'].join(''), ['k7q2m9x4p8', 'v3n6w1r5t2'].join(''), 'kafWep-3jyqsy-xozvuw', 'kafwep-jyqsy3-Xozvuw', 'Vq8-tromble-Kestrel-57']) {
+      ['9F3A7C1E4B8D2056', 'A1F9E3C7B2D48019'].join(''), '550e8400-e29b-41d4-a716-446655440000', ['K7Q2M9X4P8', 'V3N6W1R5T2'].join(''), ['k7q2m9x4p8', 'v3n6w1r5t2'].join(''), 'kafWep-3jyqsy-xozvuw', 'kafwep-jyqsy3-Xozvuw', 'Vq8-tromble-Kestrel-57',
+      'mysecret1234!', 'KQWZXM-4829-1736-5028', 'k7-q2-m9-x4-p8-v3', 'kafWep-4829-xozVuw', 'xkQp-8492-mVzR', 'KQWZXM-4829-1736']) {
       for (const said of [`password: ${value}`, `login: alice-example / ${value}`, `SMTP_PASSWORD=${value}`, `| user | password |\n|---|---|\n| alice-example | ${value} |`]) {
         for (const text of redact([said, `retrying with ${value} now`], `staging ${value}`)) expect({ said, text, has: text.includes(value) }).toEqual({ said, text, has: false });
       }
     }
+  });
+  test('a password of letters with a sign behind them in a table, and one of digits, is still hidden wherever the chat repeats it', () => {
+    expect(redact([table('xKpqmVrt!'), 'retrying with xKpqmVrt! now'])).toEqual([table(MARK), `retrying with ${MARK} now`]);
+    for (const said of ['password: 3847-2910-5827-4910', table('3847-2910-5827-4910')]) expect(redact([said, 'retrying with 3847-2910-5827-4910 now']).join('\n')).not.toContain('3847-2910');
+  });
+  test('the same for short ones, for digits alone, and with a sign at the end', () => {
+    for (const [said, value] of [['passcode: 73918462', '73918462'], ['password: 4829-1736', '4829-1736'], ['password: "mysecret1234;"', 'mysecret1234;'], [table('xKpqmVrt;'), 'xKpqmVrt;'], ['password: mysecret1234?', 'mysecret1234'], ['credential_password:\nspringfield7', 'springfield7']] as const)
+      for (const text of redact([said, `retrying with ${value} now`], `staging ${value}`)) expect({ said, text, has: text.includes(value) }).toEqual({ said, text, has: false });
   });
   test('a key, a token and a bearer value are still hidden wherever the chat repeats them', () => {
     const value = ['q7Zk2mXb9T', 'tLc4VhN8sYd'].join('');
@@ -141,6 +152,14 @@ describe('a value after a password label is hidden there only', () => {
       expect(redact([said, `used ${word}`]).join('\n')).not.toContain(word);
     expect(redact([`the key is ${KEY}`, `token_${KEY}`]).join()).not.toContain(BODY);
   });
+  test('a label that names a token or secret as well hides a word-like value everywhere, wherever the value stands', () => {
+    for (const label of ['password_token', 'password_reset_token', 'secret_password']) for (const value of ['springfield7', 'myresettoken2026', 'mysecret2026'])
+      for (const said of [[`${label}: ${value}`], [`${label}:\n${value}`], [`${label}:`, value], ...(label === 'secret_password' ? [[`| ${label} | ${value} |`], [`| user | ${label} |\n|---|---|\n| alice-example | ${value} |`]] : [])])
+        for (const text of redact([...said, `used ${value} again`], `staging ${value}`)) expect({ said, text, has: text.includes(value) }).toEqual({ said, text, has: false });
+  });
+  test('a password in the next message is hidden there, and its word stays readable elsewhere', () => {
+    expect(redact(['password:', 'springfield7', 'The springfield7 office opens at nine.'])).toEqual(['password:', MARK, 'The springfield7 office opens at nine.']);
+  });
 });
 
 describe('a page that an earlier version saved with links hidden as keys', () => {
@@ -148,12 +167,13 @@ describe('a page that an earlier version saved with links hidden as keys', () =>
   const at = (minute: number) => `2026-12-08T10:0${minute}:00.000Z`;
   type Line = readonly [label: 'User' | 'Assistant', minute: number, text: string];
   /** The turns to write: the page's, with the chat as its file has it now. */
-  const again = (saved: readonly Line[], file: readonly Line[]) => {
-    const session = { meta: { harness: 'claude-code' as const, sessionId: 'links-before-0001', startedAt: at(0) }, messages: file.map(([label, minute, text]) => ({ role: label === 'User' ? 'user' as const : 'assistant' as const, timestamp: at(minute), text })) };
+  const again = (saved: readonly Line[], file: readonly Line[], { withheld, unread, undated }: { withheld?: number; unread?: 'place'; undated?: boolean } = {}) => {
+    const session: ParsedSession = { meta: { harness: 'claude-code' as const, sessionId: 'links-before-0001', startedAt: at(0) }, messages: file.map(([label, minute, text]) => ({ role: label === 'User' ? 'user' as const : 'assistant' as const, timestamp: undated ? '' : at(minute), text })) };
+    if (withheld !== undefined) session.messages[withheld] = withholdReply(session.messages[withheld]!);
     const redact = (one: ParsedSession) => redactSession(one, { userPatternsPath: '/nonexistent' });
     const plain = redact(session);
-    const turns = saved.map(([label, minute, text]) => ({ label, timestamp: at(minute), text }));
-    return (keepSavedTurns({ turns, ownerKnown: true, parts: 1 }, session, plain, redact)?.redacted ?? plain).session.messages.map(m => m.text);
+    const turns = saved.map(([label, minute, text]) => ({ label, timestamp: at(undated ? 0 : minute), text }));
+    return (keepSavedTurns({ turns, ownerKnown: true, parts: 1 }, session, plain, redact, unread ? { unread } : {})?.redacted ?? plain).session.messages.map(m => m.text);
   };
   const LINKED = 'Check https://example.com/pa-house-votes-on-the-new-budget';
   const MASKED = `Check https://example.com/${V}`;
@@ -175,6 +195,83 @@ describe('a page that an earlier version saved with links hidden as keys', () =>
   });
   test('a key and a link in one turn: the key stays hidden', () => {
     expect(again([['User', 0, `${V} and ${MASKED}`], ['User', 1, 'Only here']], [['User', 0, `${KEY} and ${LINKED}`]])).toEqual([`${V} and ${LINKED}`, 'Only here']);
+  });
+
+  const WPA = 'Check wpa-supplicant-configuration-file.conf for the wifi config.';
+  const SAID = `VOYAGE_API_KEY=${KEY}`, HID = `VOYAGE_API_KEY=${V}`;
+  test('links and names that the page shows stay when the chat has lost the message or withholds the reply', () => {
+    for (const shown of [WPA, LINKED, `${LINKED} and ${WPA}`]) {
+      const page: Line[] = [['User', 0, HID], ['Assistant', 1, shown], ['User', 2, 'Got it.']];
+      expect(again(page, [['User', 0, SAID], ['User', 2, 'Got it.']])).toEqual([HID, shown, 'Got it.']);
+      expect(again(page, [['User', 0, SAID], ['Assistant', 1, shown], ['User', 2, 'Got it.']], { withheld: 1 })).toEqual([HID, shown, 'Got it.']);
+      expect(again([...page, ['User', 3, MASKED]], [['User', 0, SAID], ['User', 2, 'Got it.'], ['User', 3, LINKED]])).toEqual([HID, shown, 'Got it.', LINKED]);
+    }
+  });
+  test('a login address an earlier version hid stays hidden beside a link or a name with pa- in it', () => {
+    const mark = '<REDACTED:user-pattern>';
+    for (const shown of ['wpa-supplicant-configuration-file.conf', 'pa-house-votes-on-the-new-budget'])
+      expect(again([['User', 0, HID], ['User', 1, `Account ${mark} uses ${shown}`]], [['User', 0, SAID], ['User', 1, `Account alice-example@example.com uses ${shown}`]], { unread: 'place' })).toEqual([HID, `Account ${mark} uses ${shown}`]);
+    expect(again([['User', 0, HID], ['User', 1, `Account ${mark} uses ${V}`]], [['User', 0, SAID], ['User', 1, 'Account alice-example@example.com uses pa-house-votes-on-the-new-budget']], { unread: 'place' })).toEqual([HID, `Account ${mark} uses pa-house-votes-on-the-new-budget`]);
+    const address = 'alice@tampa-bay-buccaneers-season-schedule.com';
+    const got = again([['User', 0, HID], ['User', 1, `login: ${mark} / ${MARK}`], ['User', 2, `Signed in as ${mark}.`]], [['User', 0, SAID], ['User', 2, `Signed in as ${address}.`]]);
+    expect(got).toEqual([HID, `login: ${mark} / ${MARK}`, `Signed in as ${mark}.`]);
+  });
+  test('a turn with such an address and a hidden link is there once', () => {
+    expect(again([['User', 0, `Email <REDACTED:user-pattern> about https://example.com/${V}`]], [['User', 0, 'Email alice@tampa-bay-buccaneers-season-schedule.com about https://example.com/pa-house-votes-on-the-new-budget']]))
+      .toEqual(['Email alice@tampa-bay-buccaneers-season-schedule.com about https://example.com/pa-house-votes-on-the-new-budget']);
+  });
+  test('a login address whose own name has pa- in it stays hidden, and so does the turn that was hidden around it', () => {
+    const mark = '<REDACTED:user-pattern>';
+    expect(again([['User', 0, `Account ${mark} signed in.`]], [['User', 0, 'Account alice@pa-house-votes-on-the-new-budget.com signed in.']], { unread: 'place' })).toEqual([`Account ${mark} signed in.`]);
+    for (const address of ['alice@pa-house-votes-on-the-new-budget.com', 'pa-house-votes-on-the-new-budget@example.com']) for (const link of [LINKED, 'Thanks.'])
+      expect(again([['User', 0, `Write to ${address.replace('pa-house-votes-on-the-new-budget', V)}. ${link.replace(LINKED, MASKED)}`]], [['User', 0, `Write to ${address}. ${link}`]])).toEqual([`Write to ${address}. ${link}`]);
+  });
+  test('a long message whose hidden link stands in a later block is there once', () => {
+    const filler = Array.from({ length: 900 }, (_, n) => `Line ${n} of the long message about the garden plan.`).join('\n');
+    const whole = `${filler}\n${LINKED}\nThe end.`;
+    const cut = filler.indexOf('Line 300 ');
+    const second = filler.indexOf('Line 600 ');
+    const blocks = [filler.slice(0, cut), filler.slice(cut, second), `${filler.slice(second)}\n${MASKED}\nThe end.`].map((text): Line => ['User', 0, text.trimEnd()]);
+    expect(again(blocks, [['User', 0, whole], ['Assistant', 1, 'Read it.']])).toEqual([whole, 'Read it.']);
+  });
+  test('a turn with a hidden address, one it shows and a hidden link is there once', () => {
+    const text = (address: string, link: string) => `From bob-example@example.com: secret ${address} read https://news.example.com/2026/${link}`;
+    const got = again([['User', 0, text('<REDACTED:user-pattern>', V)]], [['User', 0, text('alice-example@example.com', 'pa-house-votes-on-the-new-budget')]]);
+    expect(got).toHaveLength(1);
+    expect(got[0]).toContain('pa-house-votes-on-the-new-budget');
+  });
+  test('a turn does not get the link of another turn that shows its own', () => {
+    const text = (link: string) => `Email bob-example@example.com about https://news.example.com/2026/${link}`;
+    const page: Line[] = [['User', 0, text('pa-house-votes-on-the-new-budget')], ['Assistant', 0, 'Thanks, saved that.'], ['User', 0, text(V)]];
+    expect(again(page, [page[0]!])).toEqual(page.map(turn => turn[2]));
+    for (const [shown, other] of [['pa-house-votes-on-the-new-budget', 'pa-senate-votes-on-the-old-budget']]) expect(again([['User', 0, text(shown!)]], [['User', 0, text(other!)]]).sort()).toEqual([text(shown!), text(other!)].sort());
+  });
+  test('words an earlier version hid in the whole chat come back once, in a chat without times too', () => {
+    const file: Line[] = [['User', 0, 'POSTGRES_PASSWORD: postgres'], ['Assistant', 1, 'The postgres container is up.'], ['User', 2, 'And postgres again?']];
+    const page = file.map(([label, minute, text]): Line => [label, minute, text.replaceAll('postgres', MARK)]);
+    const now = [`POSTGRES_PASSWORD: ${MARK}`, file[1]![2], file[2]![2]];
+    for (const undated of [false, true]) {
+      expect(again(page, file, { undated })).toEqual(now);
+      expect(again(page.slice(0, 2), file, { undated })).toEqual(now);
+      expect(again(page, [...file, ['Assistant', 3, 'postgres --version']], { undated })).toEqual([...now, 'postgres --version']);
+    }
+    expect(again(page, [file[0]!, file[2]!])).toEqual([now[0]!, page[1]![2], now[2]!]);
+  });
+  test('two turns that differ only in an address they show are not taken for each other', () => {
+    expect(again([['User', 0, `Email bob-example@example.com about ${MASKED}`]], [['User', 0, `Email alice-example@example.com about ${LINKED}`]]).sort())
+      .toEqual([`Email alice-example@example.com about ${LINKED}`, `Email bob-example@example.com about ${MASKED}`]);
+  });
+  test('a turn the chat took back goes, with its link hidden too', () => {
+    const session: ParsedSession = { meta: { harness: 'claude-code', sessionId: 'links-before-0002', startedAt: at(0) }, messages: [{ role: 'user', timestamp: at(0), text: 'Hello' }] };
+    setFilteredMessages(session, [{ role: 'assistant', timestamp: at(1), text: LINKED }]);
+    const redact = (one: ParsedSession) => redactSession(one, { userPatternsPath: '/nonexistent' });
+    const kept = keepSavedTurns({ turns: [{ label: 'User', timestamp: at(0), text: 'Hello' }, { label: 'Assistant', timestamp: at(1), text: MASKED }, { label: 'User', timestamp: at(2), text: 'Only here' }], ownerKnown: true, parts: 1 }, session, redact(session), redact);
+    expect(kept?.redacted.session.messages.map(m => m.text)).toEqual(['Hello', 'Only here']);
+  });
+  test('a note below a turn stays, where the turn names a file with pa- in it beside a hidden link', () => {
+    const turn = { label: 'User', timestamp: at(0) };
+    const said = 'Check wpa-supplicant-configuration-file.conf\nRead https://example.com/';
+    expect(withoutAddedText({ edited: true, turns: [{ ...turn, text: `${said}${V}\nMy note about the garden.` }] }, [{ ...turn, text: `${said}pa-house-votes-on-the-new-budget` }], {})).toEqual([{ ...turn, text: `${said}${V}` }]);
   });
 });
 
@@ -263,6 +360,19 @@ for (const backend of testBackends()) describe(`[${backend}] saved chats`, () =>
         const text = (await pagesOf(source)).map(p => p.body).join('\n');
         for (const words of ['My note about the garden.', LINKED, 'Thank you for both.']) expect(text.split(words)).toHaveLength(2);
         expect(text).not.toContain('<REDACTED:');
+      }
+    }, 120_000);
+
+    test(`${name}: a note below a turn whose words an earlier version hid stays, and the words come back`, async () => {
+      await savedBefore(save, TURNS.slice(0, 2), source, /postgres/, 'labeled_credential');
+      const [page] = await pagesOf(source);
+      const noted = page!.body.replace(/( --version\.)/, '$1\nMy note about the container.');
+      expect(noted).not.toBe(page!.body);
+      await engine.putPage(page!.slug, { ...(await engine.getPage(page!.slug, { sourceId: source }))!, compiled_truth: noted }, { sourceId: source });
+      for (let run = 0; run < 2; run++) {
+        await save([...TURNS.slice(0, 2), ['user', at(2), 'The postgres volume is safe.']]);
+        const text = (await pagesOf(source)).map(p => p.body).join('\n');
+        for (const words of ['My note about the container.', TALK, 'The postgres volume is safe.', 'image: postgres:16', '<REDACTED:']) expect(text.split(words)).toHaveLength(2);
       }
     }, 120_000);
 

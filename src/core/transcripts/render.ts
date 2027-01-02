@@ -129,6 +129,8 @@ export interface RedactedSession {
   imperativeFlags?: readonly boolean[];
   /** Session-wide claimed secret echo dictionary from redactSession, reused for metadata redaction. */
   echoValues?: EchoDictionary;
+  /** What stood after a password label and can be words: earlier versions hid it in the whole session (#13618). */
+  besideLabel?: EchoDictionary;
   /** The logins with the shape of an address that some text of the session gives away. */
   logins?: ReadonlySet<string>;
   /** Per message: where the secrets stood in its text (well-formed, `sanitizeForJsonb`). User patterns are not listed. */
@@ -244,7 +246,7 @@ export function redactSession(
   const patterns = opts.patterns ?? loadImportRedactionPatterns(opts.userPatternsPath);
   let redactionCount = 0;
   let imperativesFlagged = 0;
-  const echoValues: EchoDictionary = new Map();
+  const [echoValues, besideLabel]: [EchoDictionary, EchoDictionary] = [new Map(), new Map()];
 
   const plans: RedactionPlan[] = [];
   /** What the message before each says about it: `pw:`, and then the password alone. */
@@ -256,7 +258,7 @@ export function redactSession(
     // TRANSCRIPT_LANE_SCAN_OPTS: transcripts opt into the assignment
     // heuristic, the labeled-credential detector and the transcript-only
     // rules (see doc comment above); the shared scanner keeps all off by default.
-    const planned = planRedaction(sanitizeForJsonb(text), { ...TRANSCRIPT_LANE_SCAN_OPTS, leadingDangling, echoValues });
+    const planned = planRedaction(sanitizeForJsonb(text), { ...TRANSCRIPT_LANE_SCAN_OPTS, leadingDangling, echoValues, besideLabel });
     plans.push(planned);
     return planned;
   };
@@ -343,7 +345,7 @@ export function redactSession(
     meta.raw = raw;
   }
 
-  return { session: { meta, messages }, redactionCount, imperativesFlagged, imperativeFlags, spans, logins, ...(echoValues.size ? { echoValues } : {}) };
+  return { session: { meta, messages }, redactionCount, imperativesFlagged, imperativeFlags, spans, logins, ...(echoValues.size ? { echoValues } : {}), ...(besideLabel.size ? { besideLabel } : {}) };
 }
 
 // ── Rendering ────────────────────────────────────────────────────────────────
