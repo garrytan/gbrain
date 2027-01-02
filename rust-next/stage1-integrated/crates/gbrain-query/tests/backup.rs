@@ -1113,6 +1113,10 @@ fn files_beside_the_store_go_on_from_the_living_brain() {
     write("chats.names", "team one\n");
     write("chats.json", r#"{"off":false,"timezone":"UTC","reached":"2026-11-10","last":{"saved":1}}"#);
     write("google/team.json", r#"{"config":{"g_account":"a@example.com"},"gmail":{"history":"5"},"waiting":[]}"#);
+    write("collectors/team.json", r#"{"settings":{}}"#);
+    write("collectors/team.state", r#"{"reached":5}"#);
+    write("collectors/team.items", "one\n");
+    write("collectors/account.lock", "1\n");
     said(d, &["backup", "brain", "--to", "kept"]);
 
     for (slug, parts) in [("two", 1), ("three", 1), ("four", 2), ("four-p2", 2), ("five", 2), ("five-p2", 2)] {
@@ -1127,6 +1131,12 @@ fn files_beside_the_store_go_on_from_the_living_brain() {
     write("google/news.json", r#"{"config":{"g_account":"b@example.com"},"gmail":{"history":"7"}}"#);
     write("google/since.json", "{}");
     write("google/team.json", r#"{"config":{"g_account":"a@example.com","g_history_days":30},"redact_credentials":true,"gmail":{"history":"9"},"waiting":[1]}"#);
+    write("collectors/team.json", r#"{"settings":{"start":"2026"}}"#);
+    write("collectors/team.state", r#"{"reached":9}"#);
+    write("collectors/team.items", "one\ntwo\n");
+    for name in ["collectors/news.json", "collectors/news.state", "collectors/news.items", "collectors/since.json", "collectors/since.state"] {
+        write(name, "{}");
+    }
     drop(running);
     said(d, &["restore", "brain", "--from", "kept", "--replace"]);
     assert_eq!(["one", "old", "two"].map(|n| read(&format!("chats.redacted/{n}.json"))), [r#"{"seen":2}"#, r#"{"seen":1}"#, r#"{"seen":1}"#]);
@@ -1136,7 +1146,12 @@ fn files_beside_the_store_go_on_from_the_living_brain() {
     assert_eq!(json_of("google/team.json"), json!({ "config": { "g_account": "a@example.com", "g_history_days": 30 }, "redact_credentials": true, "gmail": { "history": "5" }, "waiting": [] }));
     // What was linked since reads everything again, and a source that the backup doesn't have stays away.
     assert_eq!((json_of("google/news.json"), d.join("brain/google/since.json").exists()), (json!({ "config": { "g_account": "b@example.com" } }), false));
-    for name in ["chats.redacted/one.json", "chats.names", "chats.json", "google/team.json", "google/news.json"] {
+    // How far it was read is from the backup. Which page is which item's is from the brain that lives, so no item gets a second page.
+    assert_eq!(["json", "state", "items"].map(|end| read(&format!("collectors/team.{end}"))), [r#"{"settings":{"start":"2026"}}"#, r#"{"reached":5}"#, "one\ntwo\n"]);
+    let mut all: Vec<_> = std::fs::read_dir(d.join("brain/collectors")).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
+    all.sort();
+    assert_eq!(all, ["news.items", "news.json", "team.items", "team.json", "team.state"]);
+    for name in ["chats.redacted/one.json", "chats.names", "chats.json", "google/team.json", "google/news.json", "collectors/team.json", "collectors/team.items"] {
         assert_eq!(std::fs::metadata(d.join("brain").join(name)).unwrap().permissions().mode() & 0o077, 0, "{name}");
     }
 

@@ -244,6 +244,31 @@ describe.skipIf(!PROGRAM)('collectors on the rust-next engine', () => {
     expect(Object.keys(await pages(again)).sort()).toEqual(['posts/1', 'posts/2']);
   }, 60_000);
 
+  test('a page that was saved without its header is still the item\'s', async () => {
+    const day = (n: number, text: string): CollectorAddition => ({ item: 'day', path: 'posts/day.md', head: pageOf('day', '').markdown, text, requestId: `5f0c7a52-6a0e-4b57-9a55-0c0f2b1a7e0${n}`, private: true });
+    await store.withAccount(source, async run => {
+      for (const item of ['1', '2']) await run.savePage(pageOf(item, `Text ${item}.`, { part: 'all' }));
+      await run.addText(day(1, 'At noon.'));
+    });
+    for (const [slug, text] of [['posts/1', 'Text 1.'], ['posts/2', 'Text 2.'], ['posts/day', 'At noon.']] as const)
+      await mine(source, 'put_page', { slug, content: `${text}\n\nA note of mine.\n`, expected_revision: (await get(source, slug)).revision, allow_shrink: true });
+    expect((await get(source, 'posts/1')).content).not.toContain('collector_item');
+    await store.withAccount(source, async run => {
+      expect(await run.page('1')).toContain('Text 1.');
+      expect(await run.page('1')).not.toContain('A note of mine.');
+      expect(await run.savePage(pageOf('1', 'Text 1, and more.', { part: 'all' }))).toEqual({ status: 'saved', slug: 'posts/1' });
+      expect(await run.deletePage('2', 'service_deleted')).toEqual({ status: 'deleted', slug: 'posts/2' });
+      expect(await run.deletePage('2', 'service_deleted')).toEqual({ status: 'absent' });
+      expect(await run.addText(day(2, 'At one.'))).toEqual({ status: 'saved', slug: 'posts/day' });
+    });
+    const left = await pages(source);
+    expect(Object.keys(left).sort()).toEqual(['posts/1', 'posts/day']);
+    expect(left['posts/1']).toContain('Text 1, and more.');
+    expect(left['posts/1']).toContain('collector_item');
+    expect(left['posts/1']!.split('A note of mine.')).toHaveLength(2);
+    expect(left['posts/day']).toMatch(/At noon\.[^]*A note of mine\.[^]*At one\./);
+  }, 60_000);
+
   test('a run that waits for the same account says so', async () => {
     const lock = await acquirePageLock(collectorLockName(source.account), { lockRoot: files });
     try { expect((await store.withAccount(source, async () => {})).stopped?.reason).toBe('busy'); } finally { await lock!.release(); }

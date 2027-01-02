@@ -8,6 +8,7 @@ import { getCliOptions } from '../core/cli-options.ts';
 import { writeStdoutFinal } from '../core/cli-force-exit.ts';
 import { OperationError } from '../core/ops/contract.ts';
 import { maybeDelegateLocalAdministration } from '../core/persistence/local-client.ts';
+import { isRustNext } from '../core/rust-next/kind.ts';
 import { isValidSourceId } from '../core/source-id.ts';
 
 const OWN_FLAGS = ['kind', 'name', 'json', 'dry-run'];
@@ -46,7 +47,7 @@ export async function collectorAddHelp(service: string, collectors: Collectors =
 }
 
 /** Asks the service first, so a wrong key or flag makes nothing. Then the process that holds the brain makes the source, or this one. */
-export async function runCollectorAdd(service: string, args: readonly string[], config: GBrainConfig, getEngine: () => Promise<BrainEngine>, collectors: Collectors = COLLECTORS,
+export async function runCollectorAdd(service: string, args: readonly string[], config: GBrainConfig, getEngine?: () => Promise<BrainEngine>, collectors: Collectors = COLLECTORS,
   out: (text: string) => Promise<void> = writeStdoutFinal): Promise<void> {
   const { everyMinutes } = collectors[service]!;
   const setup = await setupOf(service, collectors);
@@ -56,9 +57,13 @@ export async function runCollectorAdd(service: string, args: readonly string[], 
   const shown = { id, kind: service, account: spec.account, owner_only: spec.ownerOnly };
   const say = (result: Record<string, unknown>, text: string) => out(json ? `${JSON.stringify(result, null, 2)}\n` : `${text}\n`);
   if (dryRun) return say({ dry_run: true, ...shown, settings: spec.settings ?? {} }, `Dry run: the source ${id} would read the ${who}. Nothing was made.`);
-  const delegated = await maybeDelegateLocalAdministration('collector_add', { spec }, config, { timeoutMs: getCliOptions().timeoutMs ?? undefined });
-  const { source, created, changed } = delegated.handled ? delegated.result as unknown as CollectorAdded
-    : await (await import('../core/connectors/collector-add.ts')).addCollectorSource(await getEngine(), spec);
+  const make = async (): Promise<CollectorAdded> => {
+    const { addCollectorSource, addToStore } = await import('../core/connectors/collector-add.ts');
+    if (isRustNext(config)) return addToStore(new (await import('../cli/rust-next/collector-store.ts')).RustCollectorStore(config), spec);
+    const delegated = await maybeDelegateLocalAdministration('collector_add', { spec }, config, { timeoutMs: getCliOptions().timeoutMs ?? undefined });
+    return delegated.handled ? delegated.result as unknown as CollectorAdded : addCollectorSource(await getEngine!(), spec);
+  };
+  const { source, created, changed } = await make();
   await say({ ...shown, owner_only: source.ownerOnly, settings: source.settings, created, changed },
     `${created ? `The source ${id} reads the ${who}.` : changed ? `The source ${id} has the new settings.` : `The source ${id} is there already, with these settings.`}
   Now: gbrain sync --source ${id}

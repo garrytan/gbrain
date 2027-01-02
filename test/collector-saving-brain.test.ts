@@ -124,6 +124,31 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
       expect(left['notes/about-2']).toContain('My notes on two.');
     });
 
+    test('a page that was saved without its header is still the item\'s', async () => {
+      const { store, source } = await open();
+      await store.withAccount(source, async run => {
+        for (const item of ['1', '2', '3']) await run.savePage(pageOf(item, `Text ${item}.`, { part: 'all' }));
+        await run.addText({ item: 'day', path: 'posts/day.md', head: pageOf('day', '').markdown, text: 'At noon.', requestId: '5f0c7a52-6a0e-4b57-9a55-0c0f2b1a7e01', private: true });
+      });
+      for (const [slug, text] of [['posts/1', 'Text 1.'], ['posts/2', 'Text 2.'], ['posts/day', 'At noon.']] as const)
+        await write(source, 'put_page', { slug, content: `${text}\n\nA note of mine.\n`, expected_revision: (await engine.readPageSnapshot(slug, { sourceId: source.id }))!.revision, allow_shrink: true });
+      expect((await header(source, 'posts/1'))?.collector_item).toBeUndefined();
+      await store.withAccount(source, async run => {
+        expect(await run.page('1')).toContain('Text 1.');
+        expect(await run.page('1')).not.toContain('A note of mine.');
+        expect(await run.savePage(pageOf('1', 'Text 1, and more.', { part: 'all' }))).toMatchObject({ status: 'saved', slug: 'posts/1' });
+        expect(await run.deletePage('2', 'service_deleted')).toMatchObject({ slug: 'posts/2' });
+        expect(await run.deletePage('2', 'service_deleted')).toEqual({ status: 'absent' });
+        expect(await run.addText({ item: 'day', path: 'posts/day.md', head: pageOf('day', '').markdown, text: 'At one.', requestId: '5f0c7a52-6a0e-4b57-9a55-0c0f2b1a7e02', private: true })).toMatchObject({ status: 'saved', slug: 'posts/day' });
+      });
+      const left = await pages(source);
+      expect(Object.keys(left).sort()).toEqual(['posts/1', 'posts/3', 'posts/day']);
+      expect(left['posts/1']).toContain('Text 1, and more.');
+      expect(left['posts/1']!.split('A note of mine.')).toHaveLength(2);
+      expect(left['posts/day']).toMatch(/At noon\.[^]*A note of mine\.[^]*At one\./);
+      expect(await header(source, 'posts/1')).toMatchObject({ collector_item: '1', collector_part: 'all', visibility: 'private' });
+    });
+
     test('a page whose path has capitals is deleted too', async () => {
       const { store, source } = await open();
       await store.withAccount(source, async run => { await run.savePage(pageOf('1', 'One.', { path: 'posts/CGENERAL01/One.md' })); });

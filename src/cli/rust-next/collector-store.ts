@@ -277,7 +277,8 @@ class RustRun {
   /** What is under this name is the item's. */
   private isOf(page: StoredPage, item: string, slug?: string): boolean {
     const { collector_item, ingested_via } = parseMarkdown(page.content).frontmatter;
-    return collector_item === item && (page.slug === slug || ingested_via === VIA);
+    // Saved without its header, as an agent may do, a page names no item any more.
+    return collector_item === undefined ? this.items.all.get(item)?.slug === page.slug : collector_item === item && (page.slug === slug || ingested_via === VIA);
   }
   /** The page the collector made for the item, or has there still, deleted. */
   private async ownPage(item: string): Promise<StoredPage | null> {
@@ -372,7 +373,7 @@ class RustRun {
         await this.write('restore_page', { slug: page.slug });
         restored = true;
         page = await this.get(page.slug);
-        if (!page || page.deleted) throw new OperationError('write_failed', `The deleted page ${slug} didn't come back.`, 'It is tried again with the next run.');
+        if (!page || page.deleted) throw new OperationError('internal_error', `The deleted page ${slug} didn't come back.`, 'It is tried again with the next run.');
       }
       const { text, made } = await next(page);
       const name = page?.slug ?? slug;

@@ -38,7 +38,7 @@ import { connectorDbCursorKey, readConnectorDbCursor, writeConnectorDbCursor } f
 import { classifyConnectorError } from './item-holds.ts';
 import { writeHeldRetryPointer } from './item-holds-store.ts';
 import { storedConnectorPage } from './fence-carry.ts';
-import { pagesNamingItem } from './owner-labels.ts';
+import { connectorOriginSql, type NamingPage, pagesNamingItem } from './owner-labels.ts';
 import { purgedPageOfItem } from './purged-item.ts';
 import {
   CollectorAccountTakenError, collectorStopOf, CollectorStoppedError, pageProblem, putAside,
@@ -55,6 +55,7 @@ const LOST: CollectorStop = { reason: 'lock_lost', message: 'Another run took ov
 
 type RunOptions = Omit<SyncOpts, 'signal' | 'sourceId'>;
 type Work = (run: CollectorRun) => Promise<CollectorEnd | void>;
+type ItemPage = Pick<NamingPage, 'slug' | 'source_path' | 'live'> & { headless?: true };
 interface SourceRow { id: string; incarnation: string; archived: boolean; config: Record<string, unknown> }
 interface Aside extends AsideItem { /** The write that failed on a managed brain. */ requestId?: string }
 interface State { version: 1; source_id: string; incarnation: string; aside: Aside[]; last_run: CollectorRunResult | null; last_good_at: number | null }
@@ -196,6 +197,8 @@ class BrainRun {
   /** One call at a time, whatever a collector sends at once. */
   private last: Promise<unknown> = Promise.resolve();
   private over = false;
+  /** By item, as at the first question for an item without a page. */
+  private headless: Map<string, ItemPage> | undefined;
 
   constructor(private readonly engine: BrainEngine, private readonly row: SourceRow, private readonly source: CollectorSource, private readonly lock: DbLockHandle,
     private readonly managed: ManagedConnectorSync | null, private readonly options: RunOptions, signals: AbortSignal[], private readonly outcome: CollectorRunOutcome) {
@@ -393,7 +396,7 @@ class BrainRun {
     if (managed?.pendingSlugs().has(wanted)) await this.landed();
     return this.attempt(page, wanted, async (): Promise<PageSaved> => {
       if (await purgedPageOfItem(engine, id, markdown, wanted)) { this.forget(page.item); return { status: 'removed_by_owner' }; }
-      const own = (await pagesNamingItem(engine, id, 'collector_item', page.item)).filter(known => known.own);
+      const own = await this.pagesOf(page.item);
       const there = own.find(known => known.live) ?? own[0];
       const path = there ? pathOf(there) : page.path;
       const slug = slugifyPath(path);
@@ -404,7 +407,7 @@ class BrainRun {
       if (managed) {
         const failed = this.aside.get(page.item)?.requestId;
         if (failed) await writeHeldRetryPointer(engine, id, failed);
-        const done = await managed.importMarkdown(path, markdown, page.item);
+        const done = await managed.importMarkdown(path, markdown, page.item, there?.headless);
         if (done.purged) { this.forget(page.item); return { status: 'removed_by_owner' }; }
         if (done.status === 'imported') {
           summary.chunksCreated += done.chunks;
@@ -453,7 +456,7 @@ class BrainRun {
       return { status: 'unchanged', slug: page?.slug ?? slugifyPath(of.path) };
     }
     const made = !page;
-    const deleted = made ? (await pagesNamingItem(this.engine, this.row.id, 'collector_item', of.item)).find(known => known.own) : undefined;
+    const deleted = made ? (await this.pagesOf(of.item))[0] : undefined;
     if (deleted) return { status: 'deleted', slug: deleted.slug };
     if (!page || of.private && !await this.isPrivate(page.slug)) {
       const saved = await this.savePage({ ...of, markdown: page ? (await this.page(of.item))! : head });
@@ -489,8 +492,19 @@ class BrainRun {
     return (await this.engine.executeRaw(`SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL AND frontmatter->>'visibility' = 'private'`, [this.row.id, slug])).length > 0;
   }
 
+  /** The pages that were made for an item, deleted ones too. One that was saved without its header, as an agent may do, names no item any more: its versions do. */
+  private async pagesOf(item: string): Promise<Array<ItemPage>> {
+    const own = (await pagesNamingItem(this.engine, this.row.id, 'collector_item', item)).filter(page => page.own);
+    if (own.some(page => page.live)) return own;
+    this.headless ??= new Map((await this.engine.executeRaw<{ slug: string; source_path: string | null; item: string }>(`SELECT p.slug, p.source_path, first.item FROM pages p,
+      LATERAL (SELECT v.frontmatter->>'collector_item' AS item, ${connectorOriginSql('v')} AS by_connector FROM page_versions v WHERE v.page_id=p.id AND v.frontmatter->>'collector_item' IS NOT NULL ORDER BY v.id LIMIT 1) first
+      WHERE p.source_id=$1 AND p.deleted_at IS NULL AND p.frontmatter->>'collector_item' IS NULL AND first.by_connector ORDER BY p.id DESC`, [this.row.id])).map(({ item, ...page }) => [item, { ...page, live: true, headless: true }]));
+    const without = this.headless.get(item);
+    return without ? [without, ...own] : own;
+  }
+
   private async ownPage(item: string): Promise<{ slug: string; source_path: string | null } | undefined> {
-    const find = async () => (await pagesNamingItem(this.engine, this.row.id, 'collector_item', item)).find(page => page.own && page.live);
+    const find = async () => (await this.pagesOf(item)).find(page => page.live);
     const page = await find();
     if (page && !this.managed?.pendingSlugs().has(page.slug)) return page;
     await this.landed();
@@ -516,6 +530,7 @@ class BrainRun {
     const { slug } = page;
     return this.attempt({ item }, slug, async (): Promise<PageDeleted> => {
       await deleteConnectorPage(this.ctx, pathOf(page), '', `the item was deleted at ${this.source.account.service}`);
+      this.headless?.delete(item);
       if (this.managed?.pendingSlugs().has(slug)) { this.open.set(item, { slug }); return { status: 'pending', slug }; }
       this.forget(item);
       this.outcome.result.deleted++;

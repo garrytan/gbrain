@@ -45,7 +45,7 @@ const HELP = `Usage: gbrain autopilot [--interval <seconds>]
        gbrain autopilot --status [--json] | pause [--reason <text>] | resume
 
 Keeps the brain up to date: every five minutes, or every --interval seconds, it runs \`gbrain sync\`, which takes in what is new in your
-folders and at Google and has it embedded. Once an hour it saves your chats, when \`gbrain transcripts archive on\` was run, and brings in
+folders, at Google and at the services you added, and has it embedded. Once an hour it saves your chats, when \`gbrain transcripts archive on\` was run, and brings in
 keys that changed in 1Password, when it is connected. Once a day it backs up the whole brain and keeps the last seven
 (\`gbrain engine backup --help\`).
 --install starts it with the machine. While it runs, the engine stays open, so questions don't wait for it. That takes about 0.2 GB of

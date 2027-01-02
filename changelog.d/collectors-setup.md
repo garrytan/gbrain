@@ -6,5 +6,3 @@
 
 ### Fixed
 - `gbrain sync --source <id>` works for a source that a connector fills (Google, iMessage, meetings and the others) while `gbrain serve` holds a PGLite brain. Until now it was refused as if the source had lost its checkout.
-
-On the Rust engine the command says that such sources aren't there yet; that follows in its own change.

@@ -12,6 +12,7 @@ import { keptFilesNotice, keptOrNone, sweepKeptFilesOfRustNext } from '../../cor
 import { collectorToAdd } from '../../core/connectors/collectors.ts';
 import { opError } from '../../core/ops/contract.ts';
 import { parseGoogleSourceConfig } from '../../core/google/source-config.ts';
+import { collectorSources } from '../../core/rust-next/collector-settings.ts';
 import { configThere, googleSettings, lacksHere, notAddedYet, refusedHere } from '../../core/rust-next/google-settings.ts';
 import { rustNextRefusal } from '../../core/rust-next/refusal.ts';
 import { isValidSourceId } from '../../core/source-id.ts';
@@ -19,6 +20,7 @@ import { resolveSourceIdEngineFree } from '../../core/source-resolver.ts';
 import { execFileSync } from '../../core/spawn.ts';
 import { ask, rustNextConfig, type RustNextConfig } from './client.ts';
 import { embedLater } from './embed.ts';
+import { type CollectorRan, collectorLines, collectorStands, syncCollector } from './collectors.ts';
 import { googleLines, googleSources, syncGoogle } from './google.ts';
 
 interface Health {
@@ -42,6 +44,7 @@ const HELP = `Usage: gbrain sources <command>
       [--calendar-id <id>] [--contacts-dir <dir>] [--access vault|command|env] [--redact-credentials] [--federated] [--json]
                                     Pages from a Google account you connected with \`gbrain google connect\`. \`gbrain sync\`
                                     keeps them up to date. The same command again changes these settings.
+  add <id> --kind <service> --help  For a service that gbrain reads by itself: what its source takes
   archive <id> | restore <id>       Hide a source from every search, or show it again. Its files and pages stay
   federate <id> | unfederate <id>   Let everybody in the brain read what isn't private in it, or keep it to you
   attach <id> | detach | current    The source that commands in this folder use
@@ -56,6 +59,9 @@ engine also looks by itself.
 
 A Google source reads what is new in Gmail, contacts and calendar first. --full asks for everything again, and deletes the pages of
 what is no longer there.
+
+A source of another service is read as often as that service says, and at once when you name it with --source. --full reads it from the
+start, and deletes nothing that the service doesn't say is gone.
 
 This is the opt-in rust-next engine.
 `;
@@ -131,13 +137,14 @@ async function status(config: RustNextConfig, args: string[]) {
   if (word && sources.length === 0) throw opError('unknown_source', `There is no source ${word}.`, '`gbrain sources list` shows them.');
   const known = sources.map(s => ({ ...s, uncommitted_pages: s.path && existsSync(s.path) ? uncommitted(s.path) : 0 }));
   if (json) {
-    await writeJsonDocument(JSON.stringify({ schema_version: 1, sources: known.map(({ id, path, pages, open, ...s }) => ({ source_id: id, local_path: path ?? null, page_count: pages, federated: open, ...s })) }, null, 2));
+    await writeJsonDocument(JSON.stringify({ schema_version: 1, sources: known.map(({ id, path, pages, open, ...s }) => ({ source_id: id, local_path: path ?? null, page_count: pages, federated: open, ...s, ...(collectorSources(config.dir, [{ id, archived: s.archived }]).length ? { collector: collectorStands(config.dir, id) } : {}) })) }, null, 2));
     return;
   }
   for (const s of known) {
     say(`${s.id}: ${plural(s.pages, 'page')}, ${whoReads(s)}, ${s.path ? `${s.path} (${s.branch}${s.commit ? ` at ${s.commit.slice(0, 12)}` : ''})` : 'no folder'}${s.path ? `, ${s.pushes ? 'pushed' : 'not pushed'}` : ''}`);
     for (const line of troubles(s)) say(`  ${line}`);
     if (googleSources(config.dir, [s]).length) for (const line of googleLines(googleSettings(config.dir, s.id)!.last)) say(`  ${line}`);
+    if (collectorSources(config.dir, [s]).length) for (const line of collectorLines(collectorStands(config.dir, s.id))) say(`  ${line}`);
     if (s.uncommitted_pages) say(`  not committed, so not read: ${plural(s.uncommitted_pages, 'page')}`);
   }
 }
@@ -243,7 +250,11 @@ export function onlyTheHost(what = '`gbrain sources` and `gbrain sync`') {
 
 export async function runRustNextSources(gbrain: GBrainConfig, args: string[]): Promise<void> {
   const [sub = 'list', ...rest] = args[0]?.startsWith('--') ? ['list', ...args] : args;
-  if (needsHelp(args) || sub === 'help') { process.stdout.write(HELP); return; }
+  if (needsHelp(args) || sub === 'help') {
+    const service = collectorToAdd(args);
+    process.stdout.write(service ? `${await (await import('../../commands/sources-add-collector.ts')).collectorAddHelp(service)}\n` : HELP);
+    return;
+  }
   onlyTheHost();
   if (sub === 'attach') return runAttach(rest, validId);
   if (sub === 'detach') return runDetach(rest);
@@ -252,7 +263,7 @@ export async function runRustNextSources(gbrain: GBrainConfig, args: string[]): 
   if (sub === 'list') return list(config, rest);
   if (sub === 'status') return status(config, rest);
   const collector = collectorToAdd(args);
-  if (collector) throw rustNextRefusal(`sources of the kind ${collector}`);
+  if (collector) return (await import('../../commands/sources-add-collector.ts')).runCollectorAdd(collector, args, gbrain);
   if (sub === 'add' && rest.some(a => a.split('=')[0] === '--kind')) return (await import('./google.ts')).addGoogle(config, rest, await all(config));
   if (sub === 'add') return add(gbrain, config, rest);
   if (['archive', 'restore', 'federate', 'unfederate'].includes(sub)) return change(config, sub, rest);
@@ -295,16 +306,18 @@ export async function runRustNextSync(gbrain: GBrainConfig, args: string[]): Pro
   const places = (await all(config)).filter(s => !source || s.id === source);
   const google = new Map<string, Awaited<ReturnType<typeof syncGoogle>>>();
   for (const s of googleSources(config.dir, places)) google.set(s.id, await syncGoogle(gbrain, config, s.id, s.path, flags.has('--full')));
+  const collected = new Map<string, CollectorRan>();
+  for (const s of collectorSources(config.dir, places)) collected.set(s.id, await syncCollector(gbrain, s.id, { full: flags.has('--full'), onlyWhenDue: !source && !flags.has('--full') }));
   await sweepKeptFilesOfRustNext((await all(config)).map(s => s.path));
   const synced = (await ask(config, { op: 'sync', ...(source ? { source } : {}), pull: !flags.has('--no-pull') })).synced as Synced[];
   if (!flags.has('--no-embed') && !flags.has('--no-auto-embed')) embedLater(gbrain);
   const paths = new Map((await all(config)).map(s => [s.id, s.path]));
-  const failed = synced.filter(s => s.error || Object.keys(google.get(s.source)?.errors ?? {}).length > 0).length;
+  const failed = synced.filter(s => s.error || Object.keys(google.get(s.source)?.errors ?? {}).length > 0 || collected.get(s.source)?.failed).length;
   const out = synced.map(({ source: id, changed, ...s }) => {
     const path = paths.get(id);
     return {
       source_id: id, name: id, status: s.error ? 'error' as const : 'ok' as const, ...(path ? { local_path: path } : {}),
-      ...(s.error ? {} : { sync_status: s.before === s.commit ? 'up_to_date' : s.before ? 'synced' : 'first_sync', modified: changed, uncommitted_pages: path ? uncommitted(path) : 0 }), ...s, ...(google.has(id) ? { google: google.get(id)! } : {}),
+      ...(s.error ? {} : { sync_status: s.before === s.commit ? 'up_to_date' : s.before ? 'synced' : 'first_sync', modified: changed, uncommitted_pages: path ? uncommitted(path) : 0 }), ...s, ...(google.has(id) ? { google: google.get(id)! } : {}), ...(collected.has(id) ? { collector: collected.get(id)! } : {}),
     };
   });
   const late = keptFilesNotice(keptOrNone(), false);
@@ -312,7 +325,7 @@ export async function runRustNextSync(gbrain: GBrainConfig, args: string[]): Pro
   // First, and each with its source: the timer keeps how it begins, and `gbrain doctor` shows that.
   const wrong = out.flatMap(s => [
     ...(s.error ? [`failed: ${s.error}`] : []), ...(s.not_pulled_because ? [`nothing taken in from its remote: ${s.not_pulled_because}`] : []),
-    ...Object.entries(s.google?.errors ?? {}).map(([what, why]) => `${what} failed: ${why}`),
+    ...Object.entries(s.google?.errors ?? {}).map(([what, why]) => `${what} failed: ${why}`), ...(s.collector?.failed ? [`${s.collector.service} failed: ${s.collector.failed}`] : []),
   ].map(why => `${s.name}: ${why}`));
   for (const why of wrong) note(why);
   for (const s of out) {
@@ -320,6 +333,7 @@ export async function runRustNextSync(gbrain: GBrainConfig, args: string[]): Pro
     if (s.error) continue;
     line(`${s.name}: ${s.sync_status === 'up_to_date' ? 'nothing new' : `${s.added} added, ${s.modified} changed, ${s.deleted} deleted`}`);
     if (s.google) for (const text of googleLines({ ...s.google, errors: {} })) line(`  ${text}`);
+    if (s.collector?.run && !s.collector.failed) for (const text of collectorLines(s.collector)) line(`  ${text}`);
     for (const why of troubles({ ...s, not_pushed_because: s.not_pushed_because === s.not_pulled_because ? null : s.not_pushed_because })) note(`  ${why}`);
     if (s.uncommitted_pages) note(`  not committed, so not read: ${plural(s.uncommitted_pages, 'page')}`);
   }

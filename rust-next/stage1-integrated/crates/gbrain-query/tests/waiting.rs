@@ -288,6 +288,32 @@ fn a_purged_page_and_what_was_made_from_it_are_gone_from_what_is_held_in_memory(
 }
 
 #[test]
+fn what_a_page_of_a_service_said_before_is_there_and_once_purged_its_item_is_known() {
+    let dir = folder("item");
+    let brain = Brain::create(&dir.0, &Columns::new()).unwrap();
+    let save = |slug: &str, text: &str, by: &str| {
+        let mut change = page(slug, &[text]);
+        let Change::PutPage { page, .. } = &mut change else { unreachable!() };
+        page.frontmatter = json!({ "collector_item": "post/1", "ingested_via": by });
+        brain.save(&change, &Embeddings::new()).unwrap();
+    };
+    for text in ["first", "second", "third"] {
+        save("post", text, "connector:collector");
+    }
+    let texts = |back| brain.saved_text("s", "post", back).unwrap()["texts"].as_array().unwrap().iter().map(|t| t["truth"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    assert_eq!((texts(0), texts(1)), (vec!["second".to_owned(), "first".into()], vec!["first".to_owned()]));
+    assert_eq!(brain.saved_text("s", "nothing", 0).unwrap(), json!({ "texts": [], "next": null }));
+
+    // The hash of {"collector_item":"post/1"}. A page that somebody else wrote with that line stands for no item.
+    let item = ["item:55a1ec0818578bfc51f758e9f37c27891e0eab233f8e9ade82d9be85a34ca550".to_owned()];
+    save("mine", "my own", "put_page");
+    brain.purge("s", "mine").unwrap();
+    assert_eq!(brain.were_purged("s", &item).unwrap(), [false]);
+    brain.purge("s", "post").unwrap();
+    assert_eq!(brain.were_purged("s", &item).unwrap(), [true]);
+}
+
+#[test]
 fn a_page_that_is_never_embedded_is_found_by_its_words_and_lacks_nothing() {
     let dir = folder("words-only");
     let brain = Brain::create(&dir.0, &[("m".into(), 2)].into()).unwrap();
