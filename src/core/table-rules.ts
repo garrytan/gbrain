@@ -270,7 +270,7 @@ export async function repairTableRules(engine: BrainEngine, table: string, opts:
       }
       return repairTable(tx, table, takenOut);
     });
-  } catch (error) {
+  } catch (error) { // capability-refusal-ok: only this file's own refusal becomes a result, everything else is thrown on
     if (error instanceof RefusedTable) return error.result;
     throw error;
   }

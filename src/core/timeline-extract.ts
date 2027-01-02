@@ -554,9 +554,12 @@ export async function unkeyedTimelinePages(engine: BrainEngine, after: number): 
 export async function unkeyedTimelineRowsTakenOut(engine: BrainEngine, page: UnkeyedTimelinePage): Promise<UnkeyedTimelineRow[]> {
   const rows = (await engine.executeRaw<Omit<StoredTimelineTuple, 'id'>>(`SELECT to_char(t.date, 'YYYY-MM-DD') AS date, t.source, t.summary, t.detail FROM timeline_entries t WHERE t.page_id = $1 AND ${UNKEYED_SQL}`, [page.id]))
     .map((row, i) => ({ ...row, id: -1 - i }));
-  const [body] = await engine.executeRaw<{ text: string }>("SELECT compiled_truth || E'\n' || COALESCE(timeline, '') AS text FROM pages WHERE id = $1", [page.id]);
-  let current: string | TimelineTextKeys = body?.text ?? '', storedRows: StoredTimelineTuple[] = rows;
-  if (page.body_storage === 'segmented') {
+  let current: string | TimelineTextKeys, storedRows: StoredTimelineTuple[] = rows;
+  if (page.body_storage !== 'segmented') {
+    const [body] = await engine.executeRaw<{ text: string }>("SELECT compiled_truth || E'\n' || COALESCE(timeline, '') AS text FROM pages WHERE id = $1 AND body_storage = 'inline'", [page.id]);
+    if (!body) return [];
+    current = body.text;
+  } else {
     const within = new TimelineKeySet();
     for (const row of rows) within.add(tupleKey(row));
     const keys = current = await segmentedTimelineText(engine, page, { within, entries: false });
