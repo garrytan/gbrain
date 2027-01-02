@@ -25,7 +25,7 @@ export function savedKeysInGitHistory(gbrainFolder: string): boolean {
   try {
     const real = realpathSync(gbrainFolder);
     if (!insideCheckout(real)) return false;
-    const found = spawnSync('git', ['-C', real, 'log', '--all', '-1', '--format=%H', '--', 'credentials.json', 'connectors'], { env: gitChildEnv(GIT_READ_ENV), encoding: 'utf8', timeout: 5_000 });
+    const found = spawnSync('git', ['-C', real, 'rev-list', '--all', '-1', '--', 'credentials.json', 'connectors'], { env: gitChildEnv(GIT_READ_ENV), encoding: 'utf8', timeout: 5_000 });
     return found.status === 0 && String(found.stdout).trim() !== '';
   } catch { return false; } // silent-read-ok: the folder or Git is away, so there is no history to name
 }
