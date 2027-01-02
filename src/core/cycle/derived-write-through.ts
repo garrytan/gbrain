@@ -290,9 +290,7 @@ async function rollBackDerived(engine: BrainEngine, root: string, batch: readonl
       return { code, message, root, paths, kept: paths };
     }
     const kept = await restoreDerived(engine, root, pending);
-    let restored: string[] = [];
-    try { restored = scopePaths(top, pending.map(change => change.filePath), top); } catch { /* not paths the ledger takes */ }
-    settlePending(top, restored);
+    settlePending(top);
     console.error(`[write-through] commit refused (${code}): ${pending.length - kept.length} generated file(s) rolled back, ${kept.length} left as they are`);
     return { code, message, root, paths, kept };
   } finally { await lock?.release(); }
