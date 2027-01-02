@@ -87,7 +87,7 @@ know:
 - **Leaving a conversation out later stops new pages.** The ones already there
   stay until you delete them.
 - **The start can only move earlier,** which loads what lies between.
-- **The time zone can't change after the first sync,** because pages are made by
+- **The time zone can't change once there is a page,** because pages are made by
   day. Check it before.
 
 If another program already puts the same Slack into your brain, begin with
