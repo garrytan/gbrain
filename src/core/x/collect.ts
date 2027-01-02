@@ -481,7 +481,8 @@ class XRun {
     const calendar = this.days(s);
     const from = calendar.startOf(day);
     // A timeline may no longer reach the day and says nothing of it. Where the posts of the page are known, what is missing is asked for by its ID; otherwise only a search will do.
-    const isKnown = await this.known(s, day) !== undefined;
+    // A page alone doesn't say what it should have: one that the brain accepted and then couldn't write may be why the day is here.
+    const isKnown = !!(await this.known(s, day))?.print;
     const by = isKnown && (from >= this.start - LOOKBACK_DAYS[s] * DAY || !this.mayUseArchive) ? undefined : isKnown || from < this.start - X_RECENT_MS ? 'archive' : 'recent';
     const span: XSpan = { from, to: Math.min(this.start, calendar.dayAfter(from)), above: 0, ...(by ? { by } : {}) };
     const posts: XPost[] = [];

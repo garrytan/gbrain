@@ -222,6 +222,29 @@ describe('what changes at X', () => {
     expect(await w.aside()).toEqual([]);
   });
 
+  test('a part the brain accepted and then lost is not given up because the other part is there', async () => {
+    let mayUse = false;
+    const w = world({ reach: { tweets: 3200, mentions: 800 }, answer: path => (!mayUse && path.endsWith('/search/all') ? xProblem('client-forbidden', 403) : undefined) });
+    w.fake.posts.push(...many(620, T('2026-04-14T23:00:00Z'), 60_000, OWNER, 'Post'), xPost(T('2026-06-15T10:00:00Z'), OWNER, 'New'));
+    const withAccount = MemoryCollectorStore.prototype.withAccount;
+    w.store.withAccount = (source, work) => withAccount.call(w.store, source, run => work({ ...run, savePage: async page => {
+      if (page.item !== 'posts/2026-04-14/2') return run.savePage(page);
+      await run.setAside({ item: page.item, part: 'posts' }, new Error('The brain could not write it.'));
+      return { status: 'pending', slug: 'x' };
+    } })) as never;
+    await w.run();
+    w.store.withAccount = withAccount;
+    w.fake.reach!.tweets = 1;
+    w.clock.now += 2 * DAY;
+    await w.run();
+    expect(await w.aside()).toEqual(['posts/2026-04-14/2']);
+    mayUse = true;
+    w.clock.now += 20 * DAY;
+    await w.run();
+    expect(await w.aside()).toEqual([]);
+    expect(Object.values(w.pages()).join('\n').match(/Post \d+$/gm)).toHaveLength(620);
+  });
+
   test('every part of a day set aside waits as long as the day', async () => {
     const w = world({ problems: {} });
     const posts = many(620, T('2026-06-14T23:00:00Z'), 60_000, OWNER, 'Post');
