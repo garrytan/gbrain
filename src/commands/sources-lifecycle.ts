@@ -11,7 +11,8 @@ import { runPersistenceAdministration } from '../core/persistence/administration
 import { managedPersistenceEnabled } from '../core/persistence/ownership.ts';
 import { assertTopologyCommitted } from '../core/persistence/managed-sources.ts';
 import { parseSourceLifecycleArgs, type ParsedSourceLifecycle } from './sources-lifecycle-args.ts';
-import { collectorToAdd, runCollectorAdd } from './sources-add-collector.ts';
+import { collectorToAdd } from '../core/connectors/collectors.ts';
+import { runCollectorAdd } from './sources-add-collector.ts';
 import { reportPersistenceCliError } from './persistence-delegate.ts';
 import { adminHostConfig } from './persistence-admin.ts';
 import type { AddSourceOpts } from '../core/sources-ops.ts';

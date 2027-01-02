@@ -729,6 +729,8 @@ var init_env_trust = __esm(() => {
     "EXA_API_KEY",
     "GH_TOKEN",
     "GITHUB_TOKEN",
+    "OP_CONNECT_HOST",
+    "OP_CONNECT_TOKEN",
     "X_API_BEARER_TOKEN",
     "CIRCLEBACK_TOKEN",
     "CLAWVISOR_AGENT_TOKEN",

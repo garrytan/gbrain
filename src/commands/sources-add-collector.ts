@@ -1,6 +1,6 @@
 /** `gbrain sources add <id> --kind <service>` for a service that a collector reads (`src/core/connectors/collectors.ts`). */
 import type { CollectorAdded } from '../core/connectors/collector-add.ts';
-import { COLLECTORS, type ListedCollector } from '../core/connectors/collectors.ts';
+import { COLLECTORS, type Collectors } from '../core/connectors/collectors.ts';
 import type { Collector, CollectorSourceSpec } from '../core/connectors/saving.ts';
 import type { GBrainConfig } from '../core/config.ts';
 import type { BrainEngine } from '../core/engine.ts';
@@ -10,20 +10,8 @@ import { OperationError } from '../core/ops/contract.ts';
 import { maybeDelegateLocalAdministration } from '../core/persistence/local-client.ts';
 import { isValidSourceId } from '../core/source-id.ts';
 
-type Collectors = Readonly<Record<string, ListedCollector>>;
 const OWN_FLAGS = ['kind', 'name', 'json', 'dry-run'];
 const SWITCHES = ['json', 'dry-run'];
-
-/** The service, when `args` of `gbrain sources` add a source that a collector reads. The bot for a Slack channel keeps its own way in. */
-export function collectorToAdd(args: readonly string[], collectors: Collectors = COLLECTORS): string | null {
-  const valueOf = (flag: string) => {
-    const at = args.findIndex(arg => arg === flag || arg.startsWith(`${flag}=`));
-    return at === -1 ? undefined : args[at] === flag ? args[at + 1] : args[at]!.slice(flag.length + 1);
-  };
-  const kind = valueOf('--kind');
-  if (args[0] !== 'add' || kind === undefined || !Object.hasOwn(collectors, kind)) return null;
-  return kind === 'slack' && valueOf('--channels') !== undefined ? null : kind;
-}
 
 const usage = (service: string, flags: readonly string[]) => `gbrain sources add <id> --kind ${service}${flags.map(flag => ` [--${flag} <value>]`).join('')} [--name <name>] [--dry-run] [--json]`;
 const invalid = (message: string, service: string, flags: readonly string[]) => new OperationError('invalid_params', message, `Usage: ${usage(service, flags)}`);
@@ -46,13 +34,22 @@ function parse(args: readonly string[], service: string, accepted: readonly stri
   return { id: ids[0]!, name, json: json === 'true', dryRun: dryRun === 'true', flags };
 }
 
+async function setupOf(service: string, collectors: Collectors) {
+  const { setup }: Collector = await collectors[service]!.load();
+  if (!setup) throw new OperationError('invalid_params', `A source for ${service} isn't made with this command.`, `Connect ${service} with its own command; it makes the source.`);
+  return setup;
+}
+
+/** What `--help` says about one service. */
+export async function collectorAddHelp(service: string, collectors: Collectors = COLLECTORS): Promise<string> {
+  return `${usage(service, (await setupOf(service, collectors)).flags)}\n\nMakes the source for your ${service} account. Run again with the same ID and other values, it changes them.`;
+}
+
 /** Asks the service first, so a wrong key or flag makes nothing. Then the process that holds the brain makes the source, or this one. */
 export async function runCollectorAdd(service: string, args: readonly string[], config: GBrainConfig, getEngine: () => Promise<BrainEngine>, collectors: Collectors = COLLECTORS,
   out: (text: string) => Promise<void> = writeStdoutFinal): Promise<void> {
-  const { everyMinutes, load } = collectors[service]!;
-  const { setup }: Collector = await load();
-  if (!setup) throw new OperationError('invalid_params', `A source for ${service} isn't made with this command.`, `Connect ${service} with its own command; it makes the source.`);
-  if (args.includes('--help') || args.includes('-h')) { console.log(`${usage(service, setup.flags)}\n\nMakes the source for your ${service} account. Run again with the same ID and other values, it changes them.`); return; }
+  const { everyMinutes } = collectors[service]!;
+  const setup = await setupOf(service, collectors);
   const { id, name, json, dryRun, flags } = parse(args, service, setup.flags);
   const spec: CollectorSourceSpec = { ...await setup.spec(flags), sourceId: id, ...(name ? { name } : {}) };
   const who = `${service} account ${spec.account.label ?? spec.account.id}`;
