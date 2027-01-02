@@ -10,6 +10,7 @@ import { executeCreds } from '../src/commands/creds.ts';
 import type { Check } from '../src/commands/doctor.ts';
 import { onePasswordEntry } from '../src/commands/doctor/checks/onepassword-sync.ts';
 import type { DoctorContext } from '../src/commands/doctor/context.ts';
+import { WriteRefused } from '../src/core/creds/onepassword-client.ts';
 import * as op from '../src/core/creds/onepassword.ts';
 import { readSyncState, statePath, syncDue } from '../src/core/creds/onepassword-state.ts';
 import { FileVaultBackend } from '../src/core/creds/vault.ts';
@@ -97,6 +98,19 @@ describe('moving the token to a file', () => {
     expect((await run(['sync', '--json'])).json).toMatchObject({ status: 'synced', counts: { unchanged: 1 } });
     expect((await run(['test', '--json'])).json.status).toBe('works');
     expect(saved()).not.toContain('ops_');
+  });
+
+  test('a token that may only read, replaced in the file by one that may write: the hourly sync sends the picked keys by itself', async () => {
+    fake.add('OpenAI key', 'gbrain/openai', K1); put(TOKEN); await move(); await run(['sync', '--json']);
+    await vault.put({ id: 'exa:default', provider: 'exa', kind: 'api_key', client_ref: 'byo', secret: { token: K2 }, meta: { account: 'default', connected_at: '2027-01-01T00:00:00.000Z' } });
+    fake.writeFails = new WriteRefused('read_only');
+    expect((await run(['send', 'exa:default', '--json'])).json.send).toMatchObject({ can_write: false });
+    const hourly = async () => { fake.now += HOUR; fake.calls = []; const { json } = await run(['sync', '--scheduled', '--json']); return { json, writes: fake.calls.filter(call => call.startsWith('create ')).length }; };
+    expect(await hourly()).toMatchObject({ writes: 0, json: { send: { can_write: false } } });
+    put(NEWER); fake.writeFails = null;
+    expect(await hourly()).toMatchObject({ writes: 1, json: { send: { can_write: true, message: null } } });
+    expect((await hourly()).writes).toBe(0);
+    for (const token of [TOKEN, NEWER]) expect(readFileSync(statePath(vault.path), 'utf8')).not.toContain(token);
   });
 
   test('a token that is pasted again is saved, and the file counts no more', async () => {
