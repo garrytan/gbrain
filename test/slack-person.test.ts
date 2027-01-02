@@ -49,6 +49,7 @@ function shelf(over: Partial<SlackShelf> = {}) {
       log.push(path);
       return true;
     },
+    page: async (path: string) => pages.get(path) ?? null,
     removePage: async (path: string) => { pages.delete(path); log.push(`removed ${path}`); },
     ...over,
   };
@@ -477,6 +478,10 @@ describe('where it starts and where it goes on', () => {
     const s = shelf();
     await run(fake, s, { settings: { timezone: 'America/Los_Angeles' } });
     expect([...s.pages.keys()]).toEqual([page('DALICE0001', 2)]);
+    expect(s.pages.get(page('DALICE0001', 2))).toContain('(America/Los_Angeles, message times in UTC)');
+    const utc = shelf();
+    await run(workspace(), utc, {});
+    expect([...utc.pages.values()].join('\n')).not.toContain('message times');
   });
 });
 
@@ -587,17 +592,17 @@ describe('when a page cannot be saved', () => {
     expect(s.pages.get(page('DALICE0001', 80))).toContain('Ages ago.');
   });
 
-  test('after months without a run, the last day read keeps its page when Slack shows only part of it', async () => {
+  test('after months without a run, the last day read keeps what Slack no longer shows and gets what is new', async () => {
     const fake = workspace();
     fake.channels[0]!.messages = [say(at(0, 9), 'Morning.'), say(at(0, 11), 'Before noon.')];
     const s = shelf();
     await run(fake, s);
-    const before = s.pages.get(page('DALICE0001', 0))!;
     fake.channels[0]!.messages.push(say(at(0, 15), 'Afternoon.'), say(at(0, 16), 'Later.'), say(at(-1, 9), 'The day after.'));
     fake.hiddenBefore = at(0, 10) / 1000;
     await run(fake, s, { now: NOW + 90 * DAY });
     await run(fake, s, { now: NOW + 92 * DAY });
-    expect(s.pages.get(page('DALICE0001', 0))).toBe(before);
+    const text = s.pages.get(page('DALICE0001', 0))!;
+    expect(['Morning.', 'Before noon.', 'Afternoon.', 'Later.'].map(t => text.split(t).length - 1)).toEqual([1, 1, 1, 1]);
     expect(s.pages.get(page('DALICE0001', -1))).toContain('The day after.');
   });
 
@@ -867,13 +872,12 @@ describe('when a page cannot be saved', () => {
     expect(s.pages.get(path)).toBe(before);
   });
 
-  test('an old day that could not be updated keeps its page when Slack meanwhile shows only part of it', async () => {
+  test('an old day that could not be updated keeps what Slack no longer shows and gets its late reply', async () => {
     const fake = workspace();
     const old = [say(at(55, 9), 'Morning of that day.'), say(at(55, 15), 'Afternoon of that day.')];
     fake.channels[0]!.messages.push(...old);
     const s = shelf();
     await run(fake, s);
-    const before = s.pages.get(page('DALICE0001', 55))!;
     const savePage = s.savePage;
     s.savePage = async p => { if (p.path === page('DALICE0001', 55)) throw new OperationError('request_too_large', 'too large'); return savePage(p); };
     old[1]!.replies = [say(NOW + HOUR, 'Late.')];
@@ -882,7 +886,8 @@ describe('when a page cannot be saved', () => {
     fake.hiddenBefore = at(55, 12) / 1000;
     await run(fake, s, { now: NOW + 40 * DAY });
     await run(fake, s, { now: NOW + 42 * DAY });
-    expect(s.pages.get(page('DALICE0001', 55))).toBe(before);
+    const text = s.pages.get(page('DALICE0001', 55))!;
+    expect(['Morning of that day.', 'Afternoon of that day.', 'Late.'].map(t => text.split(t).length - 1)).toEqual([1, 1, 1]);
   });
 
   test('a database that is away ends the run with its error, and five unexplained failures in a row end it too', async () => {
@@ -893,5 +898,102 @@ describe('when a page cannot be saved', () => {
     const broken = await run(fake, shelf({ savePage: async () => { throw new Error('something odd'); } }));
     expect(broken.stopped).toMatchObject({ reason: 'failing' });
     expect(broken.problems).toHaveLength(5);
+  });
+
+  test('Slack\'s own trouble ends the run as well and isn\'t put down to one conversation after the other', async () => {
+    const fake = workspace();
+    fake.channels = Array.from({ length: 9 }, (_, i) => ({ id: `CMANY0000${i}`, name: `c${i}`, messages: [say(at(1, 9), 'x')] }));
+    for (const [answer, asked] of [['internal_error', 5], ['channel_not_found', 9]] as const) {
+      fake.refuse = method => method === 'conversations.history' ? answer : undefined;
+      const broken = await run(fake, shelf());
+      expect(broken.problems).toHaveLength(asked);
+      expect(broken.stopped?.reason).toBe(asked === 5 ? 'failing' : undefined);
+    }
+  });
+
+  test('other settings before the first page hold for every conversation, also when the next run is killed after its first page', async () => {
+    const fake = workspace(), history = [say(at(40, 9), 'Long ago.'), say(at(1, 9), 'Yesterday.')];
+    fake.channels = ['CFIRST0001', 'CSECOND001', 'CTHIRD0001'].map(id => ({ id, name: id.toLowerCase(), messages: [...history] }));
+    const parts = new Map<string, string>();
+    let isKilled = false;
+    const s = shelf({
+      position: async () => {
+        const rest = parts.get('');
+        return rest === undefined ? null : { ...JSON.parse(rest), chats: Object.fromEntries((JSON.parse(rest).chats as string[]).map(id => [id, JSON.parse(parts.get(id)!)])) };
+      },
+      savePosition: async (p, chat) => {
+        if (isKilled) throw Object.assign(new Error('killed'), { name: 'AbortError' });
+        for (const id of chat === undefined ? Object.keys(p.chats) : [chat]) parts.set(id, JSON.stringify(p.chats[id] ?? null));
+        parts.set('', JSON.stringify({ ...p, chats: Object.keys(p.chats).filter(id => parts.has(id)) }));
+        if (chat !== undefined && killAfterPage) isKilled = true;
+      },
+    });
+    let killAfterPage = false;
+    await run(fake, s, { settings: { start: NOW } });
+    expect(s.pages.size).toBe(0);
+    killAfterPage = true;
+    await run(fake, s, { now: NOW + HOUR, settings: { timezone: 'Asia/Tokyo' } }).catch(() => {});
+    expect(s.pages.size).toBeGreaterThan(0);
+    killAfterPage = isKilled = false;
+    await run(fake, s, { now: NOW + 2 * HOUR, settings: { timezone: 'Asia/Tokyo' } });
+    for (const { id } of fake.channels) for (const daysAgo of [40, 1]) expect([...s.pages.keys()]).toContain(page(id, daysAgo));
+  });
+
+  test('a conversation that was read to its end isn\'t called missing for ever when the run stops before it says so', async () => {
+    const fake = workspace(), told = new Set<string>();
+    let isOver = false;
+    const s = shelf({ setAside: async (_error, chat) => { told.add(chat); }, toldOf: () => [...told].map(chat => ({ chat })),
+      readAgain: async chat => { if (isOver) throw Object.assign(new Error('over'), { name: 'AbortError' }); told.delete(chat); } });
+    const id = fake.channels[0]!.id;
+    fake.refuse = (method, channel) => method === 'conversations.history' && channel === id ? 'access_denied' : undefined;
+    await run(fake, s);
+    expect([...told]).toEqual([id]);
+    fake.refuse = undefined;
+    const position = (await s.position())!;
+    Object.assign(position.chats[id]!, { recent: null, older: [], failed: 'older', failed_until: 0 });
+    await s.savePosition(position);
+    isOver = true;
+    await run(fake, s, { now: NOW + DAY }).catch(() => {});
+    isOver = false;
+    for (const days of [1, 2]) await run(fake, s, { now: NOW + days * DAY + HOUR });
+    expect([...told]).toEqual([]);
+  });
+});
+
+describe('names and what a run says', () => {
+  test('someone Slack no longer shows keeps the name, and a lookup that fails holds up no page', async () => {
+    const fake = workspace();
+    const s = shelf();
+    await run(fake, s);
+    const before = s.pages.get(page('DALICE0001', 1));
+    const { UALICE0001: alice } = fake.users;
+    delete fake.users.UALICE0001;
+    await run(fake, s, { now: NOW + 8 * DAY });
+    expect(s.pages.get(page('DALICE0001', 1))).toBe(before);
+    fake.channels[0]!.messages.push(say(NOW + 16 * DAY - HOUR, 'Still me.'));
+    fake.refuse = method => method === 'users.info' ? 'internal_error' : undefined;
+    await run(fake, s, { now: NOW + 16 * DAY });
+    expect(s.pages.get(page('DALICE0001', -16))).toContain('Slack DM with Alice Example');
+    fake.refuse = undefined;
+    fake.users.UALICE0001 = { ...alice!, name: 'Alice Newname' };
+    fake.channels[0]!.messages.push(say(NOW + 16 * DAY + HOUR, 'With a new name.'));
+    await run(fake, s, { now: NOW + 16 * DAY + 4 * HOUR });
+    expect(s.pages.get(page('DALICE0001', -16))).toContain('Slack DM with Alice Newname');
+  });
+
+  test('a run that ends before it knows the conversations says that something is missing', async () => {
+    for (const calls of [0, 1]) {
+      const fake = workspace({ limitAfter: { calls, retryAfter: 3600 } });
+      expect(await run(fake, shelf())).toMatchObject({ moreHistory: true, stopped: { reason: 'rate_limited' } });
+    }
+    const offline = { fetchImpl: async () => { throw Object.assign(new Error('no route'), { code: 'ENETUNREACH' }); } };
+    expect(await run(workspace(), shelf(), { client: offline })).toMatchObject({ moreHistory: true, stopped: { reason: 'failing' } });
+  });
+
+  test('each saved day is in the position at once, so that a run that is killed can\'t lose what Slack drops before the next', async () => {
+    const fake = workspace();
+    const s = shelf();
+    await run(fake, s);
+    for (const [i, entry] of s.log.entries()) if (entry !== 'position') expect(s.log[i + 1]).toBe('position');
   });
 });

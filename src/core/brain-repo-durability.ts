@@ -419,12 +419,9 @@ export function ensureExcluded(repoPath: string, relPath: string): void {
   const exclude = gitDirPath(repoPath, 'info/exclude');
   try {
     mkdirSync(dirname(exclude), { recursive: true });
-    let body = existsSync(exclude) ? readFileSync(exclude, 'utf-8') : '';
-    if (!body.split('\n').some(l => l.trim() === relPath)) {
-      if (body.length && !body.endsWith('\n')) body += '\n';
-      body += `${relPath}\n`;
-      writeFileSync(exclude, body);
-    }
+    const body = existsSync(exclude) ? readFileSync(exclude, 'utf-8') : '';
+    // Only appended: the lines already there are someone's own, and stay byte for byte whatever happens to this write.
+    if (!body.split('\n').some(l => l.trim() === relPath)) appendFileSync(exclude, `${body && !body.endsWith('\n') ? '\n' : ''}${relPath}\n`);
   } catch { /* best-effort */ }
 }
 

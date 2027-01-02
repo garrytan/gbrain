@@ -55,6 +55,7 @@ describe('what counts as a rewrite', () => {
 
 test('page erases count, soft deletes do not', () => {
   expect(countBypasses('async function f() { await engine.deletePage(s); await tx.deletePages(l); await engine.softDeletePages(l); }').page_erase).toBe(2);
+  expect(countBypasses(`async function f() { await run.deletePage(item, 'read_empty'); await run.deletePage(item, "service_deleted"); await engine.deletePage(s, 'default'); }`).page_erase).toBe(1);
 });
 
 describe('the baseline', () => {

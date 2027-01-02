@@ -166,11 +166,12 @@ const AST_TO_RUNTIME: Array<[RegExp, string]> = [
   [/^requireLoopback$/, 'requireLoopback'],
   [/^guardMutation$/, 'guardMutation'],
   [/^guardContinuityMutation$/, 'guardContinuityMutation'],
-  [/^(ccRateLimiter|adminLimits\.(total|failures|consent|connections|continuity|oauthCallback)|connectionsLimit|pageLimit|continuityLimit|oauthCallbackLimit|ingestRateLimiter|githubWebhookLimiter)$/, 'rateLimit'],
+  [/^guardMessageMutation$/, 'guardMutation'],
+  [/^(ccRateLimiter|adminLimits\.(total|failures|consent|connections|continuity|oauthCallback)|connectionsLimit|messageConnectionsLimit|pageLimit|continuityLimit|oauthCallbackLimit|ingestRateLimiter|githubWebhookLimiter)$/, 'rateLimit'],
   [/^authRouter$/, 'router'],
   [/^mcpForegroundMiddleware$/, 'mcpForegroundMiddleware'],
   [/^bearerOrScoped$/, 'bearerOrScoped'],
-  [/^(<inline>|ipLimit|tokenLimit|scopedPreAuth|answer\(.*|mountOAuthCorsGate\(.*|metricsTrackingMiddleware\(.*|withBearerScopeHint\(.*|requireBearerAuth\(.*)$/, '<anonymous>'],
+  [/^(<inline>|(read|change)\(.*|ipLimit|tokenLimit|scopedPreAuth|answer\(.*|mountOAuthCorsGate\(.*|metricsTrackingMiddleware\(.*|withBearerScopeHint\(.*|requireBearerAuth\(.*)$/, '<anonymous>'],
 ];
 
 function runtimeBase(astIdentity: string): string {

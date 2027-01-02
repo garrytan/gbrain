@@ -307,7 +307,8 @@ pushed; run `--push-only`), `skipped_dirty` (only with `--require-clean`) or
 All of these exit 0, except `lagging` over a file only this machine has, which
 exits 27 ([the table above](#checkout_blocked)). With `--json`, `blocked_files`
 lists both kinds, `local_only` and `edited`, and `behind` says how many
-`commits` the checkout lacks and since when (`since`, the date of the oldest).
+`commits` the checkout lacks and since when (`since`, the date of the oldest,
+and `missing_since`).
 `blocking` gives each of those files with its `kind` and its `next` step
 ([a checkout that stays behind](#checkout_behind)). `skipped_dirty` carries
 `behind`, `blocking` and `notices` too. A diverged branch whose two sides
@@ -342,12 +343,14 @@ happened to it (`kind` in `--json`) and the step that settles it:
 | `kind` | What happened | Next step |
 | --- | --- | --- |
 | `merges` | edited here; the edit merges with the incoming version | nothing: gbrain [merges it](#merged-edits) once nothing else is in the way. Commit it to have it now |
-| `conflicts` | changed here and on the remote in the same place | commit it, then choose which version wins ([conflicts](#conflicts)), or throw the edit away |
-| `removed_upstream` | edited here, removed on the remote | commit it and choose "ours" to keep it, or throw the edit away to let it go |
-| `removed_here` | deleted or renamed here, with or without `git add`, and changed on the remote | commit the deletion and choose "ours", or bring the file back to take the remote's version |
+| `conflicts` | changed here and on the remote in the same place | commit it; gbrain then stops and prints a command in which you put `ours` (this machine's version) or `theirs` (the remote's), see [conflicts](#conflicts). Or throw the edit away |
+| `removed_upstream` | edited here, removed on the remote | commit it and put `ours` in that command to keep it, or throw the edit away to let it go |
+| `removed_here` | deleted or renamed here, with or without `git add`, and changed on the remote | commit the deletion and put `ours` in that command, or bring the file back to take the remote's version |
 | `untracked` | only on this machine, at a path the remote now uses | move or rename it, or delete it if nobody needs it |
-| `staged` | one version is staged, another is on disk | compare them (`git diff -- <file>`); committing saves the one on disk and drops the staged one |
-| `edited` | edited here; gbrain can't merge it itself (see [below](#merged-edits)) | commit it, or throw the edit away |
+| `staged` | one version is staged, another is on disk | compare them (`git diff -- <file>`) and save both elsewhere (`git checkout-index --prefix=<folder>/ -- <file>` writes the staged one); committing keeps the one on disk and drops the staged one |
+| `filtered` | edited here; a Git filter (`filter=` in `.gitattributes`) leaves part of it out of commits | copy it somewhere else first: the version from Git then replaces the file |
+| `added` | added with `git add`, in no commit yet, at a path the remote now uses, or in a folder the remote replaced with a file or link | give it another name or folder with `git mv` to keep both, or commit it and choose as for `conflicts` |
+| `edited` | edited here; gbrain can't merge it itself (see [below](#merged-edits)) | copy it somewhere else, then commit it or throw the edit away |
 
 gbrain tries the merge in a temporary index and object store, so finding this
 out writes nothing in the checkout. To commit, run
@@ -355,8 +358,9 @@ out writes nothing in the checkout. To commit, run
 `git restore --source=HEAD --staged --worktree -- <file>`, which cannot be
 undone, so only after the user agrees.
 
-The longer it lasts, the louder it gets. The age is that of the oldest commit
-the checkout lacks:
+The longer it lasts, the louder it gets. The age counts from the oldest commit
+the checkout lacks (`behind.since`), or from when gbrain last saw the checkout
+level with its remote if that was later (`behind.missing_since`):
 
 | Behind for | What happens |
 | --- | --- |
@@ -371,7 +375,13 @@ hardened checkout hears it too: once the checkout has been behind for 6 hours,
 `needs_attention` with `source: "checkout_behind"`.
 
 Doctor never fetches: it compares with the last fetch and says how long ago
-that was. After 12 hours without one that proves nothing, so doctor asks the
+that was. It only warns for a branch that follows one of another name (work
+started with `git checkout -b <name> origin/main`), and looks only at checkouts
+gbrain does not manage itself. Asked over MCP (`run_doctor`), it gives the
+number of files in the way and not their names, and a caller limited to some
+sources hears nothing about a checkout that also holds another one.
+
+After 12 hours without a fetch the last one proves nothing, so doctor asks the
 remote for the branch's newest commit and writes nothing:
 
 | The remote | Doctor |

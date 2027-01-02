@@ -16,7 +16,7 @@ import { OperationError, opError } from '../ops/contract.ts';
 import { acquireNativeLock } from '../persistence/native-lock.ts';
 import { CHILD_ENV, resolveChildCliInvocation } from '../minions/job-isolation.ts';
 import type { Notice } from '../agent-output.ts';
-import type { Blocking } from './behind.ts';
+import { noteFetched, type Blocking } from './behind.ts';
 import type { MergedEdits } from './merge-edits.ts';
 import type { Behind, BlockedFiles } from './fast-forward.ts';
 import { refusedBefore } from './user-hooks.ts';
@@ -73,6 +73,7 @@ export async function fetchLevel(root: string, read: GitRead, fetchTimeoutMs = 1
     }
     if (fetched.error) throw opError('fetch_failed', `git fetch ${remote} failed in ${root} (${String(fetched.stderr).trim().split('\n')[0] || fetched.error.message}); nothing changed.`,
       'Check the remote and its credentials, then retry.', { retryable: true });
+    noteFetched(root);
   }
   const head = (await read(['rev-parse', 'HEAD'])).stdout.trim();
   const target = (await read(['rev-parse', '@{upstream}'])).stdout.trim();

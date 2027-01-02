@@ -55,6 +55,7 @@ import { asCaller, requestCaller, resolveTrustProxy } from '../core/request-call
 import { sqlQueryForEngine, type SqlQuery } from '../core/sql-query.ts';
 import { isUndefinedColumnError } from '../core/utils.ts';
 import { registerCleanup } from '../core/process-cleanup.ts';
+import { messageCollectors, mountMessageConnections } from './serve-http-message-connections.ts';
 import { VERSION } from '../version.ts';
 import { NoticeLedger } from '../core/notice-ledger.ts';
 import { createSessionAdvisoryDedup, type SessionAdvisoryDedup } from '../core/persistence/page-advisories.ts';
@@ -814,11 +815,12 @@ export async function buildServeHttpApp(app: express.Express, engine: BrainEngin
   mountOAuthConsent(app, oauthProvider, requireAdmin, adminLimits.consent);
   mountMetrics(app, ctx);
   mountAdminApi(app, ctx); mountRelayAdmin(app, ctx);
+  const messages = messageCollectors(engine); mountMessageConnections(app, ctx, messages);
   await mountSpa(app, ctx);
   mountMcp(app, ctx);
   mountWebhooks(app, ctx);
 
-  return { bind, config, sql, issuerUrl, skillStatus, bootstrapToken, bootstrapFromEnv, suppressBootstrapPrint };
+  return { bind, config, sql, issuerUrl, skillStatus, bootstrapToken, bootstrapFromEnv, suppressBootstrapPrint, messages };
 }
 
 /** The HTTP server runs in a local scope; each POST /mcp enters its engine's scope (serve-http-mcp.ts). */
@@ -827,7 +829,7 @@ export function runServeHttp(engine: BrainEngine, options: ServeHttpOptions) {
     const { port, tokenTtl, enableDcr, enableDcrInsecure } = options;
     // Express 5 app
     const app = express();
-    const { bind, config, sql, issuerUrl, skillStatus, bootstrapToken, bootstrapFromEnv, suppressBootstrapPrint } =
+    const { bind, config, sql, issuerUrl, skillStatus, bootstrapToken, bootstrapFromEnv, suppressBootstrapPrint, messages } =
       await buildServeHttpApp(app, engine, options);
 
     // ---------------------------------------------------------------------------
@@ -895,12 +897,15 @@ ${bootstrapFromEnv
     });
     // Automatic facts drain (Lane D): the resident HTTP serve owns a PGLite brain the way stdio serve does.
     const factsDrain = await (await import('../core/facts/drain-signal.ts')).startHttpServeFactsDrain(engine, process.env.GBRAIN_SWEEP === '0');
+    // Sign-ins that were saved before encryption are encrypted in the background, and their readable files go once each has worked.
+    void import('../core/connectors/sign-in-custody.ts').then(m => m.tendSignIns()).catch(() => { /* silent-read-ok: doctor and the dashboard name what is still readable */ });
     // #6317 (B4): one notice when a managed source's sync data stops moving (reader in persistence/sync-movement.ts).
     const { startMovementWatch } = await import('../core/persistence/sync-movement.ts');
     const movementWatch = startMovementWatch(engine, { log: (line) => console.error(line) });
     // #6858 ask 6: on-commit sync of this host's managed checkouts while `sync.on_commit` is on (serve-head-watcher.ts).
     const { startServeHeadWatcher } = await import('../core/serve-head-watcher.ts');
     const headWatcher = startServeHeadWatcher(engine, { log: (line) => console.error(line), resident: 'serve-http' });
+    messages.start();
     const onePassword = (await import('../core/creds/onepassword-schedule.ts')).startOnePasswordSchedule({ log: (line) => console.error(line) });
     const stopDelegatedSync = (timeoutMs?: number) => {
       ipcBinding.close();
@@ -910,7 +915,7 @@ ${bootstrapFromEnv
       ]);
     };
     const deregisterEngineCleanup = registerCleanup('pglite-engine-disconnect', async () => {
-      onePassword.stop(); await headWatcher.stop(); movementWatch.stop(); await factsDrain?.stop(); await stopDelegatedSync(1_000);
+      onePassword.stop(); await messages.stop(); await headWatcher.stop(); movementWatch.stop(); await factsDrain?.stop(); await stopDelegatedSync(1_000);
       await (await import('../core/facts/queue.ts')).stopFactsQueueForExit();
       await closeRelayResources(options.relayStore, options.relayAudit); await engine.disconnect();
     });
@@ -918,7 +923,7 @@ ${bootstrapFromEnv
       await waitForHttpServerLifecycle(httpServer);
     } finally {
       ipcBinding.close();
-      onePassword.stop(); await headWatcher.stop(); movementWatch.stop(); await factsDrain?.stop(); await stopDelegatedSync();
+      onePassword.stop(); await messages.stop(); await headWatcher.stop(); movementWatch.stop(); await factsDrain?.stop(); await stopDelegatedSync();
       await closeRelayResources(options.relayStore, options.relayAudit);
       deregisterIpcCleanup();
       deregisterEngineCleanup();

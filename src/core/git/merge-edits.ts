@@ -52,7 +52,7 @@ export function planMerge(top: string, paths: string[], target: string, objects:
     };
     gitOk(top, ['read-tree', 'HEAD'], 'read-tree', { env });
     gitOk(top, ['update-index', '--add', '--remove', '-z', '--stdin'], 'update-index', { env, input: list(paths) });
-    const edits = gitOk(top, ['-c', 'user.name=gbrain', '-c', 'user.email=gbrain@localhost', 'commit-tree', '--no-gpg-sign', gitOk(top, ['write-tree'], 'write-tree', { env }), '-p', 'HEAD', '-m', 'Local edits, as they were before gbrain merged them'], 'commit-tree', { env });
+    const edits = gitOk(top, ['-c', 'user.name=gbrain', '-c', 'user.email=gbrain@localhost', 'commit-tree', '--no-gpg-sign', gitOk(top, ['write-tree', '--missing-ok'], 'write-tree', { env }), '-p', 'HEAD', '-m', 'Local edits, as they were before gbrain merged them'], 'commit-tree', { env });
     const merged = mergeTrees(top, edits, target, undefined, objects), plan: Plan = { edits, conflicts: new Set(merged.conflicts), files: new Map() };
     const free = paths.filter(p => !plan.conflicts.has(p));
     if (!free.length || !merged.tree) return plan;

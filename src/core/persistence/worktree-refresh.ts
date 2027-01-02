@@ -53,7 +53,7 @@ import { classifyPgAccessError } from '../pg-access-classify.ts';
 import { classifyOriginUniqueViolation } from './origin-guard.ts';
 import { refreshProgress, refreshRetryHint, seconds } from './refresh-retry-hint.ts';
 import { ledgerLocation, readLedger } from '../git/commit-ledger.ts';
-import { adoptSameContent, blockedFiles, FAST_FORWARD, holdMovedPages, localOnlyAt, withIncomingContent } from '../git/fast-forward.ts';
+import { adoptSameContent, blockedFiles, FAST_FORWARD, holdMovedPages, localOnlyAt, stagedUnderneath, withIncomingContent } from '../git/fast-forward.ts';
 import { clearUnfinished, hasUnfinishedMove, startMove, type Unfinished } from '../git/unfinished-move.ts';
 import { inTurns } from '../replace-file.ts';
 import { upstreamBeforeFetch, upstreamRewrite } from '../git/upstream-history.ts';
@@ -497,7 +497,8 @@ async function dirtyOverlap(git: Git, root: string, from: string, to: string): P
   const touches = (path: string) => incoming.some(file => file === path || (path.endsWith('/') && file.startsWith(path)) || path.startsWith(`${file}/`));
   const ours = (path: string) => isPhysicalRootMetadata(path.replace(/\/$/, '')) || path === '.gbrain-managed' || path.startsWith('.gbrain-managed/');
   const unique = [...new Set(dirty)].filter(path => !ours(path)).sort();
-  return { overlap: [...new Set([...unique.filter(path => touches(path) && inTheWay(path)), ...ignored])].sort(), preserved: unique.filter(path => !touches(path)), incoming: incoming.length };
+  const under = stagedUnderneath(root, to);
+  return { overlap: [...new Set([...unique.filter(path => touches(path) && inTheWay(path)), ...ignored, ...under])].sort(), preserved: unique.filter(path => !touches(path) && !under.includes(path)), incoming: incoming.length };
 }
 
 export async function configuredMs(engine: BrainEngine, flag: number | undefined, env: string, key: string, fallback: number, max = Infinity): Promise<number> {

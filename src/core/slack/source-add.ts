@@ -1,6 +1,6 @@
 /** `sources add --kind slack`: the registered config, and the add-time check of the token and channels (trusted local CLI only). */
 import { OperationError } from '../ops/contract.ts';
-import { resolveApiToken } from '../connectors/credentials.ts';
+import { connectorSignInWorked, resolveApiToken } from '../connectors/credentials.ts';
 import { ConnectorAuthError, type ConnectorFetch } from '../connectors/client.ts';
 import { SYNC_INTERVAL_MIN_FLOOR, type MeetingRecordMode } from '../meetings/types.ts';
 import type { MeetingsRecordChoice } from '../meetings/source-add.ts';
@@ -73,6 +73,7 @@ export async function preflightSlackAdd(sourceId: string, opts: AddSourceSlackOp
       'docs/guides/meeting-and-slack-sources.md#connector_access_denied');
   };
   const account = await api.authTest().catch(fail);
+  await connectorSignInWorked('slack');
   const infos: SlackChannelInfo[] = [];
   for (const channel of opts.channels) infos.push(await api.conversationInfo(channel).catch(fail));
   await api.usersProbe().catch(fail);

@@ -216,6 +216,23 @@ page_types:
     extractable: false
     expert_routing: false
 
+  # The chat apps' pages, as iMessage's.
+  - name: whatsapp
+    primitive: temporal
+    path_prefixes:
+      - whatsapp/
+    aliases: []
+    extractable: false
+    expert_routing: false
+
+  - name: signal
+    primitive: temporal
+    path_prefixes:
+      - signal/
+    aliases: []
+    extractable: false
+    expert_routing: false
+
   - name: calendar-event
     primitive: temporal
     path_prefixes:

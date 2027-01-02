@@ -149,6 +149,16 @@ case "\${1:-}" in
         exit 1
       fi
     fi
+    # Where a file or link takes the place of a folder, git clears the folder, staged files included, so look first.
+    _staged="$(git diff --cached --name-only --diff-filter=d -z --no-renames HEAD | while IFS= read -r -d '' _p; do
+      [ "$(git cat-file -t "origin/$_branch:$_p" 2>/dev/null)" = tree ] && printf '  %s\\n' "$_p"
+      _d="$(dirname -- "$_p")"
+      while [ "$_d" != "." ]; do [ "$(git cat-file -t "origin/$_branch:$_d" 2>/dev/null)" = blob ] && printf '  %s\\n' "$_p"; _d="$(dirname -- "$_d")"; done
+    done)"
+    if [ -n "$_staged" ]; then
+      printf 'NOT UPDATED: these staged files would be lost, because the incoming commits put something else in their place; nothing was changed. Commit them or move them with git mv, then run this again:\\n%s\\n' "$_staged" >&2
+      exit 1
+    fi
     git -c core.hooksPath=/dev/null merge --ff-only --no-overwrite-ignore --no-autostash "origin/$_branch" && exit 0
     echo "NOT UPDATED: git did not move this checkout, and no file here was changed. If git lists a file above, move or rename it (or commit your edit), then run this again." >&2
     exit 1 ;;

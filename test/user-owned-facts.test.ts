@@ -17,14 +17,18 @@ import { setRowTier } from '../src/core/trust/page-handlers.ts';
 import { runExtractConversationFactsCore } from '../src/commands/extract-conversation-facts.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
-import { pendingConnectorResult, withConnectorSync } from '../src/core/persistence/connector-sync.ts';
+import { connectorWaitBudget, pendingConnectorResult, withConnectorSync } from '../src/core/persistence/connector-sync.ts';
 import { publishConnectorPage, type PublishSummary } from '../src/core/connectors/api-source.ts';
+import { OWN_TEXT_BEGIN, OWN_TEXT_END, OWN_TEXT_HEADING } from '../src/core/google/own-text-section.ts';
+import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../src/core/facts-fence.ts';
+import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../src/core/takes-fence.ts';
 import { slackApi } from '../src/core/slack/client.ts';
 import { runSlackSync } from '../src/core/slack/slack-source.ts';
 import { parseSlackSourceConfig } from '../src/core/slack/source-config.ts';
 import { connectTemplateBrain } from './helpers/brain-template.ts';
 import { settleConnectorWrites } from './helpers/connector-fixture.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { LockStolenError } from '../src/core/db-lock.ts';
 import { slackFetch, slackTestToken, slackTs, type FakeSlack } from './helpers/slack-fixture.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { waitFor } from './helpers/wait-for.ts';
@@ -112,11 +116,11 @@ for (const kind of testBackends()) describe(`facts a person owns (${kind})`, () 
     }
     await engine.executeRaw('UPDATE persistence_brain SET enabled=$1 WHERE singleton=1', [managed]);
 
-    const channel: FakeSlack['channels'][number] = { id: 'CGENERAL01', name: 'general', messages: [] };
+    const channel: FakeSlack['channels'][number] = { id: 'CGENERAL01', name: 'general', messages: [], olderAt: NOW - 40 * DAY };
     const fake: FakeSlack = { teamId: 'TACME00001', users: { UALICE0001: { name: 'Alice Example' } }, calls: [], channels: [channel] };
     let now = NOW;
     /** One scheduled sync and the fact extraction it queues; returns the prompts that extraction sent. */
-    const sync = async ({ hold, ...options }: { noExtract?: boolean; hold?: boolean } = {}) => {
+    const sync = async ({ hold, ...options }: { noExtract?: boolean; hold?: boolean; full?: boolean } = {}) => {
       const sent = prompts.length;
       now += 1_800_000;
       const write = process.stderr.write;
@@ -384,6 +388,58 @@ for (const kind of testBackends()) describe(`facts a person owns (${kind})`, () 
       await remember(CORRECTED, { entity: ENTITY, visibility: 'world', remote: true, replaces: String(target!.id) } as never);
       expect(await copies(EARLY)).toEqual([{ ...confirmed, trust_tier: 'user_confirmed' }]);
       expect(await engine.executeRaw(`SELECT 1 FROM facts WHERE source_id=$1 AND fact=$2 AND expired_at IS NULL`, [id, CORRECTED])).toHaveLength(1);
+    });
+
+    scenario(`${brain}: a page that gets only a new header keeps its facts`, async () => {
+      const { channel, sync, copies, raw, prompts } = await slackBrain(managed, { entityPage });
+      const daysAgo = (i: number, text: string) => ({ ...say(i, text), ts: slackTs(MORNING - 2 * DAY + i * 60_000, i + 1) });
+      channel.messages.push(daysAgo(0, EARLY), daysAgo(1, note(1)), daysAgo(4, LATE));
+      await sync();
+      const facts = [...await copies(EARLY), ...await copies(LATE)], sent = prompts.length;
+      expect(facts).toHaveLength(2);
+      await raw(`UPDATE pages SET frontmatter=frontmatter-'slack_ids', content_hash='from before' WHERE source_id=$1 AND type='slack'`);
+      await sync({ full: true });
+      expect([...await copies(EARLY), ...await copies(LATE)]).toEqual(facts);
+      await raw(`UPDATE pages SET frontmatter=frontmatter-'slack_ids', content_hash='from before' WHERE source_id=$1 AND type='slack'`);
+      channel.messages.shift();
+      channel.olderAt = undefined;
+      await sync({ full: true });
+      expect([...await copies(EARLY), ...await copies(LATE)]).toEqual(facts);
+      expect(prompts).toHaveLength(sent);
+    });
+
+    if (!managed) scenario(`${brain}: so does one whose last save was stopped before its old facts were withdrawn`, async () => {
+      const { channel, sync, copies, raw, intercept } = await slackBrain(managed, { entityPage });
+      channel.messages.push(say(0, EARLY), ...talk(1, 3), say(4, LATE));
+      await sync();
+      channel.messages.push(say(5, LAST));
+      let stopped = 0;
+      intercept(sql => sql.includes('source_session=$2 AND source='), () => { stopped++; throw new LockStolenError('gbrain-sync'); }, 1);
+      await sync().catch(() => {});
+      expect(stopped).toBe(1);
+      await raw(`UPDATE pages SET frontmatter=frontmatter-'slack_ids', content_hash='from before' WHERE source_id=$1 AND type='slack'`, `UPDATE pages SET write_origin='{"channel":"connector:slack"}' WHERE source_id=$1 AND type='slack'`);
+      for (const full of [true, false, true]) {
+        await sync({ full });
+        for (const fact of [EARLY, LATE, LAST]) expect(await copies(fact)).toHaveLength(1);
+      }
+    });
+
+    for (const pending of managed ? [false, true] : [false]) scenario(`${brain}: so does one with the owner's notes, a table and a private mark${pending ? ', when the save is still on its way' : ''}`, async () => {
+      const { id, channel, sync, copies, raw } = await slackBrain(managed, { entityPage });
+      channel.messages.push({ ...say(0, `${EARLY}\n\`\`\`\nnpm test`), ts: slackTs(MORNING - 2 * DAY, 1) });
+      await sync();
+      const facts = await copies(EARLY);
+      expect(facts).toHaveLength(1);
+      const added = `\n\n${OWN_TEXT_HEADING}\n\n${OWN_TEXT_BEGIN}\nI called her about it.\n${OWN_TEXT_END}\n\n## Takes\n\n${TAKES_FENCE_BEGIN}\n| # | claim | kind | who | weight | since | source |\n|---|---|---|---|---|---|---|\n| 1 | She will sign. | bet | alice-example | 0.6 | 2026-06 | chat |\n${TAKES_FENCE_END}`;
+      const table = `## Facts\n\n${FACTS_FENCE_BEGIN}\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|---|---|---|---|---|---|---|---|---|\n${FACTS_FENCE_END}\n\n`;
+      await raw(`UPDATE pages SET frontmatter=(frontmatter-'slack_ids')||'{"visibility":"private"}', compiled_truth=replace(compiled_truth,$$\n\`\`\`$$,$$\n${table}\`\`\`$$)||$$${added}$$, content_hash='from before' WHERE source_id=$1 AND type='slack'`);
+      const wait = connectorWaitBudget.ms;
+      if (pending) connectorWaitBudget.ms = 0;
+      try { await sync({ full: true }); } finally { connectorWaitBudget.ms = wait; }
+      const [page] = await engine.executeRaw<{ body: string; ids: string | null }>(`SELECT compiled_truth AS body, frontmatter->>'slack_ids' AS ids FROM pages WHERE source_id=$1 AND type='slack'`, [id]);
+      expect(page!.ids).toBeTruthy();
+      for (const text of ['I called her about it.', 'She will sign.']) expect(page!.body).toContain(text);
+      expect(await copies(EARLY)).toEqual(facts);
     });
 
     scenario(`${brain}: a confirmation that arrives while the fact is being retired is kept`, async () => {

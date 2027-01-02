@@ -704,6 +704,7 @@ identity --probe
 status --mcp-only
 doctor --show-token
 jobs --max-cost-usd
+creds --move
 quarantine --accept-all
 db-repair --brain
 bootstrap --token-name
@@ -1465,6 +1466,7 @@ skillopt --benchmark
 eval --queries-file
 think --take
 git --legacy-lock
+creds --env
 repos --clear
 status --no-repair
 maintain --owner
@@ -2010,6 +2012,7 @@ transcripts --dir
 repair --from
 sources --token
 doctor --days
+git --missing-ok
 repair-jsonb --source
 jobs --saver
 identity --explain
@@ -2112,6 +2115,7 @@ extract --workers
 relay --thread-id
 status --priority
 jobs --diff-filter
+creds --server
 jobs --parked-code
 setup --force
 relay --worker-uds
@@ -2981,6 +2985,7 @@ setup --scopes
 sync --fresh
 identity --show-toplevel
 init --from-gbrain
+sync --child
 backup --format
 doctor --plan
 beliefs --probe
@@ -3692,6 +3697,7 @@ sources --name-only
 bootstrap --pull
 features --retry-held
 profile --event
+doctor --missing-ok
 trust --timings
 maintain --no-embed
 jobs --no-auto-embed
@@ -4185,6 +4191,7 @@ recall --id
 capture --cancel-by
 google --chat-model
 sources --no-tags
+doctor --server
 reindex-code --status
 bootstrap --jq
 household --about-role
@@ -4230,6 +4237,7 @@ init --db-only
 sources --bound-slug-prefixes
 skillpack --name-only
 identity --no-owner-card
+connectors --as-new
 sync --follow
 friction --compare
 migrate --ignore-env-override
@@ -4530,6 +4538,7 @@ jobs --channel
 models --to
 decide --kind
 recall --dated-since
+google --server
 services --explain
 self-upgrade --brain
 sweep --retry-failed
@@ -4821,6 +4830,7 @@ creds --chat-model
 recall --detail
 status --count
 post-upgrade --brain
+doctor --device
 bootstrap --exclude-standard
 people --slug
 skillpack --tier
@@ -5197,6 +5207,7 @@ jobs --scopes
 household --members
 profile --patch
 db-repair --format
+maintain --device
 doctor --repo
 maintain --progress-interval
 lint --show-toplevel
@@ -5670,6 +5681,7 @@ identity --grant-types
 book-mirror --context-file
 beliefs --row
 check-update --no-bun-floor-check
+connectors --account
 reindex-code --explain
 repos --stale
 google --access
@@ -5768,6 +5780,7 @@ repos --not
 jobs --finished-since
 doctor --stdin
 whoknows --embedding-dimensions
+doctor --child
 maintain --show-toplevel
 sources --app-pem
 reindex --since
@@ -5840,6 +5853,7 @@ sync --path-format
 maintain --clear
 init --tier
 wakeshift --source
+custody --server
 calibration --include-deleted
 sync --skill-loading
 sync --replace
@@ -5944,6 +5958,7 @@ jobs --max-age
 repos --no-federated
 custody --out
 post-upgrade --concurrency
+maintain --short
 sources --full
 repair --key
 init --no-federated
@@ -5961,6 +5976,7 @@ setup --no-hooks
 brainstorm --resume
 relay --repo-handle
 apply-migrations --concurrency
+sync --no-show-signature
 reindex-code --embedding-model
 check-resolvable --fix
 post-upgrade --skills-index-only
@@ -5973,6 +5989,7 @@ friction --no-redact
 onboard --http
 jobs --skill-loading
 eval --decide-calibration
+post-upgrade --account
 profile --dated-since
 maintain --remotes
 resolvers --source
@@ -6106,6 +6123,7 @@ recall --mcp-only
 doctor --no-capture
 backup --mode
 episodes --source-id
+transcripts --as-new
 relay --openclaw-gateway-url
 connect --no-accept-pending
 dream --list
@@ -6462,6 +6480,7 @@ upgrade --apply-clean-hunks
 migrate --source-id
 doctor --is-inside-work-tree
 core --priority
+git --prefix
 relay --hermes-attach-cli
 doctor --out
 jobs --filters
@@ -6675,6 +6694,7 @@ repair --rebind-checkout
 embed --background
 post-upgrade --scope
 bootstrap --local
+custody --move
 git --http
 onboard --no-autopilot-install
 doctor --federated
@@ -6688,6 +6708,7 @@ profile --terms-url
 status --prefer
 resolvers --json
 quarantine --http
+sync --device
 diag --about
 hook --only
 bootstrap --version
@@ -7005,6 +7026,7 @@ apply-migrations --mode
 bootstrap --abbrev-ref
 repos --get-all
 household --due
+repos --channels
 household --gift
 jobs --term
 sync --owner-skill
@@ -7405,6 +7427,7 @@ apply-migrations --source
 git --count
 connectors --deadline
 doctor --file
+sync --ignore-submodules
 embeddings --room
 claw-test --message
 facts --only
@@ -7751,6 +7774,7 @@ code-def --limit
 doctor --reranker
 relay --once
 quarantine --version
+upgrade --account
 onboard --prefer
 maintain --retry-failed
 maintain --src-subpath
@@ -7922,6 +7946,7 @@ config --recommended
 doctor --content-root
 retrieval-upgrade --dim
 git --no-follow-tags
+maintain --child
 doctor --short
 sync --confirm-destructive
 identity --help
@@ -8199,6 +8224,7 @@ repos --repair
 reindex-frontmatter --max-cost-usd
 doctor --value
 auth --state
+google --move
 init --rebase
 engine --http
 sync --migrate-only
@@ -9141,6 +9167,7 @@ doctor --code
 eval --dedup-type-ratio
 maintain --client
 relay --target
+connectors --same
 migrate --expected-state
 doctor --allow-old-serve
 `;

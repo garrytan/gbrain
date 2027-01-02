@@ -31,9 +31,9 @@ import { loadWorkspaceAllowlist } from '../secret-scan-allowlist.ts';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { literalPathspecs } from '../git-env.ts';
 import { git, gitOk, type GitRun } from './git-run.ts';
-import { assertNoneCutShort, clearUnfinished, undoUnfinishedMove, unfinishedSince } from './unfinished-move.ts';
+import { assertNoneCutShort, clearUnfinished, hasUnfinishedMove, undoUnfinishedMove, unfinishedSince } from './unfinished-move.ts';
 import { behindTarget, blockedFiles, blockedReason, deletionsUndone, FAST_FORWARD, moveKeepingLocalFiles, type Behind, type BlockedFiles } from './fast-forward.ts';
-import { ageMs, BEHIND_ASK_MS, CATCH_UP_MS, lagBehind, lagOf, noteFetched, type Blocking, type Lag } from './behind.ts';
+import { ageMs, BEHIND_ASK_MS, CATCH_UP_MS, lagBehind, lagOf, noteFetched, noteMoved, type Blocking, type Lag } from './behind.ts';
 import { moveOverEdits, type MergedEdits } from './merge-edits.ts';
 import { cachedGitVersion, mergeTrees, type MergeTree } from './merge-trees.ts';
 export { gitVersion } from './merge-trees.ts';
@@ -1317,12 +1317,13 @@ function advanceLocked(root: string, target: string, expectedHead: string): Move
   if (undone) return stay(undone);
   const move = () => moveKeepingLocalFiles(root, target, () => withIndexRetry(root, ['-c', 'core.hooksPath=/dev/null', '-c', 'merge.autoStash=false', ...FAST_FORWARD, '--quiet', target], 'checkout advance'));
   const r = move();
-  if (r.code === 0) return { checkout: 'advanced' };
+  if (r.code === 0) { noteMoved(root); return { checkout: 'advanced' }; }
   const blocked = blockedFiles(root, r.stderr, target);
   if (blocked) {
     const lag = lagOf(root, target, blocked), age = ageMs(lag.behind), edits = lag.blocking?.filter(b => b.kind === 'merges').map(b => b.path) ?? [];
     const allMerge = edits.length > 0 && edits.length === blocked.edited.length + blocked.local_only.length;
     const merged = allMerge && age >= CATCH_UP_MS ? moveOverEdits(root, target, edits, move, age >= BEHIND_ASK_MS) : null;
+    if (merged) noteMoved(root);
     return merged ? { checkout: 'advanced', merged_edits: merged } : stay(blocked, lag);
   }
   throw opError('git_unavailable', `git could not fast-forward ${root} to ${target.slice(0, 12)}.`,

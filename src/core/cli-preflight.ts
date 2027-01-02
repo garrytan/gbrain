@@ -445,7 +445,7 @@ function warnScriptModeBunfig(startupCwd: string): void {
  * stdin/stdout/stderr are redirected to. Windows has no /dev/tty; the stdio
  * `isTTY` flags are the closest proxy there.
  */
-function hasControllingTerminal(): boolean {
+export function hasControllingTerminal(): boolean {
   if (process.platform === 'win32') {
     return Boolean(process.stdin.isTTY || process.stdout.isTTY || process.stderr.isTTY);
   }
@@ -576,6 +576,10 @@ export const GUARDRAILS_ASSIGNED_BY_CWD_DOTENV =
 /** `bun --env-file=<file> src/cli.ts`: the person named the file to load, and Bun read that one instead of the cwd's. */
 const envFileAsked = (execArgv: readonly string[]): boolean => execArgv.some((a) => a === '--env-file' || a.startsWith('--env-file='));
 
+let caller: Record<string, string | undefined> | null = null;
+/** The environment gbrain was started with, before its own `.env` filled it. Null where no preflight ran, as in tests. */
+export const callerEnv = (): Readonly<Record<string, string | undefined>> | null => caller;
+
 export async function runCliPreflight(): Promise<void> {
   const startupCwd = process.cwd();
   const hop = verifiedHop(startupCwd);
@@ -593,6 +597,7 @@ export async function runCliPreflight(): Promise<void> {
     // only); the re-run started in the neutral dir, so it has nothing to say.
     warnScriptModeBunfig(startupCwd);
   }
+  caller = { ...process.env };
   const cwd = process.cwd();
   const assignments = parseCwdDotenv(cwd);
   const collision = cwdIsOperatorConfigDir(cwd, assignments);
@@ -616,6 +621,7 @@ export async function runCliPreflight(): Promise<void> {
       dropped.push('DATABASE_URL');
     }
     if (dropped.length > 0) await reexecSanitized(cwd, dropped);
+    caller = { ...process.env };
   }
   loadGbrainEnvFile(configDir);
   if (process.env.GBRAIN_GUARDRAILS_MODULE) {
