@@ -9,7 +9,7 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -243,6 +243,20 @@ describe('a checkout catches up without anyone asking', () => {
     expect({ code: r.code, status: JSON.parse(r.out).status, head: late.head(), incoming: read(late.here, 'a.md'), mine: read(late.here, 'other.md'), dirty: late.status() })
       .toEqual({ code: 0, status: 'advanced', head: late.tip, incoming: text({ 2: 'theirs' }), mine: 'mine\n', dirty: ' M other.md' });
   }, 60_000);
+
+  test('a file deleted or renamed here without git add does not come back with the remote\'s change: it is named, and its step works', async () => {
+    const c = lagged(7), other = lagged(7);
+    renameSync(join(c.here, 'a.md'), join(c.here, 'renamed.md')); rmSync(join(other.here, 'a.md'));
+    git(other.here, 'commit', '-qm', 'local', 'other.md');
+    const before = [c.status(), other.status()];
+    const runs = [pull(c), JSON.parse(cli(c, '--pull', '--require-clean', '--json').out), await withEnv(ENV, () => reconcileCheckout(other.here, { publish: false }))];
+    expect(runs.map(r => [r.status, r.blocking.map((b: { path: string; kind: string }) => [b.path, b.kind])])).toEqual(['lagging', 'skipped_dirty', 'lagging'].map(status => [status, [['a.md', 'removed_here']]]));
+    expect([c.status(), other.status()]).toEqual(before);
+    execFileSync('bash', ['-c', /\((git -C [^)]*restore .*)\)\.$/.exec(runs[0].blocking[0].next)![1]!]);
+    expect({ status: pull(c).status, head: c.head(), here: read(c.here, 'a.md'), dirty: c.status() }).toEqual({ status: 'advanced', head: c.tip, here: text({ 2: 'theirs' }), dirty: ' M other.md\n?? renamed.md' });
+    const both = lagged(0); rmSync(join(both.here, 'other.md'));
+    expect({ status: pull(both).status, dirty: both.status() }).toEqual({ status: 'advanced', dirty: ' D other.md' });
+  }, 90_000);
 
   test('the cron says which file holds a checkout back, and changes nothing', async () => {
     await withEnv(ENV, async () => {

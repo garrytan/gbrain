@@ -342,7 +342,7 @@ happened to it (`kind` in `--json`) and the step that settles it:
 | `merges` | edited here; the edit merges with the incoming version | commit it, or throw the edit away |
 | `conflicts` | changed here and on the remote in the same place | commit it, then choose which version wins ([conflicts](#conflicts)), or throw the edit away |
 | `removed_upstream` | edited here, removed on the remote | commit it and choose "ours" to keep it, or throw the edit away to let it go |
-| `removed_here` | deleted here, changed on the remote | commit the deletion and choose "ours", or bring the file back to take the remote's version |
+| `removed_here` | deleted or renamed here, with or without `git add`, and changed on the remote | commit the deletion and choose "ours", or bring the file back to take the remote's version |
 | `untracked` | only on this machine, at a path the remote now uses | move or rename it, or delete it if nobody needs it |
 | `staged` | one version is staged, another is on disk | compare them (`git diff -- <file>`); committing saves the one on disk and drops the staged one |
 | `edited` | edited here; gbrain could not work out whether it merges | commit it, or throw the edit away |
