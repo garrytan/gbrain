@@ -62,7 +62,7 @@ export function formatEntityResult(r: any): string {
   if (touched) lines.push(`  last touched: ${String(touched).slice(0, 10)}`);
   if (c.open_threads?.length) {
     lines.push('  open threads:');
-    for (const t of c.open_threads) lines.push(`    [${t.kind}] ${t.text}${t.date ? ` (${String(t.date).slice(0, 10)})` : ''}`);
+    for (const t of c.open_threads) lines.push(`    [${t.kind}] ${t.attributed_to === 'assistant' ? '(assistant said) ' : ''}${t.text}${t.date ? ` (${String(t.date).slice(0, 10)})` : ''}`);
   }
   if (c.edges?.length) {
     lines.push('  edges:');
