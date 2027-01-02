@@ -147,7 +147,8 @@ Some things are different afterwards:
 - **A page you restored there,** whose file somebody had taken out of Git, is in the old brain's database only, if gbrain just reads that folder.
 - **Who reads a source.** If others read a source on the Rust engine than in the old brain, only you read it in the old brain afterwards, and a member whose reading was changed is disabled there. Both are named, and gbrain doesn't guess which of the two you meant.
   Members who were added are only named: add them yourself. A source that was added is there, without a folder.
-- **Embeddings.** Changed pages have new passages. `gbrain embed --stale` makes and pays for their embeddings. Until then words find them.
+- **Calls from before.** An agent that lost an answer may send the same call again with its old `request_id`. It is refused and changes nothing, here and on the Rust engine.
+- **Embeddings.** Changed pages have new passages. `gbrain embed --stale` makes and pays for their embeddings, and `gbrain embed --stale --facts --source <id>` those of the facts saved there. Until then words find them.
 - **Links and timeline entries of a changed page** are read again from its text, as with any save.
 - **A changed page counts as changed on the day it comes back.** When it was changed on the Rust engine isn't brought along yet.
 

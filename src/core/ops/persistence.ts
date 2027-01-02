@@ -2,6 +2,7 @@
 import { OperationError, opError, type Operation, type OperationContext } from './contract.ts';
 import { invalidParam, readFix } from './op-fix.ts';
 import { isValidSourceId } from '../source-id.ts';
+import { refuseAskedThere } from '../brain-copy/used-requests.ts';
 import { enforceBoundClientOpAllowList, enforceClientSlugFence, enforceSubagentSlugFence, localFederatedScope, normalizeSlugPrefix, parseSourceIdParam, readPolicyOpts, resolveRequestedScope } from './context.ts';
 import { hasScope } from '../scope.ts';
 import { normalizeTokenScopes } from '../legacy-token-scope.ts';
@@ -271,7 +272,7 @@ export const persistenceOperations: Operation[] = [
         const proposal = await ownProposal(ctx, principal, id);
         if (proposal) return (await import('../persistence/memory-proposals.ts')).proposalReceipt(proposal);
         row = await hostOperatorReceipt(ctx, access, id);
-        if (!row) throw missing(callerSource(ctx));
+        if (!row) { refuseAskedThere(String(params.request_id)); throw missing(callerSource(ctx)); }
       }
       let receipt: Record<string, unknown> = { ...await publicReceipt(ctx, row, (await writeHealthFacts(ctx.engine, [row])).get(row.id), { includeDanglingLinks: true }), ...await approvedProposal(ctx, principal, row) };
       if (!appliesRemoteReadPolicy(ctx.remote) && row.state === 'committed' && (row.operation === 'forget' || row.operation === 'forget_fact')) {

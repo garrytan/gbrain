@@ -20,13 +20,9 @@ const LEAVING: &str = "leaving";
 /// Enough for one answer.
 const BYTES_AT_ONCE: usize = 16 << 20;
 
-fn text(bytes: Option<Vec<u8>>, page: &Page) -> Result<Option<String>> {
-    bytes.map(String::from_utf8).transpose().map_err(|_| {
-        Error::Refused(format!(
-            "not_text: the file of {}/{} isn't UTF-8, so the other brain can't take it",
-            page.source, page.slug
-        ))
-    })
+/// The text of a file as the other brain reads it from Git too, with a sign for each letter that isn't UTF-8, and whether it has one of those.
+fn text(bytes: Vec<u8>) -> (String, bool) {
+    String::from_utf8(bytes).map_or_else(|e| (String::from_utf8_lossy(e.as_bytes()).into_owned(), true), |text| (text, false))
 }
 
 /// Who may read what, as `copy` got it, without the rows it came from.
@@ -74,10 +70,11 @@ pub fn changed(brain: &Brain, after: u64, most: usize) -> Result<Value> {
                 let file = if page.path.is_empty() {
                     None
                 } else if page.deleted_at.is_some() {
-                    text(files.last(&page.source, &page.path)?, &page)?
+                    files.last(&page.source, &page.path)?
                 } else {
-                    text(files.file(&page.source, &page.path)?.bytes, &page)?
+                    files.file(&page.source, &page.path)?.bytes
                 };
+                let (file, garbled) = file.map(text).unzip();
                 let versions = now.unchecked().children::<Version>(number)?;
                 let is_open = |v: &Version| {
                     let whole = (v.truth.clone(), v.timeline.clone());
@@ -94,7 +91,7 @@ pub fn changed(brain: &Brain, after: u64, most: usize) -> Result<Value> {
                 for id in now.unchecked().facts_of(number)? {
                     facts.extend(now.unchecked().get::<Fact>(id, 0)?.filter(|f| f.page == number).map(|f| (id, f)));
                 }
-                json!({ "number": number, "page": page, "current": current, "private": page.is_private(), "file": file.filter(|_| current), "said": said.map(|b| (b.truth, b.timeline)), "versions": new, "open_versions": open, "facts": facts })
+                json!({ "number": number, "page": page, "current": current, "private": page.is_private(), "file": file.filter(|_| current), "garbled": garbled == Some(true), "said": said.map(|b| (b.truth, b.timeline)), "versions": new, "open_versions": open, "facts": facts })
             }
         });
     }
@@ -269,16 +266,18 @@ enum Wish {
         claims: Vec<Claim>,
     },
     Held {},
+    /// Which saves were asked for here, so that none of them is carried out again there.
+    Requests {},
     /// Whether each of these was purged here or before.
     Purged {
         source: String,
         hashes: Vec<String>,
     },
     /// The other brain has it all now, so nobody may save here any more. Unless a save waits where somebody committed meanwhile: what becomes of it is open until that is
-    /// read, and the other brain has to ask for all of it again. The `last` time it stays as it is.
+    /// read, and the other brain has to ask for all of it again. So it does when Git was busy before, and such a save went there only now and says something else since.
+    /// The `last` time it stays as it is, and so it does for a GBrain from before this, which doesn't say which time it is and wouldn't ask again.
     Done {
-        #[serde(default)]
-        last: bool,
+        last: Option<bool>,
     },
 }
 
@@ -323,7 +322,7 @@ pub fn back(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<()>
     let git = in_git(&brain)?;
     tell(
         out,
-        &json!({ "of": was.from, "moved_back": false, "access": access, "git": git }),
+        &json!({ "of": was.from, "moved_back": false, "access": access, "git": git, "can_ask_again": true }),
     )?;
     for line in lines.lines() {
         match serde_json::from_str::<Wish>(&line?).or_else(|e| bad("a line can't be read", e))? {
@@ -334,18 +333,31 @@ pub fn back(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<()>
             Wish::AreForgotten { claims } => tell(out, &are_forgotten(&brain, &claims)?)?,
             Wish::Purged { source, hashes } => tell(out, &json!({ "purged": brain.were_purged(&source, &hashes)? }))?,
             Wish::Held {} => tell(out, &held(&brain)?)?,
+            Wish::Requests {} => {
+                let now = brain.records.store().snapshot()?;
+                let (salt, requests) = now.unchecked().requests()?;
+                tell(out, &json!({ "salt": salt, "requests": requests }))?;
+            }
             Wish::Done { last } => {
                 let mut left = BTreeMap::new();
                 if let Records::Followed(files) = &brain.records {
                     left = waiting(files, false);
                     left.retain(|_, files| !files.is_empty());
                     let behind = |source: &str| files.is_behind(source).unwrap_or(true);
-                    if !last && left.keys().any(|source| behind(source)) {
+                    if last == Some(false) && left.keys().any(|source| behind(source)) {
                         return tell(out, &json!({ "again": true }));
                     }
                     // Git can have been busy at the start, and nobody commits for this brain later.
+                    let texts = || {
+                        let all = left.iter().flat_map(|(source, paths)| paths.iter().map(move |path| (source, path)));
+                        all.map(|(source, path)| Ok(files.file(source, path)?.bytes)).collect::<Result<Vec<_>>>()
+                    };
+                    let before = texts()?;
                     for source in left.keys().filter(|source| !behind(source)) {
                         while files.round(source).is_ok_and(|went| went) {}
+                    }
+                    if last == Some(false) && texts()? != before {
+                        return tell(out, &json!({ "again": true }));
                     }
                     left = waiting(files, false);
                     left.retain(|_, files| !files.is_empty());

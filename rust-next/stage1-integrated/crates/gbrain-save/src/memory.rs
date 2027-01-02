@@ -481,6 +481,13 @@ impl Ask<'_> {
         self.save(|| {
             let (fact, place) = self.fact(&id)?;
             let source = fact.source.clone();
+            if let Some(named) = self.p.source_id.as_ref().filter(|s| **s != source) {
+                return refuse(
+                    "not_found",
+                    format!("The source {named} has no fact {id}. Nothing was forgotten."),
+                    "Leave the source out: the id alone names the fact. recall gives the ids of a source.",
+                );
+            }
             let on = place.page.as_ref().map(|p| &p.slug);
             let mut answer = json!({ "id": id, "reason": reason, "expired": true, "page": on, "protocol_version": PROTOCOL });
             let is_private = place.is_private();

@@ -23,7 +23,7 @@ use std::ops::Range;
 use tables::{FACTS, LINKS, Row, TAKES, is_day, time_of_day};
 use text::{space, trim};
 
-pub use head::{Fields, fields};
+pub use head::{Fields, fields, split};
 pub use slug::slug;
 
 /// Reads the pages of a source.

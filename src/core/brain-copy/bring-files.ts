@@ -33,6 +33,11 @@ export class Folders {
     return new Folders(engine, roots, keep, saveAgain, isCommitted);
   }
 
+  hashOf(page: Place): string | undefined {
+    const root = this.roots.get(page.source), path = root === undefined ? undefined : join(root, `${page.slug}.md`);
+    return path === undefined || !existsSync(path) ? undefined : sha256(readFileSync(path));
+  }
+
   /** The hash of the file in a page's place, once a copy of it is kept. Somebody has changed it, and the page's own text gets its place. */
   async keepChanged(page: Place): Promise<string | undefined> {
     const root = this.roots.get(page.source);

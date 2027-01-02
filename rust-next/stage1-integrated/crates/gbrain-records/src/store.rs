@@ -430,6 +430,13 @@ impl<T: Tables> Reader<T> {
             .map(|item| Ok(self::number(&item?.0.value()[1..])))
             .collect()
     }
+    /// Every request that was ever answered here, as `request_key` names it, and the salt of those names.
+    pub fn requests(&self) -> Result<(String, Vec<String>)> {
+        let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let all = self.t.lookup().range(&[REQUEST][..]..&[REQUEST + 1][..])?;
+        let all = all.map(|item| Ok(hex(&item?.0.value()[1..])));
+        Ok((hex(self.names.salt()), all.collect::<Result<_>>()?))
+    }
     /// What was answered to this request. `Null` if it was made too long ago to know.
     pub fn answer_to(&self, request: &str) -> Result<Option<serde_json::Value>> {
         let Some((_, at)) = self.request_at(request)? else {

@@ -26,6 +26,7 @@ import './helpers/rust-next-limited-engine.ts';
 import './helpers/rust-next-half-way-engine.ts';
 import './helpers/rust-next-hidden-chats-engine.ts';
 import './helpers/rust-next-made-from-engine.ts';
+import './helpers/rust-next-old-calls-engine.ts';
 import './helpers/rust-next-only-read-folder-engine.ts';
 import './helpers/rust-next-renamed-origin-engine.ts';
 import './helpers/rust-next-while-moving-engine.ts';

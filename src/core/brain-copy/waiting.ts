@@ -6,7 +6,10 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { configDir } from '../config.ts';
 import type { BrainEngine } from '../engine.ts';
+import { stripFactsFence } from '../facts-fence.ts';
+import { stripLinksSection } from '../links-fence.ts';
 import { serializeMarkdown } from '../markdown.ts';
+import { stripTakesFence } from '../takes-fence.ts';
 
 type Raw = Record<string, unknown>;
 interface Waits { what: string; from: string; /** The texts that a row only has the numbers of. */ texts?: string; by?: string }
@@ -31,13 +34,15 @@ export async function countWaiting(tx: Pick<BrainEngine, 'executeRaw'>): Promise
 
 /** A fence that no line of this text ends. */
 const fenced = (text: string, as: string) => { const fence = '`'.repeat(Math.max(3, ...[...text.matchAll(/`+/g)].map(m => m[0].length + 1))); return `${fence}${as}\n${text}\n${fence}`; };
+/** A text without the tables that its page has now. The Rust engine keeps them when a save comes without them, and a table in a save replaces them. */
+const withoutTablesOf = (now: string, text: string) => [stripFactsFence, stripTakesFence, stripLinksSection].reduce((t, strip) => (strip(now) === now ? t : strip(t)), text);
 /** The page as it was before the edit that waits. */
 async function textBefore(engine: BrainEngine, row: Raw): Promise<string | null> {
   const id = (row.before_state as Raw | null)?.version_id;
-  const [page] = await engine.executeRaw<{ slug: string; source: string; type: string; title: string }>('SELECT slug, source_id AS source, type, title FROM pages WHERE id = $1', [row.target_id]);
+  const [page] = await engine.executeRaw<{ slug: string; source: string; type: string; title: string; now: string | null }>('SELECT slug, source_id AS source, type, title, compiled_truth AS now FROM pages WHERE id = $1', [row.target_id]);
   if (id == null || !page) return null;
   const was = (await engine.getVersions(page.slug, { sourceId: page.source })).find(v => Number(v.id) === Number(id));
-  return was?.compiled_truth == null || was.body_storage === 'segmented' ? null : serializeMarkdown(was.frontmatter ?? {}, was.compiled_truth, '', { type: page.type, title: page.title, tags: await engine.getTags(page.slug, { sourceId: page.source }) }).trimEnd();
+  return was?.compiled_truth == null || was.body_storage === 'segmented' ? null : serializeMarkdown(was.frontmatter ?? {}, withoutTablesOf(page.now ?? '', was.compiled_truth), '', { type: page.type, title: page.title, tags: await engine.getTags(page.slug, { sourceId: page.source }) }).trimEnd();
 }
 
 /** Writes the list, and says how many it has and where it is. Without anything that waits there is none. */
@@ -54,7 +59,7 @@ export async function writeWaiting(engine: BrainEngine): Promise<{ count: number
       if (row.action !== 'lower_page') { parts.push(fenced(JSON.stringify(row, null, 2), 'json')); continue; }
       const before = await textBefore(engine, row), name = `${String(row.source_id)}/${String((row.before_state as Raw | null)?.slug)}`;
       parts.push(`### ${name}`, `The edit is saved, and the page on the Rust engine has it (tp${String(row.id)} in the old brain).`,
-        ...(before === null ? ['Its earlier text can be read in the old brain.'] : ['If you don\'t want the edit, save the earlier text again with `gbrain put`. This is what it said, with the tags it has now. Its timeline stays as it is:', fenced(before, 'markdown')]));
+        ...(before === null ? ['Its earlier text can be read in the old brain.'] : ['If you don\'t want the edit, save the earlier text again with `gbrain put`. This is what it said, with the tags it has now. Its timeline, facts, takes and links stay as they are:', fenced(before, 'markdown')]));
     }
   }
   if (!count) { rmSync(list, { force: true }); return null; }

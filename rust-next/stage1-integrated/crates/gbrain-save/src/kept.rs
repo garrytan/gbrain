@@ -4,7 +4,7 @@
 
 use crate::commands::notice;
 use crate::facts::{as_the_store, end_of_line, timeline};
-use crate::page::{body, mark};
+use crate::page::{body, mark, with_field};
 use crate::{Result, refuse};
 use gbrain_pages::tables::{self, FACTS, Kind, LINKS, TAKES, Table};
 use gbrain_pages::entries;
@@ -31,6 +31,53 @@ pub fn with_tables_of(old: &str, new: &str, owns: bool) -> Result<(String, Vec<V
         }
     }
     Ok((new, said))
+}
+
+/// The new text with the old one's type and tags, if it says nothing about them, and what to say about it. An agent often sends a page as a heading and
+/// text, and its lists would lose the page. Also whether tags are among them.
+pub fn with_labels_of(old: &str, new: &str) -> (String, Vec<Value>, bool) {
+    let fields = |text: &str| gbrain_pages::split(text).ok().map(|(all, _)| all);
+    let (mut new, mut said, mut has_tags) = (new.to_owned(), Vec::new(), false);
+    let Some(had) = fields(old) else {
+        return (new, said, false);
+    };
+    for name in ["type", "tags"] {
+        let Some(was) = had.get(name) else { continue };
+        let plain = match was {
+            Value::String(one) if !one.trim().is_empty() => one.clone(),
+            Value::Array(all) if !all.is_empty() => {
+                let all: Vec<&str> = all.iter().filter_map(Value::as_str).collect();
+                format!("[{}]", all.join(", "))
+            }
+            _ => continue,
+        };
+        // A text without fields has none, and one whose fields can't be read is refused later.
+        let Some(now) = fields(&new).filter(|n| !n.contains_key(name)) else {
+            continue;
+        };
+        let is_kept = |text: &String| {
+            fields(text).is_some_and(|mut f| f.remove(name).as_ref() == Some(was) && f == now) && text[body(text)..].trim_start() == new[body(&new)..].trim_start()
+        };
+        let Some(kept) = [plain, was.to_string()]
+            .iter()
+            .map(|value| with_field(&new, name, value))
+            .find(is_kept)
+        else {
+            continue;
+        };
+        new = kept;
+        has_tags |= name == "tags";
+        let how = if name == "tags" {
+            "To take them away, save the page with `tags: []` between the --- lines."
+        } else {
+            "To change it, write another one between the --- lines."
+        };
+        said.push(notice(
+            &format!("{name}_kept"),
+            &format!("The new text doesn't say the page's {name}, so the page keeps what it had: {name}: {was}. {how}"),
+        ));
+    }
+    (new, said, has_tags)
 }
 
 /// The tables of one kind, with their places in the text below the fields.

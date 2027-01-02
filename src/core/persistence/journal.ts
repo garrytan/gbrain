@@ -8,6 +8,7 @@ import { markNotAdmitted, OperationError, opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import type { Action } from '../agent-output.ts';
 import { digest, jsonBytes, requireUuid } from './digest.ts';
+import { refuseAskedThere } from '../brain-copy/used-requests.ts';
 import { authorizeWrite } from './authority.ts';
 import { journalLimitKey, oneYearCapacity, readJournalLimits, readReceiptRetentionDays } from './limits.ts';
 import { UNRESOLVED_CALLER_REFUSAL_SQL } from './terminal-classify.ts';
@@ -368,6 +369,7 @@ async function prepareAdmission(engine: BrainEngine, input: WriteAdmission, over
       hooks?.onReplay?.();
       return verified;
     }
+    if (input.requestId && input.operation !== 'submit_job') refuseAskedThere(input.clientRequestId ?? input.requestId);
     await hooks?.beforeAdmit?.(tx);
     // #6904: only after a replay returned, so an accepted request id reconciles whatever the schema reads.
     const schemaRefusal = await schemaAdmissionRefusal(tx);

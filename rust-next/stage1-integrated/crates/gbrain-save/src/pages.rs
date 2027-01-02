@@ -2,7 +2,7 @@
 
 use crate::commands::{Ask, Plan, Shown, expect, hash, name_taken, normal, notice, tags_of_row};
 use crate::facts::{as_shown, as_the_store, saved_by_others, timeline};
-use crate::kept::{with_tables_of, with_timeline_of};
+use crate::kept::{with_labels_of, with_tables_of, with_timeline_of};
 use crate::page::{
     Mark, body, edited, is_open, mark, names_its_readers, revision, with_mark, with_section,
     with_trust_of,
@@ -515,8 +515,18 @@ impl Ask<'_> {
             let source = self.target()?;
             let old = self.to_change(&source, &slug)?;
             let mut with_days = None;
+            let (new, mut more, has_tags) = old.as_ref().map_or_else(|| (new.clone(), Vec::new(), false), |o| with_labels_of(&o.seen, new));
+            let new = &new;
             if let Some(old) = &old {
                 self.is_whole(&old.seen, new)?;
+                // As for a table that was left out.
+                if has_tags && self.opens(&source, old, new)? {
+                    return refuse(
+                        "visibility_not_applied",
+                        "The page is private, and it has tags that the new text leaves out. Everybody could read them, and they would be in Git. Nothing was saved.",
+                        "Send `tags` between the --- lines with those that everybody may read, or `tags: []`. get_page gives the page's tags.",
+                    );
+                }
                 if !self.p.allow_empty || !text_below(new).trim().is_empty() {
                     with_days = with_timeline_of(&old.seen, new)?;
                 }
@@ -531,7 +541,6 @@ impl Ask<'_> {
             }
             let before = if old.is_none() { self.page_called(&source, &slug)? } else { None };
             let mut plan = self.changed(source, &slug, old.as_ref(), with_days.as_ref().unwrap_or(new), false)?;
-            let mut more = Vec::new();
             if with_days.is_some() {
                 more.push(days_stay());
             }

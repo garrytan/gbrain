@@ -4,7 +4,7 @@
  *
  * Every step can be done twice, so a command that was stopped is simply run again.
  */
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { atomicWriteFileSync } from '../core/atomic-write.ts';
@@ -23,6 +23,7 @@ import { Committed, keepRemoteHad, claimGoogles, ownFolders, type ReadTo, type R
 import { atOneMoment, numbersOf, readAccess, searchSettingsOf, survey, type Access } from '../core/brain-copy/read-postgres.ts';
 import { aboutLimited, limitedIn } from '../core/brain-copy/limited.ts';
 import { LEFT_OUT, LEFT_OUT_COLUMNS } from '../core/brain-copy/tables.ts';
+import { countRequestsThere, dropRequestsThere, keepRequests, keepRequestsThere } from '../core/brain-copy/used-requests.ts';
 import { writeWaiting } from '../core/brain-copy/waiting.ts';
 import { configDir, effectiveEnvDatabaseUrl, loadConfig, loadConfigFileOnly, saveConfig, toEngineConfig, type GBrainConfig } from '../core/config.ts';
 import { resolvePoolSize } from '../core/db.ts';
@@ -179,7 +180,7 @@ async function over(file: Moved, dir: string, { leaveOut, limitedAsPrivate, diff
       let same = false;
       try {
         const all = await rounds.end();
-        if (isSame(all)) waiting = await writeWaiting(engine);
+        if (isSame(all)) { waiting = await writeWaiting(engine); await keepRequests(engine); }
         same = report(all, json, out, 'Comparison done.', { ...about, ...(waiting ? { waiting } : {}) });
         if (same) await markClosed(engine, { ...closed, state: 'moved', of: all.seen.from }, closed);
       } catch (e) {
@@ -197,6 +198,7 @@ async function over(file: Moved, dir: string, { leaveOut, limitedAsPrivate, diff
       say(`The brain was closed for saves for ${((Date.now() - began) / 1000).toFixed(1)} seconds.`);
     } else {
       waiting = await writeWaiting(engine);
+      await keepRequests(engine);
       chats = await takeChats(engine, dir);
       await takeChatRecords(engine, dir);
       saveConfig(await takeSettings(engine, next, say));
@@ -355,7 +357,8 @@ async function tryBack(file: Moved, { json, onlyIfSame, discard }: Options, deps
     const unpushed = await pushLast(engine, dir, say);
     for (const { said } of unpushed) say(said);
     rmSync(cutOff, { force: true });
-    return done({ brought_back: counts, ...(unpushed.length ? { not_pushed: unpushed.map(({ said: _, ...u }) => u) } : {}), ...(differ.length ? { settings_differ: differ } : {}) }, [Array.isArray(counts.held) ? `What was saved on the Rust engine is in this brain, except for the ${counts.held.length} things named above, and it is in use again.` : 'Everything that was saved on the Rust engine is in this brain, and it is in use again.', RESTART, 'gbrain embed --stale makes the changed pages findable by meaning.']);
+    const facts = (await engine.executeRaw<{ id: string }>('SELECT DISTINCT source_id AS id FROM facts WHERE expired_at IS NULL AND embedding IS NULL ORDER BY 1')).map(s => s.id);
+    return done({ brought_back: counts, ...(unpushed.length ? { not_pushed: unpushed.map(({ said: _, ...u }) => u) } : {}), ...(differ.length ? { settings_differ: differ } : {}) }, [Array.isArray(counts.held) ? `What was saved on the Rust engine is in this brain, except for the ${counts.held.length} things named above, and it is in use again.` : 'Everything that was saved on the Rust engine is in this brain, and it is in use again.', RESTART, 'gbrain embed --stale makes the changed pages findable by meaning.', ...(facts.length ? [`It leaves out facts. For those: ${facts.map(id => `gbrain embed --stale --facts --source ${id}`).join(' && ')}`] : [])]);
   };
   try {
     let closed = await readClosed(engine);
@@ -420,7 +423,10 @@ async function tryBack(file: Moved, { json, onlyIfSame, discard }: Options, deps
       counts = undone;
       closed = { ...closed, state: 'returning' };
       atomicWriteFileSync(join(dir, HELD), JSON.stringify(counts.held ?? []), { mode: 0o600 });
-      const { waiting, again } = await session.ask({ done: { last } }) as { waiting?: Record<string, string[]>; again?: boolean };
+      // One from before it could ask again refuses what it doesn't know.
+      dropRequestsThere();
+      if (session.first.can_ask_again) keepRequestsThere(await session.ask({ requests: {} }) as { salt: string; requests: string[] }, (session.first.access as Access).members.map(m => String(m.id)));
+      const { waiting, again } = await session.ask({ done: session.first.can_ask_again ? { last } : {} }) as { waiting?: Record<string, string[]>; again?: boolean };
       if (again) return null;
       for (const [source, files] of Object.entries(waiting ?? {})) say(`Git was busy in the repository of ${source}, so what was saved on the Rust engine isn't committed there for these files, though the pages in this brain have it: ${files.join(', ')}. Compare them with gbrain sources git-gap ${source}, and commit what belongs there.`);
     } else {
@@ -434,6 +440,7 @@ async function tryBack(file: Moved, { json, onlyIfSame, discard }: Options, deps
       sayHeld(held, dir);
       if (held.length) counts = { held };
     }
+    countRequestsThere();
     // It opens last. So one that takes saves has all of this, and what was chosen there since stays as it is.
     if (closed) {
       await returnChatRecords(engine, dir);
@@ -571,6 +578,9 @@ async function bring(engine: BrainEngine, config: GBrainConfig, closed: Closed, 
   const keep = (name: string, bytes: Uint8Array) => {
     const path = join(configDir(), 'moved-back', `${name}.md`);
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    // An earlier way back can have kept another text of the same page, which nobody may have read yet.
+    const before = existsSync(path) ? readFileSync(path) : null;
+    if (before && !before.equals(bytes)) renameSync(path, path.replace(/md$/, `${sha256(before).slice(0, 8)}.md`));
     writeFileSync(path, bytes, { mode: 0o600 });
     return path;
   };

@@ -3,6 +3,7 @@
  * copied; each of them is saved here the way any page is, from its file, so facts, links and the timeline follow. Doing it twice changes nothing, so one
  * that was stopped is simply done again.
  */
+import { heldFenceFactRows } from '../facts/unfenced-facts.ts';
 import { withdrawnFact } from '../facts/withdrawal-overlay.ts';
 import { withdrawalCoversRowSql } from '../facts/withdrawal-schema.ts';
 import { insertWithdrawals, type FiledWithdrawal } from '../facts/withdrawal-files.ts';
@@ -11,7 +12,9 @@ import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
 import { withBeliefBatch } from '../belief/ledger.ts';
 import { markBeliefCommits } from '../belief/append.ts';
-import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, isHoldingSlug, parseFactsFenceFor, renderFactsTable, replaceOrInsertFactsFence, restoreHiddenFactRows } from '../facts-fence.ts';
+import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, isHoldingSlug, parseFactsFenceFor, renderFactsTable, replaceOrInsertFactsFence, restoreHiddenFactRows, type ParsedFact } from '../facts-fence.ts';
+import { readPageLinksFence, type LinksFenceRow } from '../links-fence.ts';
+import { projectLinksFence } from '../links-fence-projection.ts';
 import { refreshRelationships, type RelationshipKey } from '../link-relationships.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { withEngineScope } from '../engine-scope.ts';
@@ -32,6 +35,7 @@ import { readHonorAliases } from '../search/private-visibility.ts';
 import { assertFenceRewritable, FenceRewriteRefusal, fenceRewriteWarnings } from '../fence-shared.ts';
 import { parseTakesFence, renderTakesFence, TAKES_FENCE_BEGIN, TAKES_FENCE_END, type ParsedTake } from '../takes-fence.ts';
 import { holdAgainst, openAgain, openBefore } from './bring-check.ts';
+import { finishSaves } from './closed.ts';
 import { Folders, type Keep } from './bring-files.ts';
 import { closedInFile, giveBack, wasClosedItself } from './limited.ts';
 import type { Committed } from './own-checkouts.ts';
@@ -51,6 +55,8 @@ export interface Change {
   /** Whether its name means this page there. */
   current?: boolean;
   file?: string | null;
+  /** That file isn't UTF-8, and the text has a sign where a letter can't be read. */
+  garbled?: boolean;
   /** Text and timeline of one whose name another page has now. */
   said?: [string, string] | null;
   versions?: Array<[number, Version]>;
@@ -97,11 +103,15 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
   const run = randomUUID().slice(0, 8);
   let writes = 0;
   const ctx = (sourceId: string) => ({ engine, config, logger: { info: () => undefined, warn: () => undefined, error: () => undefined }, dryRun: false, remote: false, sourceId }) as unknown as OperationContext;
-  const save = async (operation: string, page: { id?: number; source: string; slug: string }, params: Raw) => {
+  /** `inFile`: its text has lines now that the committed file lacks, and the next full sync would take them out. */
+  const save = async (operation: string, page: { id?: number; source: string; slug: string }, params: Raw, inFile = false) => {
     const submit = (over: string | true, more: Raw = {}) => submitPageMutation(ctx(page.source), { operation, params: { slug: page.slug, source_id: page.source, request_id: `move-back-${run}-${++writes}`, ...params, ...more, brought_back: over }, waitMs: 120_000 } as never);
     const writesNoFile = isFiled(page) || operation !== 'put_page' && await isOnlyRead(page.source);
-    try { await submit(writesNoFile ? 'in_git' : true); } catch (e) {
+    const file = inFile && writesNoFile && !await isOnlyRead(page.source) ? folders.hashOf(page) : undefined;
+    try { await submit(file ?? (writesNoFile ? 'in_git' : true)); } catch (e) {
       // Its file was taken out of Git before it was restored there, and this brain never puts one into that folder. So the page is in the database alone.
+      // The purge before this one still writes the page that had facts from both.
+      if (params.purge && e instanceof OperationError && e.code === 'purge_blocked_pending_recovery') { await finishSaves(engine, config); await submit(writesNoFile ? 'in_git' : true); return; }
       if (operation === 'restore_page' && writesNoFile && e instanceof OperationError && e.detail === 'canonical_file_absent') { await submit('in_git', { detach: true }); return; }
       const changed = e instanceof OperationError && e.code === 'source_changed' ? await folders.keepChanged(page) : undefined;
       if (changed === undefined) throw e;
@@ -278,8 +288,18 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
       const body = before?.body ?? {};
       const stored = textOf(body);
       if (!at.deleted || isLive) await isTaken(page, async () => {
-        const whole = withHiddenFacts(file, stored, body.open ? body.open.join('\n') : stored, before?.facts ?? [], c.facts ?? [], page.slug);
-        await save('put_page', at, { content: withHeldTakes(whole, stored, hidden.takes), force: true, allow_empty: true, ...(page.trust ? { brought_trust: page.trust } : {}) });
+        const rows = before ? await heldFenceFactRows(engine, at.source, at.slug, { prior: new Set(), added: new Set(withoutRow(file, before.facts, c.facts ?? [], page.slug)) }) : [];
+        const whole = withHiddenFacts(file, stored, body.open ? body.open.join('\n') : stored, before?.facts ?? [], c.facts ?? [], page.slug, rows);
+        // Here a text without a links table takes no link away. There it did.
+        const links = readPageLinksFence({ compiled_truth: s(body.truth), timeline: s(body.timeline) }), gone = before && links.state === 'parsed' && readPageLinksFence({ compiled_truth: file }).state === 'absent' ? links.rows : [];
+        const says = (now: LinksFenceRow[], was: LinksFenceRow[]) => writeRows(engine, tx => projectLinksFence(tx, { id: before!.id as number, source_id: at.source }, now, was));
+        if (gone.length) await says([], gone);
+        try {
+          await save('put_page', at, { content: withHeldTakes(whole, stored, hidden.takes), force: true, allow_empty: true, ...(page.trust ? { brought_trust: page.trust } : {}) }, rows.some(f => f.visibility !== 'private'));
+        } catch (e) {
+          if (gone.length) await says(gone, gone);
+          throw e;
+        }
         isLive = true;
         if (isHoldingSlug(page.slug)) await nameSubjects(engine, await reading(tx => factsOn(tx, at)), (c.facts ?? []).map(([, f]) => f).filter(f => !f.expired_at));
       });
@@ -359,6 +379,7 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
     const differ = (how: string, what: Difference['what'], text?: string) => brought.differences.push({ name: nameOf(page), how, what, ...(text === undefined ? {} : { file: text }) });
     const saysActive = new Set(file === undefined ? [] : factsIn(file, page.slug).facts.filter(f => f.active).map(f => factKey(page.slug, f.claim, f.entity)));
     const why = refused.get(nameOf(page));
+    if (c.garbled && !page.deleted_at) differ('its file isn\'t UTF-8, so here it has a � for each letter that can\'t be read. Save the file as UTF-8, and commit that', 'note');
     if (why !== undefined) differ(`this brain doesn't take it: ${why}`, 'held', c.file ?? undefined);
     if (!p) {
       for (const [, f] of c.facts ?? []) if (!f.expired_at && !saysActive.has(factKey(page.slug, f.text, f.subject))) differ(`its fact "${s(f.text)}" isn't here either`, 'held');
@@ -499,9 +520,10 @@ function saidOf(page: NonNullable<Change['page']>, { file, facts, ...c }: Pick<C
   const keyOf = (f: { text: string; subject: string }) => factKey(page.slug, f.text, f.subject), closed = new Set((c.limited && here?.facts || []).filter(f => f.private).map(keyOf));
   for (const f of here?.facts ?? []) if (!f.private) closed.delete(keyOf(f));
   const whole = said == null || (c.private && !closed.size) ? said : c.private ? withPrivateCells(said, closed, new Set(factsIn(said, page.slug).facts.map(f => factKey(page.slug, f.claim, f.entity))), '', page.slug) : withPrivateCells(said, inFile, open, shownOf(here), page.slug);
+  const unsaid = typeof file === 'string' && here ? new Set(withoutRow(file, here.facts, facts ?? [], page.slug)) : new Set<number>();
   return {
     ...(typeof file === 'string' ? { file: whole ?? said ?? file } : {}), torn: said === null || (whole === null && (mine.length > 0 || here?.facts.some(f => f.private) === true)),
-    hidden: { facts: new Set(mine.map(f => factKey(page.slug, f.text, f.subject))), takes: (page.kept?.rows?.takes ?? []).map(row => JSON.parse(row) as Raw).map(t => ({ claim: s(t.claim), holder: s(t.holder), active: t.active === true })) },
+    hidden: { facts: new Set([...mine.map(f => factKey(page.slug, f.text, f.subject)), ...(here?.facts ?? []).filter(f => unsaid.has(f.id)).map(keyOf)]), takes: (page.kept?.rows?.takes ?? []).map(row => JSON.parse(row) as Raw).map(t => ({ claim: s(t.claim), holder: s(t.holder), active: t.active === true })) },
   };
 }
 /** Somebody can save an older text there, from before a fact was forgotten. No fact there counts by that, and here such a row stays struck. */
@@ -550,9 +572,10 @@ const factsIn = (text: string, slug: string) => parseFactsFenceFor(text, { slug 
 
 /**
  * The file with those rows of the facts table here that it may not show and that are still in the brain there: the private ones that nobody forgot, and
- * one that Postgres holds back and has no fact of. They keep their numbers.
+ * one that Postgres holds back and has no fact of. So are `rows`, facts that are valid in both brains and have no row in either text: without one, the table of
+ * such a file would end them here. They keep their numbers.
  */
-function withHiddenFacts(file: string, stored: string, open: string, here: HereFact[], there: NonNullable<Change['facts']>, slug: string): string {
+function withHiddenFacts(file: string, stored: string, open: string, here: HereFact[], there: NonNullable<Change['facts']>, slug: string, rows: readonly ParsedFact[]): string {
   const now = factsIn(file, slug), was = factsIn(stored, slug);
   const keyOf = (f: { claim: string; entity?: string }) => factKey(slug, f.claim, f.entity);
   const row = (f: { claim: string; entity?: string; active: boolean }) => `${f.active} ${keyOf(f)}`;
@@ -563,12 +586,20 @@ function withHiddenFacts(file: string, stored: string, open: string, here: HereF
     const key = keyOf(f);
     return !inFile.has(row(f)) && ((f.active ? live : all)!.has(key) || (!isShown.has(row(f)) && !here.some(o => factKey(slug, o.text, o.subject) === key)));
   }).map(f => f.rowNum));
-  if (!chosen.size) return file;
+  const added = now.facts.length || chosen.size ? rows : [], numbers = new Set(added.map(f => f.rowNum));
+  if (!chosen.size && !added.length) return file;
   assertFenceRewritable('facts', now);
   assertFenceRewritable('facts', was);
   const isPrivate = (f: { claim: string; entity?: string }) => here.some(o => o.private && factKey(slug, o.text, o.subject) === keyOf(f));
-  const merged = restoreHiddenFactRows(now, { ...was, facts: was.facts.map(f => (chosen.has(f.rowNum) ? { ...f, visibility: isPrivate(f) ? 'private' : f.visibility } : { ...f, visibility: 'world' })) }, chosen);
+  const had = was.facts.filter(f => chosen.has(f.rowNum) || !numbers.has(f.rowNum)).map(f => (chosen.has(f.rowNum) ? { ...f, visibility: isPrivate(f) ? 'private' as const : f.visibility } : { ...f, visibility: 'world' as const }));
+  const merged = restoreHiddenFactRows(now, { ...was, facts: [...had, ...added.filter(f => !chosen.has(f.rowNum))] }, new Set([...chosen, ...numbers]));
   return merged ? replaceOrInsertFactsFence(file, renderFactsTable(merged.merged)) : file;
+}
+
+/** Those facts here that are valid there too and have no row in the file. */
+function withoutRow(file: string, here: HereFact[], there: NonNullable<Change['facts']>, slug: string): number[] {
+  const live = new Set(there.filter(([, f]) => !f.expired_at).map(([, f]) => factKey(slug, f.text, f.subject))), said = new Set(factsIn(file, slug).facts.map(f => factKey(slug, f.claim, f.entity)));
+  return here.filter(f => { const key = factKey(slug, f.text, f.subject); return !f.ended && live.has(key) && !said.has(key); }).map(f => f.id);
 }
 
 /** A save in Postgres changes a row of such a page in place and keeps whom it was about. */
@@ -603,18 +634,26 @@ export function factsAgainst(slug: string, there: ThereFact[], here: HereFact[],
   return out;
 }
 
-/** The file with those takes of the text here that only their holder or the owner sees. They keep their numbers, and one of the file that has such a number gets a free one. */
+/**
+ * The file with those takes of the text here that only their holder or the owner sees. They keep their numbers, and so do takes that were removed, which the file there
+ * doesn't say either. One of the file that has such a number gets a free one, and so does what names it.
+ */
 export function withHeldTakes(file: string, stored: string, hidden: Hidden['takes']): string {
   const keys = new Set(hidden.map(takeKey));
   const [now, was] = [parseTakesFence(file), parseTakesFence(stored)];
   const there = new Set(now.takes.map(takeKey));
   const held = was.takes.filter(t => keys.has(takeKey(t)) && !there.has(takeKey(t)));
-  if (!held.length) return file;
+  const removed = now.takes.length ? was.reservedRowNums.filter(n => !now.reservedRowNums.includes(n)) : [];
+  if (!held.length && !removed.length) return file;
   assertFenceRewritable('takes', now);
-  const taken = new Set(held.map(t => t.rowNum));
+  const taken = new Set([...held.map(t => t.rowNum), ...removed]);
   let last = Math.max(...taken, ...now.takes.map(t => t.rowNum), ...now.reservedRowNums);
-  const all: ParsedTake[] = [...now.takes.map(t => (taken.has(t.rowNum) ? { ...t, rowNum: ++last } : t)), ...held].sort((a, b) => a.rowNum - b.rowNum);
-  const table = renderTakesFence(all, now.reservedRowNums);
+  const other = new Map(now.takes.filter(t => taken.has(t.rowNum)).map(t => [t.rowNum, ++last]));
+  const before = new Map(was.takes.map(t => [`${t.rowNum} ${takeKey(t)}`, t.source]));
+  // What the text here said already names the take of before.
+  const sourceOf = (t: ParsedTake) => (before.get(`${t.rowNum} ${takeKey(t)}`) === t.source ? t.source : t.source?.replace(/(superseded by #)(\d+)/gi, (all, by: string, n: string) => (other.has(Number(n)) ? `${by}${other.get(Number(n))}` : all)));
+  const all: ParsedTake[] = [...now.takes.map(t => ({ ...t, source: sourceOf(t), rowNum: other.get(t.rowNum) ?? t.rowNum })), ...held].sort((a, b) => a.rowNum - b.rowNum);
+  const table = renderTakesFence(all, [...now.reservedRowNums, ...removed]);
   const { beginIdx, endIdx } = locateOutsideCode(file, TAKES_FENCE_BEGIN, TAKES_FENCE_END);
   if (beginIdx !== -1) return file.slice(0, beginIdx) + table + file.slice(endIdx + TAKES_FENCE_END.length);
   const { body } = parseMarkdownHead(file);

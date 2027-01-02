@@ -166,6 +166,22 @@ describe.skipIf(!PROGRAM)('a move of an ordinary brain gets to its end', () => {
     expect([await get(home, 'notes/after'), await get(home, 'notes/new')]).toEqual([expect.stringContaining('On the Rust engine'), expect.stringContaining('while the brain was copied')]);
   }, 300_000);
 
+  test('and the earlier text in the list of what waits leaves the facts alone that came after the edit', async () => {
+    const home = await brain(), one = 'people/one-example', list = join(home, '.gbrain', 'moved-over', 'waiting.md');
+    const remember = (fact: string) => done(home, ['remember', fact, '--entity', one, '--provenance', 'chat', '--source-id', 'vault', '--json']);
+    await remember('One has a boat');
+    await save(home, { slug: one, text: (await get(home, one)).replace('Their owner wrote about one.', 'An agent knows more about one.') });
+    await remember('One sold the car');
+    commit(home, 'people/one-example.md');
+    await done(home, ['sync', '--source', 'vault']);
+    const it = await over(home, undefined, '--leave-out', 'proposals');
+    expect([it.code, it.err]).toEqual([0, expect.any(String)]);
+    const before = /^(`{3,})markdown\n([\s\S]*?)\n\1$/m.exec(readFileSync(list, 'utf8'))![2]!;
+    await save(home, { slug: one, text: `${before}\n` });
+    const now = await get(home, one);
+    expect([now.includes('Their owner wrote about one.'), now.includes('An agent knows more'), now.includes('One has a boat'), now.includes('One sold the car')]).toEqual([true, false, true, true]);
+  }, 300_000);
+
   test('and leaves what it saved for certain readers in its file, uncommitted', async () => {
     const home = await brain();
     const listed = (says: string) => `---\ntitle: For Bob\nreadable_by: ["member:bob"]\n---\n\n${says}\n`;

@@ -272,7 +272,7 @@ describe.skipIf(!PROGRAM)('a brain whose notes are in the owner\'s own repositor
     await put(home, 'notes/late', '# Late\n\nIt waits for its commit.\n');
     await put(home, 'notes/early', '# Early\n\nIt was changed, and waits too.\n');
     expect(git(home, 'status', '--short', 'notes')).toBe(' M notes/early.md\n?? notes/late.md\n');
-    await done(home, ['delete', 'notes/goes', '--source', 'vault', '--expected-revision', JSON.parse(await done(home, ['get', 'notes/goes', '--source', 'vault', '--json'])).revision]);
+    await done(home, ['delete', 'notes/goes', '--source', 'vault', '--expected-revision', JSON.parse(await done(home, ['get', 'notes/goes', '--source-id', 'vault', '--json'])).revision]);
     const remote = () => git(home, 'ls-remote', 'origin', 'main').split('\t')[0], had = remote();
     await moves(home);
     // The Rust engine looks first whether somebody took anything out of the remote.
@@ -399,6 +399,180 @@ done | '${PROGRAM}' "$@"
       await sync(home);
       expect(await get(home, 'notes/plain')).toContain('Git was busy: false');
     }
+  }, 300_000);
+
+  test('comes back with a program, and lets a gbrain go back, from before one of them could ask again', async () => {
+    const home = await brain(), plain = join(notes(home), 'notes/plain.md'), folder = join(home, 'rust');
+    await put(home, 'notes/plain', '# Plain\n\nFirst line.\n\nBetween them.\n\nLast line.\n');
+    commit(home, 'notes/plain.md');
+    await sync(home);
+    await moves(home);
+    const before = readFileSync(plain, 'utf8');
+    writeFileSync(plain, before.replace('First line.', 'First line, by hand.'));
+    await put(home, 'notes/plain', before.replace('Last line.', 'By the agent.'));
+    // Such a program doesn't say that it can, and refuses what it doesn't know.
+    const older = join(home, 'older');
+    writeFileSync(older, `#!/bin/bash
+[ "$1" = back ] || exec '${PROGRAM}' "$@"
+while IFS= read -r line; do
+  [[ "$line" == '{"done"'* && "$line" != '{"done":{}}' ]] && { echo 'a line can not be read: unknown field' >&2; exit 1; }
+  printf '%s\\n' "$line"
+done | '${PROGRAM}' "$@" | sed -u 's/,"can_ask_again":true//; s/"can_ask_again":true,//'
+exit \${PIPESTATUS[0]}
+`, { mode: 0o755 });
+    Bun.spawnSync([PROGRAM, 'stop', folder]);
+    // Such a gbrain doesn't ask again. So it gets the end, or that brain would go on taking saves beside the old one.
+    const p = Bun.spawn([PROGRAM, 'back', folder], { stdin: 'pipe', stdout: 'pipe', stderr: 'inherit' }), said = p.stdout.pipeThrough(new TextDecoderStream()).getReader();
+    let text = '';
+    while (!text.includes('\n')) { const { value, done: isOver } = await said.read(); if (isOver) break; text += value; }
+    commit(home, 'notes/plain.md');
+    p.stdin.write('{"done":{}}\n');
+    await p.stdin.end();
+    for (let next = await said.read(); !next.done; next = await said.read()) text += next.value;
+    expect([await p.exited, text.trim().split('\n').at(-1)]).toEqual([0, expect.stringContaining('"moved_back":true')]);
+    rmSync(join(folder, 'moved-back.json'));
+    const { code, err } = await gbrain(home, ['engine', 'back'], '', undefined, older);
+    expect([code, err]).toEqual([0, expect.any(String)]);
+    expect(await get(home, 'notes/plain')).toContain('By the agent.');
+  }, 300_000);
+
+
+  test('lets its owner choose the page when sync held the file because the page had changed', async () => {
+    const home = await brain();
+    await done(home, ['config', 'set', 'sync.write_through', 'false']);
+    await put(home, 'notes/plain', '# Plain\n\nOnly the page says this.\n');
+    write(home, 'notes/plain.md', '# Plain\n\nOnly the file says this.\n');
+    commit(home, 'notes/plain.md');
+    const held = await gbrain(home, ['sync', '--source', 'vault']);
+    expect(`${held.out}${held.err}`).toContain('Held notes/plain.md: file_drift');
+    const asks = await over(home);
+    expect([asks.code, asks.err]).toEqual([1, expect.stringContaining('Choose one rule for all of them.')]);
+    expect(asks.err).not.toContain('older than they are');
+    const page = await over(home, '--where-different', 'page');
+    expect([page.code, page.err]).toEqual([0, expect.any(String)]);
+    expect(await get(home, 'notes/plain')).toContain('Only the page says this.');
+  }, 300_000);
+
+
+  test('brings back once more when Git was busy at the start and a save went there only at the end, on top of what its owner committed', async () => {
+    for (const same of [false, true]) {
+      const home = await brain(), plain = join(notes(home), 'notes/plain.md'), lock = join(notes(home), '.git', 'index.lock');
+      await put(home, 'notes/plain', '# Plain\n\nFirst line.\n\nBetween them.\n\nLast line.\n');
+      commit(home, 'notes/plain.md');
+      await sync(home);
+      await moves(home);
+      const before = readFileSync(plain, 'utf8');
+      writeFileSync(plain, before.replace('First line.', 'First line, by hand.'));
+      await put(home, 'notes/plain', before.replace(same ? 'First line.' : 'Last line.', 'By the agent.'));
+      Bun.spawnSync([PROGRAM, 'stop', join(home, 'rust')]);
+      commit(home, 'notes/plain.md');
+      writeFileSync(lock, '');
+      const slow = join(home, 'slow');
+      writeFileSync(slow, `#!/bin/bash
+[ "$1" = back ] || exec '${PROGRAM}' "$@"
+while IFS= read -r line; do
+  [[ "$line" == '{"held"'* ]] && rm -f '${lock}'
+  printf '%s\\n' "$line"
+done | '${PROGRAM}' "$@"
+`, { mode: 0o755 });
+      const { code, err } = await gbrain(home, ['engine', 'back'], '', undefined, slow);
+      expect([code, err]).toEqual([0, expect.stringContaining('brings back once more')]);
+      expect((await sync(home))).not.toContain('file_drift');
+      const page = await get(home, 'notes/plain');
+      expect([page.includes('First line, by hand.'), page.includes('By the agent.'), git(home, 'show', 'HEAD:notes/plain.md').includes('First line, by hand.')]).toEqual([true, !same, true]);
+      if (same) expect(err).toContain('vault/notes/plain: a save of it was set aside');
+    }
+  }, 300_000);
+
+  test('a link whose table is taken out of its page is gone after the way back too, and one that never had a row stays', async () => {
+    const home = await brain();
+    for (const [from, to] of [['notes/plain', 'notes/goes'], ['notes/closes', 'notes/goes']] as const) await done(home, ['call', 'add_link', JSON.stringify({ from, to, link_type: 'discusses', source_id: 'vault' })]);
+    const without = (path: string) => { const at = join(notes(home), path), text = readFileSync(at, 'utf8'); expect(text).toContain('## Links'); writeFileSync(at, `${text.slice(0, text.indexOf('## Links')).trimEnd()}\n`); };
+    without('notes/closes.md');
+    commit(home, 'notes/plain.md', 'notes/closes.md');
+    await sync(home);
+    const from = async () => (JSON.parse(await done(home, ['backlinks', 'notes/goes', '--source', 'vault', '--json'])) as Row[]).map(l => l.from_slug).sort();
+    const was = await from();
+    expect(was).toContain('notes/plain');
+    await moves(home);
+    without('notes/plain.md');
+    commit(home, 'notes/plain.md');
+    await sync(home);
+    expect(await from()).toEqual(was.filter(x => x !== 'notes/plain'));
+    await returns(home);
+    expect(await from()).toEqual(was.filter(x => x !== 'notes/plain'));
+  }, 300_000);
+
+  test('a note that isn\'t UTF-8 and came in after the move keeps nobody from going back, and neither does a deleted one', async () => {
+    const home = await brain();
+    await moves(home);
+    for (const name of ['stays', 'left']) { write(home, `notes/${name}.md`, ''); writeFileSync(join(notes(home), `notes/${name}.md`), Buffer.from(`# ${name}\n\nPerch\xe9 no.\n`, 'latin1')); }
+    commit(home, 'notes/stays.md', 'notes/left.md');
+    await sync(home);
+    git(home, 'rm', '-q', 'notes/left.md');
+    git(home, 'commit', '-qm', 'Gone');
+    await sync(home);
+    const { code, err } = await back(home);
+    expect([code, err]).toEqual([0, expect.stringContaining('vault/notes/stays')]);
+    expect(await get(home, 'notes/stays')).toContain('Perch\uFFFD no.');
+    expect((await pagesOf(home)).map(p => p.slug)).not.toContain('notes/left');
+  }, 300_000);
+
+  test('facts of a page that lost its table before the move are still valid after the way back, when it got a new one there', async () => {
+    const home = await brain(), about = (fact: string) => ['remember', fact, '--entity', 'people/alice-example', '--provenance', 'chat', '--source-id', 'vault', '--visibility', 'world'];
+    for (const fact of ['Alice likes tea.', 'Alice works nights.']) await done(home, about(fact));
+    await put(home, 'people/alice-example', '---\ntitle: Alice\ntype: person\n---\n\nAlice works at Acme.\n');
+    commit(home, 'people/alice-example.md');
+    await sync(home);
+    const valid = () => inOld(home, async e => (await e.executeRaw<Row>("SELECT fact FROM facts WHERE source_markdown_slug = 'people/alice-example' AND expired_at IS NULL ORDER BY fact")).map(f => f.fact));
+    expect(await valid()).toEqual(['Alice likes tea.', 'Alice works nights.']);
+    await moves(home);
+    await done(home, about('Alice lives in Tavira.'));
+    await soon(home, () => git(home, 'show', 'HEAD:people/alice-example.md').includes('Tavira'));
+    const { code, out, err } = await back(home), all = ['Alice likes tea.', 'Alice lives in Tavira.', 'Alice works nights.'];
+    expect([code, err]).toEqual([0, expect.not.stringContaining('has ended')]);
+    expect([await valid(), out]).toEqual([all, expect.stringContaining('gbrain embed --stale --facts --source vault')]);
+    await sync(home, '--full');
+    expect(await valid()).toEqual(all);
+    write(home, 'people/alice-example.md', readFileSync(join(notes(home), 'people/alice-example.md'), 'utf8').replace('at Acme', 'at Widget'));
+    commit(home, 'people/alice-example.md');
+    await gbrain(home, ['sync', '--source', 'vault']);
+    expect(await valid()).toEqual(all);
+  }, 300_000);
+
+  test('a second way back keeps what the first one kept', async () => {
+    const home = await brain(), aside = join(home, '.gbrain', 'moved-back'), words = (at: string) => readdirSync(at, { recursive: true }).map(String).filter(f => f.endsWith('.md')).map(f => readFileSync(join(at, f), 'utf8')).join('\n');
+    const there = async (text: string, more: string[]) => {
+      await moves(home);
+      for (const slug of ['notes/nul', ...more]) await done(home, ['put', slug, '--force'], `# It\n\n${text}\n`);
+      await returns(home);
+      Bun.spawnSync([PROGRAM, 'stop', join(home, 'rust')]);
+      rmSync(join(home, 'rust'), { recursive: true });
+    };
+    await there('The first text.', ['notes/aux']);
+    expect(words(aside)).toContain('The first text.');
+    await there('The second text.', []);
+    expect(words(aside)).toContain('The first text.');
+    expect(readFileSync(join(aside, 'default', 'notes', 'nul.md'), 'utf8')).toContain('The second text.');
+    expect(words(aside)).toContain('notes/aux:');
+  }, 300_000);
+
+  test('a take that was replaced names its own successor after the way back, and the number of a removed one stays free', async () => {
+    const home = await brain(), head = '<!--- gbrain:takes:begin -->\n| # | claim | kind | who | weight | since | source |\n|---|-------|------|-----|--------|-------|--------|\n', foot = '<!--- gbrain:takes:end -->\n';
+    const row = (n: number, claim: string, who = 'world', source = '') => `| ${n} | ${claim} | take | ${who} | 0.7 | 2026-01 | ${source} |\n`;
+    const page = (...rows: string[]) => `# Desk\n\n## Takes\n\n${head}${rows.join('')}${foot}`;
+    await put(home, 'notes/ferry', page(row(1, 'It stops in November'), row(2, 'It is slow'), row(3, 'It is cheap'), row(4, 'The timetable gets shorter', 'people/orla-example')));
+    await put(home, 'notes/kiosk', page(row(1, 'It opens at nine'), row(2, 'It sells ice'), row(3, 'It is red')));
+    await done(home, ['takes', 'remove', 'notes/kiosk', '--row', '3']);
+    commit(home, 'notes/ferry.md', 'notes/kiosk.md');
+    await sync(home);
+    await moves(home);
+    await put(home, 'notes/ferry', page(row(1, '~~It stops in November~~', 'world', 'superseded by #4'), row(2, 'It is slow'), row(3, 'It is cheap'), row(4, 'It stops in December')));
+    await put(home, 'notes/kiosk', `${page(row(1, 'It opens at nine'), row(2, 'It sells ice'), row(3, 'It is blue'))}\nMore.\n`);
+    await returns(home);
+    const takes = (slug: string) => inOld(home, async e => (await e.executeRaw<Row>('SELECT t.row_num AS n, t.claim, t.source FROM takes t JOIN pages p ON p.id = t.page_id WHERE p.slug = $1 ORDER BY 1', [slug])).map(t => `${t.n} ${t.claim}${/superseded/.test(t.source ?? '') ? ` (${t.source})` : ''}`));
+    expect(await takes('notes/ferry')).toEqual(['1 It stops in November (superseded by #5)', '2 It is slow', '3 It is cheap', '4 The timetable gets shorter', '5 It stops in December']);
+    expect(await takes('notes/kiosk')).toEqual(['1 It opens at nine', '2 It sells ice', '4 It is blue']);
   }, 300_000);
 
   test('a file that is no page, committed and read while another repository is looked at, is no reason to ask for a sync', async () => {

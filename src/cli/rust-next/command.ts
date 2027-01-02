@@ -85,9 +85,9 @@ export async function runRustNextForget(config: GBrainConfig, args: string[]): P
   try {
     given = parseArgs({ args, allowPositionals: true, options: { source: { type: 'string' }, 'source-id': { type: 'string' }, reason: { type: 'string' }, 'request-id': { type: 'string' }, json: { type: 'boolean' } } });
   } catch (e) { throw opError('invalid_params', `${(e as Error).message} Nothing was forgotten.`, usage); }
-  const { values: { reason, json, 'request-id': request_id }, positionals: [id, ...more] } = given;
+  const { values: { reason, json, source, 'source-id': source_id = source, 'request-id': request_id }, positionals: [id, ...more] } = given;
   if (id === undefined || more.length > 0) throw opError('invalid_params', 'gbrain forget takes one fact id. Nothing was forgotten.', usage);
-  await runRustNextOperation('forget', config, { id, json, ...(reason === undefined ? {} : { reason }), ...(request_id === undefined ? {} : { request_id }) }, getCliOptions(), !!process.env.GBRAIN_ENFORCED_MEMBER,
+  await runRustNextOperation('forget', config, { id, json, ...(source_id === undefined ? {} : { source_id }), ...(reason === undefined ? {} : { reason }), ...(request_id === undefined ? {} : { request_id }) }, getCliOptions(), !!process.env.GBRAIN_ENFORCED_MEMBER,
     (_, answer) => json ? `${JSON.stringify(answer, null, 2)}\n` : `Forgot fact id=${id}\n`);
 }
 

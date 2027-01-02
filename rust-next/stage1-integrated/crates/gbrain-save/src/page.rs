@@ -116,7 +116,7 @@ pub fn with_mark(is_private: bool, new: &str) -> Result<String> {
 }
 
 /// Sets one line of the page's fields. Fields in JSON have no lines, and stay.
-fn with_field(file: &str, name: &str, value: &str) -> String {
+pub(crate) fn with_field(file: &str, name: &str, value: &str) -> String {
     let nl = if file.contains("\r\n") { "\r\n" } else { "\n" };
     let Some(gbrain_pages::Fields { json, at, .. }) = gbrain_pages::fields(file) else {
         let (mark, text) = file.split_at(body(file));

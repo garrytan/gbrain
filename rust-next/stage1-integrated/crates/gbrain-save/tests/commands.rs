@@ -670,6 +670,13 @@ fn forgetting_strikes_out_that_fact_and_no_other() {
         say("people/y", json!({}), "r2"),
     );
     assert_ne!(x["id"], y["id"]);
+    // A source that isn't the fact's was named by mistake.
+    for source in ["bob", "nowhere"] {
+        assert_eq!(
+            b.code(&bob, "forget", json!({ "fact_id": x["id"], "source_id": source, "request_id": source })),
+            "not_found"
+        );
+    }
     let a = b.ok(
         &bob,
         "forget",

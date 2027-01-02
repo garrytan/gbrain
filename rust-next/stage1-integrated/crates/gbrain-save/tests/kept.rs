@@ -257,6 +257,39 @@ fn a_page_keeps_its_links_when_a_new_text_says_nothing_about_them() {
 }
 
 #[test]
+fn a_page_keeps_its_type_and_tags_when_a_new_text_says_nothing_about_them() {
+    for (name, fields, kept) in [
+        ("plain", "type: meeting\ntags: [harbor, team]\n", "type: meeting\ntags: [harbor, team]\n"),
+        ("lines", "tags:\n- harbor\n- \"a, b\"\n- '2026'\ntype: 'yes'\n", "type: yes\ntags: [\"harbor\",\"a, b\",\"2026\"]\n"),
+    ] {
+        for new in [SHED, "# Alice\n\nAlice runs the shed.\n"] {
+            let b = Test::new(&format!("kept-labels-{name}-{}", new.len()));
+            let olga = member("olga", "team");
+            b.write("team", "people/alice", &HARBOR.replacen("---\n", &format!("---\n{fields}"), 1));
+            let told = b.ok(&olga, "put_page", save("team", new, "again"));
+            assert_eq!(codes(&told), ["type_kept", "tags_kept"], "{told}");
+            let text = b.text("team", "people/alice").unwrap();
+            assert!(text.contains(kept) && text.contains("the shed"), "{text}");
+            assert_eq!(b.ok(&olga, "put_page", save("team", new, "third"))["noop"], true, "{text}");
+            // What the new text says about them counts.
+            let other = "---\ntitle: Alice\ntype: person\ntags: []\n---\nAlice runs the shed.\n";
+            assert_eq!(codes(&b.ok(&olga, "put_page", save("team", other, "none"))), [""; 0]);
+            let text = b.text("team", "people/alice").unwrap();
+            assert!(text.contains("type: person\ntags: []\n") && !text.contains("harbor"), "{text}");
+        }
+    }
+    let b = Test::new("kept-labels-opened");
+    let olga = member("olga", "team");
+    b.write("team", "people/alice", &marked(&HARBOR.replacen("---\n", "---\ntags: [secret]\n", 1), "private"));
+    let was = b.text("team", "people/alice");
+    assert_eq!(b.code(&olga, "put_page", save("team", &marked(SHED, "world"), "open")), "visibility_not_applied");
+    assert_eq!(b.text("team", "people/alice"), was);
+    let open = marked(SHED, "world").replacen("---\n", "---\ntags: []\n", 1);
+    b.ok(&olga, "put_page", save("team", &open, "open-2"));
+    assert!(!b.text("team", "people/alice").unwrap().contains("secret"));
+}
+
+#[test]
 fn nobody_learns_of_a_hidden_row_from_what_is_kept() {
     let bob = member("bob", "team");
     let row = |n: u64, claim: &str, who: &str| {

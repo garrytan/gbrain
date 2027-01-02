@@ -245,9 +245,11 @@ const COMMANDS: [(&str, &[&str], Run); 15] = [
         |a| a.add_timeline_entry(),
     ),
     ("fact", &["fact_id"], |a| a.where_a_fact_is()),
-    ("forget", &["fact_id", "id", "reason", "request_id"], |a| {
-        a.forget()
-    }),
+    (
+        "forget",
+        &["fact_id", "id", "source_id", "reason", "request_id"],
+        |a| a.forget(),
+    ),
     ("whoami", &[], |a| a.whoami()),
     ("get_write_request", &["request_id"], |a| {
         a.get_write_request()

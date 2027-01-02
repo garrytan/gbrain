@@ -3,6 +3,7 @@
  * about them. Here is what they are called, and how one that isn't answered is asked again without saving it twice.
  */
 import { randomUUID } from 'node:crypto';
+import { refuseAskedBefore } from '../../core/brain-copy/used-requests.ts';
 import type { GBrainConfig } from '../../core/config.ts';
 import { OperationError, opError } from '../../core/ops/contract.ts';
 import { ask, rustNextConfig } from './client.ts';
@@ -64,7 +65,7 @@ const COMMANDS: Array<{ name: string; reads?: true; saver?: true; whole?: true; 
   { name: 'memory_conversation_mode', reads: true, saver: true, required: ['mode'], description: 'The user says how much to remember in this conversation. Returns the rule to follow; nothing is stored.', properties: {
     mode: { type: 'string', enum: ['off', 'salient', 'all', 'brain'], description: 'off: only what the user asks to save. salient: also what matters later. all: every fact the user states. brain: back to this brain\'s own way.' },
   } },
-  { name: 'forget', required: ['fact_id'], description: 'Withdraw a fact. The page and Git\'s history keep it, struck out.', properties: { fact_id: text('The id that remember or recall gave. It is new after a brain is rebuilt.'), id: text('The same as fact_id.'), reason, request_id } },
+  { name: 'forget', required: ['fact_id'], description: 'Withdraw a fact. The page and Git\'s history keep it, struck out.', properties: { fact_id: text('The id that remember or recall gave. It is new after a brain is rebuilt.'), id: text('The same as fact_id.'), source_id, reason, request_id } },
   { name: 'get_write_request', reads: true, whole: true, required: ['request_id'], description: 'What became of a save: whether it is in Git yet, or waits to be merged.', properties: { request_id: text('The one you sent, or the one of a conflict.') } },
   { name: 'list_write_conflicts', reads: true, description: 'Saves that Git had another version for. Git\'s counts until somebody merges the two: save the merged page, then whoever made the held save, or the source\'s owner, cancels it.', properties: { source_id } },
   { name: 'cancel_write_request', required: ['request_id'], description: 'Give up a save of yours that waits to be merged, because Git\'s version is right or both are merged now. Its text is nowhere else after that. In a source that is yours, also one that somebody else made.', properties: { request_id: text('The one in list_write_conflicts.'), reason } },
@@ -94,6 +95,7 @@ export async function runRustNextCommand(config: GBrainConfig, caller: Caller, k
 async function runInEngine(config: GBrainConfig, caller: Caller, key: Key, name: string, given: Record<string, unknown>): Promise<Record<string, unknown>> {
   const id = given.request_id ?? randomUUID();
   const saves = SAVES.includes(name) && given.preview !== true;
+  if (saves || name === 'get_write_request') refuseAskedBefore(given.request_id);
   const params = saves ? { ...given, request_id: id } : given;
   const unknown = (why: string) => opError('internal_error', `It isn't known whether this was saved: ${why}`, `Ask get_write_request for ${id}, or repeat the same call with request_id ${id}: it is saved once at most.`, { retryable: true });
   let reply;
