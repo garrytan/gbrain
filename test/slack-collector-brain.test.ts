@@ -17,6 +17,7 @@ import { installFaultHook } from '../src/core/persistence/fault-points.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { upsertFactRow } from '../src/core/facts-fence.ts';
 import { collectSlackPerson, slackCollector } from '../src/core/slack/collector.ts';
 import { slackPersonSpec } from '../src/core/slack/person-add.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
@@ -259,6 +260,43 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     }
   });
 
+  here('a page that an editor laid out anew loses nothing when Slack drops its messages', async () => {
+    const start = NOW - 3 * DAY, slug = 'slack/cgeneral01/2026-06-12', said = ['Agenda for Friday:', '- budget', '- hiring', 'Fine by me.'];
+    for (const laidOut of [(body: string) => body.replace('\n- budget', '\n\n- budget'), (body: string) => body.replaceAll('\n', '\r\n'), (body: string) => body.replace(/^(?=\*\*Alice)/gm, '  ')]) {
+      const fake = workspace(say(start, said.slice(0, 3).join('\n')), say(start + HOUR, said[3]!), say(start + 2 * DAY, 'Later.'));
+      const { source, sync, pages } = await added(fake);
+      await sync();
+      await rewrite(source, slug, laidOut);
+      for (const [hours, hidden] of [[1, start + HOUR / 2], [2, start + DAY], [30, start + DAY]] as const) {
+        fake.hiddenBefore = hidden / 1000;
+        await sync(hours * HOUR, { full: hours === 2 });
+        for (const text of said) expect((await pages())[slug]!.split(text)).toHaveLength(2);
+      }
+    }
+  });
+
+  here('a take, a tag or a fact that somebody gave a day keeps its page when its messages are all deleted', async () => {
+    for (const what of ['take', 'tag', 'fact'] as const) {
+      const fake = workspace(say(NOW - 9 * DAY, 'Something older.'), say(NOW - 3 * DAY, 'The door code is 4471.'), say(NOW - HOUR, 'Today.'));
+      const { source, sync, pages } = await added(fake), slug = 'slack/cgeneral01/2026-06-12';
+      const ctx = { engine, sourceId: source.id, config: { engine: engine.kind, embedding_disabled: true }, remote: false, dryRun: false, logger: { info() {}, warn() {}, error() {} } } as never;
+      await sync();
+      if (what === 'tag') await submitPageMutation(ctx, { operation: 'add_tag', params: { slug, tag: 'locks' } } as never);
+      else if (what === 'take') await submitPageMutation(ctx, { operation: 'takes_add', params: { slug, claim: 'The lock should be changed', kind: 'take', holder: 'brain', weight: 0.7 } } as never);
+      else await rewrite(source, slug, body => upsertFactRow(body, { claim: 'The lock should be changed', kind: 'fact', confidence: 1, visibility: 'private', notability: 'medium', source: 'Olive' } as never).body);
+      fake.channels[1]!.messages.splice(1, 1);
+      for (const hours of [1, 2, 30]) {
+        await sync(hours * HOUR, { full: hours === 2 });
+        const page = (await pages())[slug];
+        expect(page).toContain('This was deleted');
+        expect(page).not.toContain('4471');
+        if (what === 'tag') expect(await engine.getTags(slug, { sourceId: source.id })).toEqual(['locks']);
+        else expect(page!.split('The lock should be changed')).toHaveLength(2);
+        if (what === 'take') expect(await engine.executeRaw('SELECT t.claim, t.active FROM takes t JOIN pages p ON p.id = t.page_id WHERE p.source_id = $1 AND p.slug = $2', [source.id, slug])).toEqual([{ claim: 'The lock should be changed', active: true }]);
+      }
+    }
+  });
+
   here('messages that are skipped later still follow Slack: an answer below one is corrected and deleted, and so is the message', async () => {
     const app = (when: number, text: string, more: Partial<FakeSlackMessage> = {}) => say(when, text, { user: undefined, subtype: 'bot_message', bot_id: 'BDEPLOY001', ...more });
     const fake = workspace(say(NOW - 30 * DAY, 'Long ago.'), app(NOW - 2 * DAY, 'Build one.', { replies: [say(NOW - 2 * DAY + HOUR, 'Works for me.'), say(NOW - 2 * DAY + 2 * HOUR, 'The key is under the mat.')] }), say(NOW - 2 * DAY + 3 * HOUR, 'Lunch?'));
@@ -299,7 +337,7 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
         await sync(hours * HOUR, { full });
         const now = (await pages())[slug]!;
         expect(now).not.toContain('4471');
-        expect(now.includes('The door code is 9900.')).toBe(edit === 'correction');
+        expect(now.split('The door code is 9900.')).toHaveLength(edit === 'correction' ? 2 : 1);
         expect(now.includes('It changes in July.')).toBe(edit === 'correction');
         expect(now.includes('Good morning.')).toBe(edit !== 'all');
         for (const text of ['See you on Friday.', 'One more thing.', 'Ask Bob about the door.']) expect(now.split(text)).toHaveLength(2);
@@ -339,8 +377,8 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
         await both.sync(hours * HOUR, { full: hours === 3 });
         const messages = (await both.body())!.split('## Notes')[0]!;
         expect(messages.split('Lunch at noon today?')).toHaveLength(2);
-        expect(messages.includes('Build one is broken.')).toBe(!isAppFirst);
-        expect(messages.split('BDEPLOY001')).toHaveLength(isAppFirst ? 1 : 2);
+        expect((await both.body())!.split('Build one is broken.')).toHaveLength(isAppFirst ? 1 : 2);
+        expect(messages).not.toMatch(/Build one|BDEPLOY001/);
       }
     }
 

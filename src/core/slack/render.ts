@@ -235,20 +235,19 @@ export function slackDayMessages(input: Pick<SlackDayInput, 'messages' | 'replie
   return out;
 }
 
-/** `at`: the line of the page it begins in. */
-interface SlackPageBlock { at: number; minute: number; words: string; lines: string[] }
+interface SlackPageBlock { minute: number; words: string; lines: string[] }
 const minuteOf = (ts: string) => Math.floor(tsMs(ts) / 60_000) * 60_000;
 
 /** What looks like a message on a day page, each with the lines up to the next one. */
 function messageBlocks(text: string): SlackPageBlock[] {
   const blocks: SlackPageBlock[] = [];
   let open: string[] | null = null;
-  for (const [at, line] of withoutOwnText(text).split('\n').entries()) {
+  for (const line of withoutOwnText(text).split('\n')) {
     const [, , day, hour, minute, half, words = ''] = MESSAGE_RE.exec(line) ?? [];
     if (day !== undefined && !words.startsWith(FORWARD)) {
       open = [line];
       // A page's last line loses the space at its end.
-      blocks.push({ at, minute: Date.parse(`${day}T${String(Number(hour) % 12 + (half === 'P' ? 12 : 0)).padStart(2, '0')}:${minute}:00Z`), words: `${words} `, lines: open });
+      blocks.push({ minute: Date.parse(`${day}T${String(Number(hour) % 12 + (half === 'P' ? 12 : 0)).padStart(2, '0')}:${minute}:00Z`), words: `${words} `, lines: open });
     } else if (!line.trim()) open = null;
     else open?.push(line);
   }
@@ -267,83 +266,35 @@ export const isSlackPlace = (m: SlackPageMessage, lines: readonly string[]): boo
 /** A message whose text somebody took off the page while answers below it stay: only its place. */
 export const slackPlaceOf = (m: SlackPageMessage): SlackPageMessage => ({ ...m, mark: m.mark ?? markOf(m), isPlace: true, lines: [saying(m, DELETED)] });
 
-/** How alike two lines are by their words, from 0 to 1. */
-function alike(one: string, other: string): number {
-  const [a, b] = [new Set(one.split(/\s+/)), new Set(other.split(/\s+/))];
-  return one === other ? 1 : a.intersection(b).size / a.union(b).size;
-}
-
-/** More pairs of lines than this are not compared: what was saved counts as standing there. */
-const MAX_LINE_PAIRS = 4_000_000;
-
 /**
- * What stands on a page now of each of its messages, `made`, as they were when it was saved: its lines, also changed ones,
- * and nothing for one that somebody took off. The lines of both are paired in their order so that as much as possible is
- * alike. A line that follows its message's one before counts more, so that a line two messages share, or a beginning, goes
- * to the one it stands with. A message without its first line has its place and the rest.
+ * What stands on a page now of each of its messages, `made`, as they were when it was saved: those of its lines that are
+ * still there, and nothing for one without any. A line counts as the same as on `ownTextBeside`, apart from spaces around
+ * it, so that each one is either a message's or, when somebody wrote or changed it, kept with their notes. Where several
+ * messages have a line, the one that also has most of the next ones gets it, then the one the line before belongs to, then
+ * the next one. A message without its first line has its place and the rest.
  */
 export function slackStandingLines(text: string, made: readonly SlackPageMessage[]): Map<string, string[]> {
-  const was = made.flatMap(m => m.lines.map((line, at) => ({ m, text: line.trimEnd(), minute: at ? null : minuteOf(m.ts) })));
-  const blocks = new Map(messageBlocks(text).map(b => [b.at, b.minute]));
-  const all = withoutOwnText(text).split('\n').map((line, at) => ({ line, text: line.trimEnd(), minute: blocks.get(at) ?? null, of: null as SlackPageMessage | null }));
-  const now = all.filter(l => l.text);
-  const once = (lines: readonly { text: string }[]) => new Map([...Map.groupBy(lines.keys(), at => lines[at]!.text)].filter(([, at]) => at.length === 1).map(([line, at]) => [line, at[0]!]));
-  const [onceWas, onceNow] = [once(was), once(now)];
-
-  /** Pairs the lines after `w0` and `n0`, a pair already, up to `w1` and `n1`. */
-  const pair = (w0: number, n0: number, w1: number, n1: number) => {
-    const [rows, columns] = [w1 - w0, n1 - n0], width = columns + 1;
-    if (rows * columns > MAX_LINE_PAIRS) { for (let w = w0 + 1; w <= w1; w++) if (was[w]) standing.add(was[w]!.m); return; }
-    const best = new Float64Array((rows + 1) * width), paired = new Float64Array((rows + 1) * width).fill(-Infinity), follows = new Uint8Array((rows + 1) * width);
-    if (w0 >= 0) paired[0] = 0;
-    for (let r = 1; r <= rows; r++) for (let c = 1; c <= columns; c++) {
-      const at = r * width + c, before = at - width - 1, a = was[w0 + r], b = now[n0 + c];
-      if (a && b && a.minute === b.minute) {
-        const same = alike(a.text, b.text), chained = a.minute === null ? paired[before]! + same + 0.6 : -Infinity, alone = a.minute !== null ? best[before]! + 1 + same : same >= 0.5 ? best[before]! + same : -Infinity;
-        paired[at] = Math.max(chained, alone);
-        follows[at] = Number(chained >= alone);
-      }
-      best[at] = Math.max(paired[at]!, best[at - width]!, best[at - 1]!);
+  const now = withoutOwnText(text).split('\n').map(line => line.trim()).filter(Boolean);
+  const was = made.map(m => m.lines.map(line => line.trim())), there = was.map(lines => lines.map(() => false));
+  const having = new Map<string, Set<number>>();
+  for (const [at, lines] of was.entries()) for (const line of lines) having.set(line, (having.get(line) ?? new Set()).add(at));
+  for (let n = 0, open = 0; n < now.length;) {
+    let best = { at: -1, from: 0, length: 0 };
+    const isCloser = (at: number) => (at < open ? 1 : 0) < (best.at < open ? 1 : 0);
+    for (const at of having.get(now[n]!) ?? []) {
+      const from = was[at]!.findIndex((line, i) => line === now[n] && !there[at]![i]);
+      if (from < 0) continue;
+      let length = 1;
+      while (from + length < was[at]!.length && !there[at]![from + length] && was[at]![from + length] === now[n + length]) length++;
+      if (length > best.length || length === best.length && isCloser(at)) best = { at, from, length };
     }
-    let isPair = false;
-    for (let r = rows, c = columns; r > 0 && c > 0;) {
-      const at = r * width + c;
-      if (isPair || best[at] === paired[at]) { now[n0 + c]!.of = was[w0 + r]!.m; isPair = follows[at] === 1; r--; c--; }
-      else if (best[at] === best[at - width]) r--; else c--;
-    }
-  };
-  const standing = new Set<SlackPageMessage>();
-  // A line that is there once, before and now, is the same one. The longest run of those in order divides the page.
-  const runs: Array<{ w: number; n: number; prior: number }> = [], ends: number[] = [];
-  for (const [line, w] of onceWas) {
-    const n = onceNow.get(line);
-    if (n === undefined || was[w]!.minute !== now[n]!.minute) continue;
-    let low = 0;
-    for (let high = ends.length; low < high;) { const middle = (low + high) >> 1; if (runs[ends[middle]!]!.n < n) low = middle + 1; else high = middle; }
-    runs.push({ w, n, prior: ends[low - 1] ?? -1 });
-    ends[low] = runs.length - 1;
+    if (best.length) { there[best.at]!.fill(true, best.from, best.from + best.length); open = best.at; }
+    n += best.length || 1;
   }
-  const fixed: Array<{ w: number; n: number }> = [];
-  for (let at = ends.at(-1) ?? -1; at >= 0; at = runs[at]!.prior) fixed.unshift(runs[at]!);
-  let last = { w: -1, n: -1 };
-  for (const next of [...fixed, { w: was.length, n: now.length }]) { pair(last.w, last.n, next.w, next.n); last = next; }
-  for (const { w, n } of fixed) now[n]!.of = was[w]!.m;
-
-  // A message that was moved as it is.
-  const there = new Set(now.map(l => l.of));
-  for (const m of made) if (!there.has(m)) { const moved = now.find(l => !l.of && l.minute !== null && l.text === m.lines[0]!.trimEnd()); if (moved) moved.of = m; }
-  const found = new Map<SlackPageMessage, { isWhole: boolean; lines: string[] }>();
-  let open: SlackPageMessage | null = null;
-  for (const l of all) {
-    open = l.of ?? (l.text && l.minute === null ? open : null);
-    if (!open) continue;
-    const message = found.get(open) ?? { isWhole: false, lines: [] };
-    if (l.minute !== null) message.isWhole = true;
-    message.lines.push(l.line);
-    found.set(open, message);
-  }
-  for (const m of standing) found.set(m, { isWhole: true, lines: m.lines });
-  return new Map([...found].map(([m, { isWhole, lines }]) => [m.ts, isWhole ? lines : [saying(m, ''), ...lines]]));
+  return new Map(made.flatMap((m, at) => {
+    const lines = m.lines.filter((_, i) => there[at]![i]);
+    return lines.length ? [[m.ts, there[at]![0] ? lines : [saying(m, ''), ...lines]] as const] : [];
+  }));
 }
 
 /**

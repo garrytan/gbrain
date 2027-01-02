@@ -11,6 +11,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { classifySlackBody, slackApi, SlackApiError, SlackChannelUnavailableError, SlackShapeDriftError } from '../src/core/slack/client.ts';
+import { ownTextBeside } from '../src/core/google/own-text.ts';
 import { isSlackPlace, renderSlackDay, slackDayFingerprint, slackDayKey, slackDayMessages, slackDayStartMs, slackPlaceOf, slackStandingLines, slackStoredMessages, slackText, SlackPageTooLargeError, type SlackDayInput } from '../src/core/slack/render.ts';
 import { parseSlackSourceConfig } from '../src/core/slack/source-config.ts';
 import { preflightSlackAdd, slackSourceConfig } from '../src/core/slack/source-add.ts';
@@ -135,23 +136,28 @@ describe('Slack day page render', () => {
     expect(lines(less)).toEqual(lines(shown.filter((_, i) => i !== first + 1)));
   });
 
-  test('a line that two messages share stays with the one that kept it, and of two that begin alike the edited one keeps its text', () => {
+  const standingOn = (made: ReturnType<typeof slackDayMessages>, page: string) => {
+    const found = slackStandingLines(page, made);
+    return made.map(m => found.get(m.ts)?.map(line => line.replace(/^\*\*.*?\*\* \(.*?\): ?/, '')) ?? null);
+  };
+  const pageOf = (made: ReturnType<typeof slackDayMessages>) => `# #general\n\n${made.flatMap(m => m.lines).join('\n')}\n`;
+
+  test('a message keeps its lines that still stand on the page, however that was laid out since, and a changed line is a note', () => {
     const standing = (texts: string[], change: (body: string) => string, seconds = 0) => {
       const made = slackDayMessages(input({ messages: texts.map((text, i) => ({ ts: ts(9, seconds ? 0 : i, seconds * i), user: 'UALICE0001', text })), replies: new Map() }));
-      const found = slackStandingLines(change(`# #general\n\n${made.flatMap(m => m.lines).join('\n')}\n`), made);
-      return made.map(m => found.get(m.ts)?.map(line => line.replace(/^\*\*.*?\*\* \(.*?\): ?/, '')) ?? null);
+      return standingOn(made, change(pageOf(made)));
     };
+    const all = ['Agenda for Friday:\n- budget\n- hiring', 'Fine.\nThanks!'], whole = all.map(text => text.split('\n'));
+    for (const laidOut of [(body: string) => body, (body: string) => body.replace('\n- budget', '\n\n- budget'), (body: string) => body.replaceAll('\n', '\r\n'), (body: string) => body.replace(/^/gm, '  '), (body: string) => body.replaceAll('\n', '  \n\n')]) expect(standing(all, laidOut)).toEqual(whole);
+    expect(standing(all, body => body.replace(/^(.*Agenda[^]*hiring)\n(.*Fine\.\nThanks!)$/m, '$2\n\n$1'))).toEqual(whole);
+    expect(standing(all, body => body.replace('- hiring\n', '').replace('Thanks!', '- hiring\nThanks!'))).toEqual(whole);
+    expect(standing(all, body => body.replace('budget', 'the budget').replace(/^.*Fine\.\n/m, ''))).toEqual([['Agenda for Friday:', '- hiring'], ['', 'Thanks!']]);
+    expect(standing(['One typo.', 'Two.'], body => body.replace('typo', 'fix'))).toEqual([null, ['Two.']]);
     const shared = ['Sent slides.\nThanks!', 'Reviewed.\nThanks!'];
-    expect(standing(shared, body => body.replace(/^.*Reviewed\.$/m, ''))).toEqual([['Sent slides.', 'Thanks!'], ['', 'Thanks!']]);
-    expect(standing(shared, body => body.replace('Thanks!', 'Thank you!').replace(/^.*Reviewed\.$/m, ''))).toEqual([['Sent slides.', 'Thank you!'], ['', 'Thanks!']]);
-    expect(standing(['Update:\nOld.', 'Update:\nAt 3pm.\nBring the deck.'], body => body.replace(/^.*Update:\nOld\.\n/m, '').replace('3pm', '4pm'), 5)).toEqual([null, ['Update:', 'At 4pm.', 'Bring the deck.']]);
-    expect(standing(['Update:\nThanks!', 'Update:\nAt 3pm.\nBring the deck.\nThanks!'], body => body.replace(/^.*Update:\nThanks!\n/m, '').replace('3pm', '4pm'), 5)).toEqual([null, ['Update:', 'At 4pm.', 'Bring the deck.', 'Thanks!']]);
-    expect(standing(['Update:\nOld.', 'Update:\nAt 3pm tomorrow.'], body => body.replace(/^.*Update:\nOld\.\n/m, '').replace('3pm', '4pm'), 5)).toEqual([null, ['Update:', 'At 4pm tomorrow.']]);
-    expect(standing(['Update:', 'Update: Q3\nRevenue is up.\nCosts are down.'], body => body.replace(/^.*Update:\n/m, '').replace('Q3', 'Q4'), 5)).toEqual([null, ['Update: Q4', 'Revenue is up.', 'Costs are down.']]);
-    expect(standing(['Sent slides.\nAttached.\nThanks!', 'Follow-up.\nThanks!'], body => body.replace('\nThanks!', '\n\nThanks!').replace(/^.*Follow-up\.\nThanks!$/m, ''))).toEqual([['Sent slides.', 'Attached.', 'Thanks!'], null]);
-    expect(standing(['One.', 'Two.\nBelow.', 'Three.'], body => body.replace(/^(.*One\.)\n(.*Two\.\nBelow\.)$/m, '$2\n$1'))).toEqual([['One.'], ['Two.', 'Below.'], ['Three.']]);
-    expect(standing(['One.\nDone', 'Fix it.'], body => body.replace(/^.*One\.\nDone\n/m, '').replace('Fix it.', 'Fix it.\nDone'))).toEqual([null, ['Fix it.', 'Done']]);
-    expect(standing(['Ok', 'Ship it\nDetail B'], body => body.replace(/^.*Ok\n/m, '').replace('Ship it', 'Hold on'), 5)).toEqual([null, ['Hold on', 'Detail B']]);
+    expect(standing(shared, body => body.replace(/^.*Reviewed\.\n/m, ''))).toEqual([['Sent slides.', 'Thanks!'], ['', 'Thanks!']]);
+    expect(standing(shared, body => body.replace('\nThanks!', ''))).toEqual([['Sent slides.'], ['Reviewed.', 'Thanks!']]);
+    expect(standing(shared, body => body.replace(/Reviewed\.\nThanks!/, 'Reviewed.'))).toEqual([['Sent slides.', 'Thanks!'], ['Reviewed.']]);
+    expect(standing(['Update:\nOld.', 'Update:\nAt 3pm.\nBring the deck.'], body => body.replace(/^.*Update:\nOld\.\n/m, ''), 5)).toEqual([null, ['Update:', 'At 3pm.', 'Bring the deck.']]);
   });
 
   test('the place of a message that was taken off reads as a message again, and a text somebody wrote there isn\'t taken for it', () => {
@@ -164,24 +170,25 @@ describe('Slack day page render', () => {
     }
   });
 
-  test('each line that somebody left or corrected on a page is found with its message, and one that was taken off isn\'t', () => {
+  test('whatever somebody does to a page, each of its lines is still a message\'s or becomes a note', () => {
     for (let seed = 1, state = 1; seed <= 400; seed++) {
       const upTo = (n: number) => { state = state * 48_271 % 2_147_483_647; return state % n; };
       const messages = Array.from({ length: 2 + upTo(5) }, (_, i) => ({ ts: ts(9, Math.floor(i / 2), i * 5), user: upTo(2) ? 'UALICE0001' : 'UBOB000001',
-        text: [`Topic ${i} of ${seed} is ready`, ...Array.from({ length: upTo(3) }, (_, n) => upTo(3) ? `Detail ${n} for ${i}.` : 'Thanks!')].join('\n') }));
-      const made = slackDayMessages(input({ messages, replies: new Map() })), left = new Map<string, string[]>();
-      let edit = 4;
-      for (const m of made) {
-        // Of two next to each other that both lost lines, nothing tells whose a line is that both had.
-        // And a corrected first line with the rest of the next message below it may as well be that one's.
-        const next = upTo(5);
-        edit = edit === 4 || edit === 2 && next !== 1 ? next : 4;
-        const [first, ...rest] = m.lines;
-        const now = edit === 0 ? [] : edit === 1 ? rest : edit === 2 ? [first!.replace('ready', 'late'), ...rest] : edit === 3 ? [first!] : m.lines;
-        if (now.length) left.set(m.ts, edit === 1 ? [first!.replace(/Topic.*/, '').trimEnd(), ...rest] : now);
+        text: [upTo(3) ? `Topic ${i} is ready` : 'Ok', ...Array.from({ length: upTo(4) }, (_, n) => upTo(3) ? `Detail ${n} for ${i}.` : 'Thanks!')].join('\n') }));
+      const made = slackDayMessages(input({ messages, replies: new Map() })), was = pageOf(made);
+      const lines = was.split('\n').slice(2);
+      for (let edits = upTo(6); edits > 0; edits--) {
+        const at = upTo(lines.length), line = lines[at]!;
+        const to = [[], [line.replace(/[a-z]+(?=\W*$)/, 'changed')], ['', line], [`  ${line}\r`], [line, 'Mine.'], [line, line]][upTo(7)];
+        if (to) lines.splice(at, 1, ...to); else lines.splice(upTo(lines.length), 0, ...lines.splice(at, 1));
       }
-      const page = `# #general\n\n**Channel:** #general\n\n${made.flatMap(m => (left.get(m.ts) ?? []).filter(line => !/\):$/.test(line))).join('\n')}\n\n## Notes added to this page\n\n<!--- gbrain:own-text:begin -->\nThanks!\n<!--- gbrain:own-text:end -->`;
-      expect({ seed, found: [...slackStandingLines(page, made)].sort() }).toEqual({ seed, found: [...left].sort() });
+      const now = `# #general\n\n${lines.join('\n')}`, text = (body: string) => ({ compiled_truth: body, title: '', frontmatter: {} });
+      const found = slackStandingLines(now, made);
+      const count = (all: string[]) => [...Map.groupBy(all.map(line => line.trim()).filter(Boolean), line => line)].map(([line, { length }]) => `${line} ${length}`).sort();
+      for (const m of made) for (const line of (found.get(m.ts) ?? []).slice(found.get(m.ts)?.[0] === m.lines[0] ? 0 : 1)) expect(m.lines).toContain(line);
+      const kept = made.flatMap(m => (found.get(m.ts) ?? []).filter(line => m.lines.includes(line)));
+      const notes = ownTextBeside(text(now), text('# #general'), { sure: true, text: text(was) }).join('\n').split('\n');
+      expect({ seed, lines: count([...kept, ...notes]) }).toEqual({ seed, lines: count(lines) });
     }
   });
 

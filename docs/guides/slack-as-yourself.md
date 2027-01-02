@@ -100,7 +100,8 @@ If another program already puts the same Slack into your brain, begin with
 One page for each conversation and day, `slack/<conversation>/<day>`, with the
 messages, their threads, links to files (what is in a file isn't read), and who
 wrote what. What you or an agent add to a page stays there, under "Notes added to
-this page", also when every message of that day is deleted in Slack.
+this page", also when every message of that day is deleted in Slack. A line you
+correct moves there too, when the day is saved again.
 
 New messages come first, then the history, the newest first. A large workspace
 takes many syncs, because Slack allows about one request a second. A conversation
