@@ -6,7 +6,9 @@
  * HTTP 200 bodies (`ok: false`); `classifySlackBody` turns them into the
  * connector client's typed errors. Requests are spaced for Slack's Tier 3
  * limits (about 50 a minute; `users.list` for Tier 2, 20 a minute), and a 429
- * waits for its Retry-After.
+ * waits for its Retry-After. What nobody waits for goes at half that pace
+ * (`takeTime`): Slack counts everything that uses the same app in a workspace
+ * together, and the rest stays for the person's other programs.
  */
 import { setTimeout as sleepFor } from 'node:timers/promises';
 import { ConnectorAccessDeniedError, ConnectorAuthError, ConnectorClient, ConnectorRateLimitedError, type ConnectorFetch } from '../connectors/client.ts';
@@ -135,15 +137,19 @@ export interface SlackApi {
   historyPage(channel: string, range: { oldest: number; latest: number; cursor?: string | null }, signal?: AbortSignal): Promise<SlackHistoryPage>;
   /** One users.list request: refuses as the full listing would (a missing users:read scope) without walking the workspace. */
   usersProbe(signal?: AbortSignal): Promise<void>;
+  /** From here on at half the pace, or at the full one again. */
+  takeTime(isSlow: boolean): void;
 }
 
 export function slackApi(opts: SlackClientOpts): SlackApi {
   const now = opts.now ?? Date.now;
+  const spacing = opts.minDelayMs ?? 1200;
+  let slower = 1;
   const client = new ConnectorClient({
     baseUrl: SLACK_BASE_URL,
     headers: async () => ({ authorization: `Bearer ${opts.token}` }),
     userAgent: opts.userAgent,
-    minDelayMs: opts.minDelayMs ?? 1200,
+    minDelayMs: () => spacing * slower,
     requestTimeoutMs: 60_000,
     maxResponseBytes: 16 * 1024 * 1024,
     validate: (body, pathOrUrl) => classifySlackBody(body, pathOrUrl, now()),
@@ -199,6 +205,7 @@ export function slackApi(opts: SlackClientOpts): SlackApi {
       for (const m of messages) if (!str(m?.ts)) throw new SlackShapeDriftError('conversations.replies.messages[].ts');
       return messages.filter(m => m.ts !== threadTs).sort((a, b) => Number(a.ts) - Number(b.ts));
     },
+    takeTime(isSlow) { slower = isSlow ? 2 : 1; },
     async usersProbe(signal) {
       await get('users.list', { limit: '1' }, signal);
     },
