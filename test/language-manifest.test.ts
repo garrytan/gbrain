@@ -17,6 +17,8 @@
  */
 
 import { describe, test, expect, afterEach } from 'bun:test';
+import { readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import {
   registerLanguage,
   unregisterLanguage,
@@ -24,6 +26,12 @@ import {
   chunkCodeText,
   type LanguageEntry,
 } from '../src/core/chunkers/code.ts';
+
+test('the source install ships only registered tree-sitter grammars', () => {
+  const files = readdirSync(join(import.meta.dir, '../src/assets/wasm/grammars'));
+  const registered = new Set(listRegisteredLanguages().map(lang => `tree-sitter-${lang}.wasm`));
+  expect(files.filter(file => file.endsWith('.wasm') && !registered.has(file))).toEqual([]);
+});
 
 describe('Layer 4 — LANGUAGE_MANIFEST covers all 29 embedded grammars', () => {
   test('listRegisteredLanguages includes the 29 v0.19.0 languages', () => {
