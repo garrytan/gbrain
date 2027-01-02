@@ -9,3 +9,6 @@ important: data-loss
 - `gbrain doctor` (`relay_parent_cards`) said all was well. It now warns when a child device's token ends within 7 days and fails once it has ended, until the device uses a new token or the old one is revoked.
 - `gbrain relay token list` and `gbrain relay grant list` show `expired` instead of `active`, and `gbrain relay status` counts expired tokens apart.
 - The relay guide says how long device tokens and a canary pass last.
+
+### Known limits
+- The relay still refuses an alert, and `gbrain doctor` doesn't show it, when the child's devices sent 5,000 messages within a day or the device made more than 60 calls within a minute. The device has to send it again. This was already so.
