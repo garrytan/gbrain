@@ -286,7 +286,7 @@ The server of `gbrain serve --http` offers the same import to its admin page (`f
 | `POST .../<provider>/daily` `{"on": true}` | `connectors.<provider>.auto_sync` |
 
 A run belongs to the server: it goes on when the page is closed, and a run that a restart cut off says so. One run per
-service at a time, the syncs of the command line and of autopilot with `--background` included; a second one gets 409.
+service at a time, queued syncs (`--background`, autopilot) included: a second one gets 409.
 
 ## Config keys
 
