@@ -333,6 +333,30 @@ fn a_page_keeps_its_dated_entries_whoever_saves_it_without_them() {
 }
 
 #[test]
+fn a_new_text_below_the_title_keeps_a_timeline_that_has_only_a_heading() {
+    let days = "## Timeline\n\n- **2026-02-01** | desk — Signed the lease\n- **2026-01-01** | desk — Met\n";
+    let b = Test::new("days-section");
+    b.write("team", "people/alice", &marked(&format!("# Alice\n\nOld.\n\n## Work\n\nAcme\n\n{days}"), "world"));
+    let edit = |heading: &str, content: &str, r: &str| {
+        let section = json!({ "heading": heading, "mode": "replace", "content": content });
+        b.ok(&local(), "edit_page", json!({ "slug": "people/alice", "source_id": "team", "section": section, "expected_revision": b.revision("team", "people/alice"), "request_id": r }))
+    };
+    let told = edit("Alice", "New.", "r1");
+    let text = b.text("team", "people/alice").unwrap();
+    assert!(codes(&told).contains(&"timeline_kept"), "{told}");
+    assert!(text.ends_with(&format!("# Alice\n\nNew.\n\n<!-- timeline -->\n\n{days}")), "{text}");
+    // The one right above the timeline, on a page with only a heading again.
+    b.write("team", "people/alice", &marked(&format!("# Alice\n\nNew.\n\n# Contract\n\nOld.\n\n{days}"), "world"));
+    let told = edit("Contract", "Newer.", "r3");
+    let text = b.text("team", "people/alice").unwrap();
+    assert!(codes(&told).contains(&"timeline_kept") && text.ends_with(&format!("# Contract\n\nNewer.\n\n<!-- timeline -->\n\n{days}")), "{text}");
+    // He takes them away under their own heading.
+    let told = edit("Timeline", "", "r2");
+    let text = b.text("team", "people/alice").unwrap();
+    assert!(!codes(&told).contains(&"timeline_kept") && !text.contains("2026-02-01"), "{text}");
+}
+
+#[test]
 fn a_page_that_another_one_closes_opens_with_nothing_that_was_left_out() {
     let days = "<!-- timeline -->\n\n- **2026-02-01** | desk — Owes 40,000\n";
     let from = |fields: &str, rest: &str| format!("---\ntitle: Sum\n{fields}---\nThe sum.\n{rest}");

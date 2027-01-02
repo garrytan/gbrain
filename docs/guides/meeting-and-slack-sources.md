@@ -25,7 +25,8 @@ printf '%s' "$KEY" | gbrain connectors auth fireflies --token -
 
 The key is checked against the provider before it is saved, and saved only
 on this machine at `~/.gbrain/connectors/fireflies.json` (mode 0600, the
-directory 0700). It is never written to `sources.config`, the database, a
+directory 0700), or [encrypted](credential-vault.md#connector-sign-ins)
+once encryption is on. It is never written to `sources.config`, the database, a
 log or an error message. A key passed as an argument (`--token <key>`) is
 refused, because the command line lands in shell history and the process
 list. A failed check saves nothing unless you add `--force`.
@@ -36,6 +37,11 @@ Two environment variables override the saved key, in this order:
   is read for that source; an unset variable fails instead of falling back);
 - `GBRAIN_CONNECTOR_FIREFLIES_TOKEN`.
 
+For a second Fireflies account, save its key under a name and give the source
+the same name: `gbrain connectors auth fireflies --account team --token -`, then
+`gbrain sources add team-meetings --kind meetings --account team`. Such a source
+reads only that key.
+
 ### 2. Register the source
 
 ```bash
@@ -45,6 +51,7 @@ gbrain sources add meetings --kind meetings --provider fireflies
 | Flag | Default | What it does |
 |---|---|---|
 | `--provider` | `fireflies` | The meeting-notes provider. |
+| `--account` | none | The name of the saved key to read with, when you have several. Not together with `--token-env`. |
 | `--history-days` | 30 | How far back the first sync reaches. |
 | `--lookback-days` | 3 | Recent meetings re-read on every sync, so late summaries, edits and deletions converge. |
 | `--transcript none\|full` | `none` | `full` also imports the sentence transcript. |
@@ -108,7 +115,8 @@ from the old version are retired (struck where they are fenced, and expired
 in the database). When a meeting inside the lookback window is deleted
 upstream, its page is deleted and its facts are retired the same way. What you
 added to that page is hidden with it and stays in a copy only you can read
-([`gbrain pages kept`](memory-boundaries.md)).
+([`gbrain pages kept`](memory-boundaries.md)). A page you wrote yourself stays
+as it is, even if it has the meeting's `meeting_id`.
 Notes you added to the page's timeline stay, and other text you or an agent wrote
 on the page is moved to "Notes added to this page" at the end.
 
@@ -169,7 +177,8 @@ printf '%s' "$SLACK_TOKEN" | gbrain connectors auth slack --token -
 ```
 
 It is checked with `auth.test` before it is saved to
-`~/.gbrain/connectors/slack.json` (0600). `--token-env <NAME>` on the
+`~/.gbrain/connectors/slack.json` (0600), or [encrypted](credential-vault.md#connector-sign-ins)
+once encryption is on. `--token-env <NAME>` on the
 source, then `GBRAIN_CONNECTOR_SLACK_TOKEN`, override the saved token, as for
 meetings.
 

@@ -1,4 +1,4 @@
-<!-- gbrain-runbook-stamp: 0.60.897.0 -->
+<!-- gbrain-runbook-stamp: 0.60.899.0 -->
 <!-- This stamp must equal the VERSION file at every release; CI enforces it
      (scripts/check-bootstrap-tag.sh). `gbrain bootstrap status` compares it to
      the installed binary and warns on skew. -->
@@ -116,7 +116,9 @@ registration only with `--mcp-even-if-plugin`.
    extraction; Voyage unlocks semantic search; Anthropic unlocks automatic fact
    extraction. Never pressure for a key. If the
    human provides one, pass it to the CLI prompt — it goes to the 0600 config file,
-   never into the interview answers, never into chat logs you keep.
+   never into the interview answers, never into chat logs you keep. If they keep
+   keys in 1Password, [the sync](docs/guides/onepassword-sync.md) can bring them in.
+   Scripts get a saved key with `gbrain creds run`, never by asking 1Password.
 3. **Interview.** `gbrain bootstrap interview --init`, then ask the questions from
    the bank (the CLI prints them) in three batches, recording each answer verbatim
    with `--set KEY "value"`. Push once on vague answers to the required questions.
@@ -262,9 +264,7 @@ placeholder). Trust the CLI's detection over your own guesses.
    environment config (npm-based; bun's fetching is proxy-incompatible there).
 3. Inside the session: `gbrain bootstrap attach`, then
    `gbrain bootstrap hooks --harness claude-code` (writes the committed
-   carrier), commit + push. The push goes to the session's own branch: ask the
-   human to merge it into the default branch. The hooks go live in the next
-   session that starts with that file; without it nothing is pushed by itself.
+   carrier), commit + push, and tell the human the hooks go live next session.
 4. In every later cloud session, run `gbrain bootstrap attach` before the work. Its
    record is gone with the previous machine, and nothing is pushed without it.
 

@@ -66,11 +66,16 @@ beforeAll(async () => {
     await engine.setConfig('brain.audience', 'shared');
   }
 }, 240_000);
-/** A local call in one test starts a consumer under that test's home, which never takes the writes of a checkout another home claimed. */
+/**
+ * A local call in one test starts a consumer under that test's home, which never takes the writes of a checkout another home claimed.
+ * Every test adds facts to one brain, and PGLite has no autovacuum: without ANALYZE it keeps the query plans it made while the facts
+ * table was empty, and recall's contested lookup then compares each fact with each other one.
+ */
 beforeEach(async () => {
   for (const engine of engines) {
     await disposePersistenceConsumer(engine);
     await engine.executeRaw('UPDATE persistence_brain SET enabled = false WHERE singleton = 1');
+    await engine.executeRaw('ANALYZE facts');
   }
 });
 afterAll(async () => { resetGateway(); await teardown(); });

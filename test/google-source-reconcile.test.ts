@@ -497,6 +497,7 @@ describe('gmail --full reconcile', () => {
           },
           { sourceId: 'gsrc' },
         );
+        await engine.executeRaw(`UPDATE pages SET write_origin = '{"channel":"connector:google"}' WHERE source_id = 'gsrc' AND frontmatter->>'thread_id' = $1`, [tid]);
       }
       await withHome(async () => {
         // Without the escape hatch: zero deletions + the guard log.
@@ -1031,7 +1032,8 @@ async function seedMeetingPage(slug: string, eventId: string | null, startOffset
     },
     { sourceId: 'gsrc' },
   );
-  await engine.executeRaw(`UPDATE pages SET source_path = slug || '.md' WHERE source_id = 'gsrc' AND slug = $1`, [slug]);
+  // A page with an event's id stands for one the sync made, and says so as those do.
+  await engine.executeRaw(`UPDATE pages SET source_path = slug || '.md'${eventId === null ? '' : `, write_origin = '{"channel":"connector:google"}', compiled_truth = E'# Seeded\\n\\n2026-01-01 → ' || compiled_truth`} WHERE source_id = 'gsrc' AND slug = $1`, [slug]);
 }
 
 /** Runs `body` against a fresh google source directory with an isolated GBRAIN_HOME. */

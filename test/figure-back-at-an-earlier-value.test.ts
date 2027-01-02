@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runExtractConversationFactsCore } from '../src/commands/extract-conversation-facts.ts';
+import { runRecall } from '../src/commands/recall.ts';
 import { runRepairCommand } from '../src/commands/repair.ts';
 import { __setChatTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
@@ -54,6 +55,13 @@ class Brain {
   put = async (slug: string, content: string) => {
     const at = await this.op('get_page', { slug }).catch(() => null);
     await this.op('put_page', { slug, content, ...(at?.revision ? { expected_revision: at.revision } : {}) });
+  };
+  /** What `gbrain recall` prints, newest first. */
+  command = async (...args: string[]) => {
+    let out = '';
+    const printed = spyOn(process.stdout, 'write').mockImplementation(((chunk: string) => { out += chunk; return true; }) as never);
+    try { await runRecall(this.engine, [ALICE, ...args, '--json', '--source', 'default']); } finally { printed.mockRestore(); }
+    return (JSON.parse(out).facts as Json[]).map(f => String(f.fact)).filter(fact => fact.includes(' weighs '));
   };
   offered = async () => {
     const printed = spyOn(console, 'log').mockImplementation(() => {});
@@ -170,6 +178,8 @@ for (const backend of testBackends()) describe(backend, () => {
       await back([50, 40, 50, 40, 60]);
       expect(await b.trajectory()).toEqual([50, 40, 50, 40, 60]);
       expect(await latest()).toContain(' 60 kg');
+      expect(await b.command()).toEqual([60, 40, 50, 40, 50].map(claim));
+      expect(await b.command('--limit', '1')).toEqual([claim(60)]);
       expect(await b.offered()).toBe(0);
     });
   }

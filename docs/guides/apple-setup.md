@@ -27,7 +27,8 @@ gbrain sync --source messages
 ```
 
 The helper's token is read from `GBRAIN_CONNECTOR_IMESSAGE_TOKEN`, else from `~/.gbrain/connectors/imessage.json`
-(mode 0600), or from the variable a source names with `--token-env`. It never goes in `sources.config`, the
+(mode 0600), or from the variable a source names with `--token-env`. With encryption on, the next sync moves that
+file into [the encrypted store](credential-vault.md#connector-sign-ins). The token never goes in `sources.config`, the
 database or a log.
 
 Options: `--history-days` (how far back the first sync reads, default 30), `--lookback-days` (recent days re-read

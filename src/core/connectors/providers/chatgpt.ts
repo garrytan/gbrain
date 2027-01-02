@@ -18,6 +18,7 @@
  */
 
 import type { HostSpecTarget } from '../../bootstrap/host-specs.ts';
+import { connectorRef, connectorRefArgs } from '../config-keys.ts';
 import { probeFailure } from '../client.ts';
 import type { ConnectorClient } from '../client.ts';
 import type {
@@ -251,15 +252,15 @@ export const chatgptProvider: ChatHistoryProvider = {
     return conv;
   },
 
-  sessionInstructions(): string {
+  sessionInstructions(account?: string): string {
     return [
       'Connect ChatGPT with your browser session cookie:',
       '  1. Open https://chatgpt.com in a browser where you are logged in.',
       '  2. Open DevTools → Network, refresh, click any request to chatgpt.com.',
       '  3. Copy the full `Cookie:` request header value.',
-      '  4. Run: gbrain connectors auth chatgpt --cookie -   (paste, then Ctrl-D)',
+      `  4. Run: gbrain connectors auth ${connectorRefArgs(connectorRef('chatgpt', account)).join(' ')} --cookie -   (paste, then Ctrl-D)`,
       '',
-      'Your cookie is stored only on this machine at ~/.gbrain/connectors/chatgpt.json (0600)',
+      'Your cookie is stored only on this machine, in ~/.gbrain, and encrypted once encryption is set up',
       'and is sent only to chatgpt.com. If a sync is blocked by a Cloudflare challenge,',
       'use the official export instead (Settings → Data controls → Export) and',
       '`gbrain transcripts ingest conversations.json`.',

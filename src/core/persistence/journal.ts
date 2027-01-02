@@ -28,7 +28,7 @@ import { classifyHolderLiveness, syncLockId } from '../db-lock.ts';
 import { publicFailureDetail } from './publication-failure.ts';
 import { ownerWidened } from '../search/private-visibility.ts';
 import { catalogueError } from '../error-catalogue.ts';
-import { HOLDING_REFRESH_SQL, refreshFenceClear, RELEASED_DEFERRED } from './worktree-refresh-schema.ts';
+import { ACTIVE_REFRESH_STATES_SQL, HOLDING_REFRESH_SQL, refreshFenceClear, RELEASED_DEFERRED } from './worktree-refresh-schema.ts';
 import { preservePhantomTombstoneForCompactedReceipt } from '../engine-sql/phantom-residue.ts';
 import { refreshProgress, refreshRetryHint, seconds } from './refresh-retry-hint.ts';
 import { attachRefreshRefusalContext, enrichWorktreeRefreshingError } from './refresh-refusal-diagnosis.ts';
@@ -641,9 +641,14 @@ export async function chargePreparationAttempt(engine: SqlEngine, row: WriteRequ
  * merge is recorded (`syncing`, `released_at` set): its member syncs run beside
  * them like any managed sync. One an older process moved to `syncing` still
  * holds: only the managed sync's own writes are admitted, and it is completed
- * here once every member reached the target.
+ * here once every member reached the target. A correction (`replacesFact`)
+ * waits for the whole refresh: it is refused, never kept for a replay, since
+ * of two corrections kept for one fact the replay saves the older.
  */
 interface AdmissionRefreshRow { id: string; state: string; source_ids: string[]; outcome?: Record<string, unknown> | null }
+
+/** A `remember` that names the fact it replaces. */
+const replacesFact = (input: Pick<WriteAdmission, 'operation' | 'intent'>) => input.operation === 'remember' && input.intent.replaces !== undefined && input.intent.replaces !== null;
 
 /** `WorktreeBinding.adoption` of worktree `id`, and whether a checkout of host `host` was ever taken over by name (`hostHasAdoption`). */
 const ADOPTION = (id: string) => `(SELECT value FROM config WHERE key='checkout_adoption.'||${id}::text)`;
@@ -661,7 +666,7 @@ async function assertWorktreeAdmission(tx: BrainEngine, input: WriteAdmission, r
     () => tx.executeRaw<{ state: string; owner_epoch: string; owner_host_id: string | null }>('SELECT state,owner_epoch::text AS owner_epoch,owner_host_id::text AS owner_host_id FROM persistence_worktrees WHERE id=$1::uuid FOR SHARE', [input.worktreeId]),
     () => tx.executeRaw<{ refresh: AdmissionRefreshRow | string | null; bound: boolean }>(`SELECT
       (SELECT row_to_json(f) FROM (SELECT id,state,source_ids,CASE WHEN outcome ? 'holder' THEN jsonb_build_object('holder',outcome->'holder') ELSE '{}'::jsonb END AS outcome FROM persistence_worktree_refreshes
-        WHERE worktree_id=$3::uuid AND ${HOLDING_REFRESH_SQL} LIMIT 1${barrier ? ' FOR NO KEY UPDATE' : ''}) f) AS refresh,
+        WHERE worktree_id=$3::uuid AND ${replacesFact(input) ? `state IN ${ACTIVE_REFRESH_STATES_SQL}` : HOLDING_REFRESH_SQL} LIMIT 1${barrier ? ' FOR NO KEY UPDATE' : ''}) f) AS refresh,
       EXISTS (SELECT 1 FROM persistence_source_bindings WHERE source_id=$1
         AND source_incarnation=$2::uuid AND worktree_id=$3::uuid AND topology_generation=$4) AS bound,
       (SELECT local_path FROM persistence_host_bindings WHERE worktree_id=$3::uuid AND host_id=$5::uuid) AS local_path,${ADOPTION('$3')} AS adoption,${HOST_ADOPTED('$5')} AS shared`,
@@ -739,12 +744,12 @@ async function assertWorktreeNotRefreshing(tx: BrainEngine, input: WriteAdmissio
   if (refresh.state === 'recovery_required') throw catalogueError('refresh_recovery_required',
     `Refresh ${refresh.id} could not verify the checkout HEAD of source ${input.sourceId}; writes to its worktree stay fenced.`,
     `gbrain sources writer status ${input.sourceId}, then gbrain sources refresh ${input.sourceId} --resume. Retry the same request_id afterwards.`);
+  const toTheEnd = refresh.state === 'syncing';
   // PR B: with the barrier on, the write waits behind the refresh as a deferred request instead of being refused.
-  if (barrier && input.worktreeId && await deferralRoom(tx, input.worktreeId)) return refresh.id;
+  if (barrier && !(toTheEnd && replacesFact(input)) && input.worktreeId && await deferralRoom(tx, input.worktreeId)) return refresh.id;
   // GST-1582: the retry hint comes from the refresh's own state (its phase, how long it has run, how long this worktree's
   // refreshes typically take), never a fixed second that sends the caller back into the same refresh.
-  // GBRA-2454: saves are held until the merge is recorded; only an older gbrain's refresh still holds them while `syncing`.
-  const toTheEnd = refresh.state === 'syncing';
+  // GBRA-2454: saves are held until the merge is recorded; while `syncing` only a correction is, or any save by an older gbrain's refresh.
   const hint = await refreshRetryHint(tx, refresh, toTheEnd ? 'completed' : 'released');
   // GST-2353: the retry names the id this write was refused under (minted when the caller sent none), so it can be reused.
   const retryWith = input.requestId ? `Retry with request_id ${input.requestId}` : 'Retry the same call';

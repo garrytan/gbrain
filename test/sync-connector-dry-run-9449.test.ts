@@ -26,6 +26,7 @@ const configs: Record<string, Record<string, unknown>> = {
   imessage: { kind: 'imessage', federated: false },
   'apple-contacts': { kind: 'apple-contacts', ac_helper_host: '127.0.0.1', ac_token_file: '/nonexistent/contacts-token.json', owner_only: true, federated: false },
   'published-works': { kind: 'published-works', pw_record: 'database', pw_owner_slug: 'default:people/alice-example', pw_feeds: [], federated: true },
+  collector: { kind: 'collector', service: 'x', account_id: '12345', settings: {}, owner_only: true, federated: true },
 };
 const googleContacts = withGoogleAccount(async () => json({ connections: [contact('first', 'First Example')], nextSyncToken: 'contacts-1' }));
 const providers: Record<string, (url: string, init?: RequestInit) => Promise<Response>> = {
@@ -36,6 +37,7 @@ const providers: Record<string, (url: string, init?: RequestInit) => Promise<Res
   imessage: async () => json({ threads: [] }),
   'apple-contacts': async () => json({ items: [], meta: { next_cursor: 'seq:1', more: false, full: true } }),
   'published-works': async () => new Response('<rss><channel></channel></rss>', { status: 200, headers: { 'content-type': 'application/xml' } }),
+  collector: async () => json({ data: [] }),
 };
 
 function files(dir: string): string[] {

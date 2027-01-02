@@ -6,7 +6,7 @@ import { readFix } from '../core/ops/op-fix.ts';
 import { isValidSourceId } from '../core/source-id.ts';
 import { msysToNativePath } from '../core/path-confine.ts';
 import { isWriteRequestId } from '../core/persistence/types.ts';
-import { CONNECTOR_SOURCE_KINDS, isConnectorSourceKind } from '../core/persistence/connector-kinds.ts';
+import { CONNECTOR_SOURCE_KINDS, isConnectorSourceKind, type ConnectorKind } from '../core/persistence/connector-kinds.ts';
 import { isMeetingProviderName, MEETING_PROVIDERS } from '../core/meetings/types.ts';
 import { isValidTimeZone, normalizeSlackChannels, SLACK_CHANNEL_ID_RE } from '../core/slack/source-config.ts';
 import { SLACK_SKIPPABLE, type SlackSkippable } from '../core/slack/types.ts';
@@ -27,6 +27,7 @@ import {
   isPublishedWorkSubtype,
 } from '../core/published-works/types.ts';
 import { assertUnambiguousFeedFlags } from '../core/published-works/source-add.ts';
+import { accountFlagValue } from './connectors/account-flag.ts';
 
 export const SOURCE_LIFECYCLE_COMMANDS = ['add', 'remove', 'archive', 'restore', 'purge', 'set-path', 'reclone'] as const;
 export function isSourceLifecycleCommand(value: string): boolean {
@@ -41,6 +42,9 @@ export interface ParsedSourceLifecycle {
   legacyOnly: boolean;
   json: boolean;
 }
+
+/** A collector's source is made for one signed-in account by the service's own command, never from flags here. */
+const ADD_KINDS: readonly ConnectorKind[] = CONNECTOR_SOURCE_KINDS.filter(kind => kind !== 'collector');
 
 export function parseSourceLifecycleArgs(args: string[], generatedId = randomUUID()): ParsedSourceLifecycle {
   const [verb, ...rest] = args;
@@ -119,14 +123,15 @@ export function parseSourceLifecycleArgs(args: string[], generatedId = randomUUI
 
   if (flags.has('federated') && flags.has('no-federated')) throw invalid('Choose one federation setting.', 'Pass either --federated or --no-federated, not both.');
   const kind = values.get('kind');
-  if (kind !== undefined && !isConnectorSourceKind(kind)) throw invalid(`Source kind must be ${CONNECTOR_SOURCE_KINDS.join(', ')}.`,
-    `Pass --kind ${CONNECTOR_SOURCE_KINDS.join(', --kind ')}; a directory or Git remote source uses --path or --url instead of --kind.`);
+  if (kind !== undefined && (!isConnectorSourceKind(kind) || !ADD_KINDS.includes(kind))) throw invalid(`Source kind must be ${ADD_KINDS.join(', ')}.`,
+    `Pass --kind ${ADD_KINDS.join(', --kind ')}; a directory or Git remote source uses --path or --url instead of --kind.`);
   if ([values.has('path'), values.has('url'), kind !== undefined].filter(Boolean).length > 1) throw invalid('--path, --url and --kind are mutually exclusive.',
-    `Give exactly one of --path (a local directory), --url (an https Git remote) or --kind (${CONNECTOR_SOURCE_KINDS.join(', ')}).`);
+    `Give exactly one of --path (a local directory), --url (an https Git remote) or --kind (${ADD_KINDS.join(', ')}).`);
   // The kinds each kind-specific option applies to.
   const optionKinds: Record<string, readonly string[]> = {
-    ...Object.fromEntries(['account', 'access', 'token-command', 'gbrainio-command', 'private-senders-file', 'services', 'future-days', 'loops-exclude-labels', 'calendar-id',
+    ...Object.fromEntries(['access', 'token-command', 'gbrainio-command', 'private-senders-file', 'services', 'future-days', 'loops-exclude-labels', 'calendar-id',
       'ingest-tiers', 'no-ingest-tiers'].map(key => [key, ['google']])),
+    account: ['google', 'meetings'],
     'contacts-dir': ['google', 'apple-contacts'],
     ...Object.fromEntries(['helper-host', 'helper-port', 'proxy', 'token-file'].map(key => [key, ['apple-contacts']])),
     ...Object.fromEntries(['scope', 'repos', 'app-id', 'app-pem', 'app-install'].map(key => [key, ['github']])),
@@ -140,9 +145,9 @@ export function parseSourceLifecycleArgs(args: string[], generatedId = randomUUI
     timezone: ['slack', 'imessage'],
     'history-days': ['google', 'meetings', 'slack', 'imessage'],
     // An apple-contacts token is read only from its 0600 --token-file, never from the environment.
-    'token-env': CONNECTOR_SOURCE_KINDS.filter(k => k !== 'apple-contacts'),
+    'token-env': ADD_KINDS.filter(k => k !== 'apple-contacts'),
     // An imessage source is always database-recorded: its message text never reaches a directory.
-    dir: CONNECTOR_SOURCE_KINDS.filter(k => k !== 'imessage'),
+    dir: ADD_KINDS.filter(k => k !== 'imessage'),
   };
   for (const [key, kinds] of Object.entries(optionKinds)) {
     if (!values.has(key) && !flags.has(key)) continue;
@@ -211,6 +216,12 @@ export function parseSourceLifecycleArgs(args: string[], generatedId = randomUUI
       ...(values.has('private-senders-file') ? { privateSendersFile: absolute(values.get('private-senders-file')!.trim()) } : {}),
       ...(flags.has('ingest-tiers') || flags.has('no-ingest-tiers') ? { ingestTiers: flags.has('ingest-tiers') } : {}) };
   }
+  /** Which of several saved sign-ins a source reads with. */
+  const savedSignIn = (): { account?: string } => {
+    if (!values.has('account')) return {};
+    if (values.has('token-env')) throw invalid('--account and --token-env conflict.', 'Pass --account to use a saved sign-in, or --token-env to read the key from an environment variable, not both.');
+    return { account: accountFlagValue(values.get('account')) };
+  };
   /** The record mode, directory, visibility and schedule flags the API-backed kinds share. */
   const recordFlags = (pages: string, alwaysPrivate: string) => {
     const record = values.get('record') ?? 'auto';
@@ -233,7 +244,7 @@ export function parseSourceLifecycleArgs(args: string[], generatedId = randomUUI
     const transcript = values.get('transcript') ?? 'none';
     if (transcript !== 'none' && transcript !== 'full') throw invalid('--transcript must be none or full.',
       'Pass --transcript none (summary, action items and attendees; the default) or --transcript full (also the sentence transcript).');
-    opts.meetings = { provider, transcript, ...recordFlags('meeting page', 'meetings the key owner did not attend') };
+    opts.meetings = { provider, transcript, ...savedSignIn(), ...recordFlags('meeting page', 'meetings the key owner did not attend') };
   }
   if (kind === 'slack') {
     const channels = normalizeSlackChannels(values.get('channels'));

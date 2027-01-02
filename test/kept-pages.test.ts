@@ -55,6 +55,52 @@ for (const backend of testBackends()) for (const managed of [true, false]) {
     expect((await engine.readPageSnapshot(PAGE, { sourceId: 'default' }))!.page.compiled_truth).toContain('goes on');
   });
 
+  it('an older version that comes back keeps who wrote it, and why it was replaced stays with its owner when the next one stays in the copy', async at => {
+    const { engine } = at, save = async (text: string, reason: string, ...labels: string[]) => at.call('put_page', { slug: PAGE, content: note(text, ...labels), reason,
+      expected_revision: (await engine.readPageSnapshot(PAGE, { sourceId: 'default' }))?.revision });
+    await save('The first draft.', 'It starts.');
+    await save('For me alone.', 'Words for me alone.', 'visibility: private');
+    await save('The plan.', 'For everybody again.', 'visibility: world');
+    const versions = async () => engine.executeRaw<{ text: string | null; tier: string; origin: unknown }>('SELECT compiled_truth AS text, trust_tier AS tier, write_origin AS origin FROM page_versions WHERE page_id = $1 ORDER BY id', [await at.id(PAGE)]);
+    expect(await versions()).toHaveLength(2);
+    const member = await at.member('get_versions', { slug: PAGE });
+    expect([member.includes('"title":"Plan"'), member.includes('for me alone')]).toEqual([true, false]);
+    await at.remove(PAGE);
+    await at.night();
+    const [copy] = await at.copies(PAGE);
+    // The page as a sync wrote it, its private version as one of a long page, and the first one as from before gbrain noted who writes one.
+    await at.raw(() => engine.executeRaw(`UPDATE kept_page_rows SET data = data || '{"trust_tier":"external_untrusted","write_origin":{"channel":"connector:google"}}' WHERE kept_id = $1 AND tbl = 'pages'`, [copy!.id]));
+    await at.raw(() => engine.executeRaw(`UPDATE kept_page_rows SET data = data || CASE WHEN data->'frontmatter'->>'visibility' = 'private' THEN '{"body_storage":"segmented","compiled_truth":null,"timeline":null}'::jsonb
+      ELSE '{"trust_tier":null,"write_origin":null}'::jsonb END WHERE kept_id = $1 AND tbl = 'page_versions'`, [copy!.id]));
+    await at.cli('kept', 'restore', String(copy!.id));
+    const [oldest] = await versions();
+    expect(oldest!.text).toContain('The first draft.');
+    expect([oldest!.tier, oldest!.origin]).toEqual(['unknown', null]);
+    expect(await at.member('get_page', { slug: PAGE })).toContain('The plan.');
+    for (const ask of [{ slug: PAGE }, { slug: PAGE, include_body: true }]) expect(await at.member('get_versions', ask)).not.toContain('for me alone');
+    expect(JSON.stringify(await at.call('get_versions', { slug: PAGE }))).toContain('for me alone');
+  });
+
+  it('a page saved a thousand times comes back with its older versions about as fast as it was copied', async at => {
+    const { engine } = at, older = 1000;
+    await at.put(PAGE, note('The plan.'));
+    // Saving it that often takes minutes, so the older texts go in at once. They grow line by line to about 90 KB.
+    await at.raw(async () => engine.executeRaw(`INSERT INTO page_versions (page_id, compiled_truth, frontmatter, knowledge_revision, timeline, title, type)
+      SELECT p.id, (SELECT string_agg('- Entry ' || line || ' ' || md5(line::text) || md5('b' || line), chr(10) ORDER BY line) FROM generate_series(1, n) line), p.frontmatter, gen_random_uuid(), p.timeline, p.title, p.type
+      FROM pages p, generate_series(1, $2::int) n WHERE p.id = $1 ORDER BY n`, [await at.id(PAGE), older]));
+    await at.remove(PAGE);
+    const nightly = Date.now();
+    await at.night();
+    const copying = Date.now() - nightly;
+    const [copy] = await at.copies(PAGE);
+    const began = Date.now();
+    await at.cli('kept', 'restore', String(copy!.id));
+    // About as long as the copy took. Comparing each version with every other one takes fifteen times that.
+    expect(Date.now() - began).toBeLessThan(6 * copying);
+    const back = await engine.executeRaw<{ last: string }>(`SELECT substring(compiled_truth FROM 'Entry (\\d+) [0-9a-f]+$') AS last FROM page_versions WHERE page_id = $1 ORDER BY id LIMIT $2`, [await at.id(PAGE), older]);
+    expect(back.map(row => Number(row.last))).toEqual(Array.from({ length: older }, (_, n) => n + 1));
+  });
+
   it('only the owner on the brain host hears about the copies', async at => {
     await fill(at);
     await at.remove(PAGE);
@@ -194,5 +240,9 @@ for (const backend of testBackends()) for (const managed of [true, false]) {
     await at.cli('kept', 'restore', String(copy!.id));
     expect(await reads(at)).toBe(false);
     expect((await at.engine.readPageSnapshot(PAGE, { sourceId: 'default' }))!.page.compiled_truth).toContain('The plan.');
+    // So do its older versions, in their order.
+    expect(JSON.stringify(await at.call('get_versions', { slug: PAGE, include_body: true }))).toContain('The first draft.');
+    expect(await at.member('get_versions', { slug: PAGE, include_body: true })).not.toContain('The first draft.');
+    expect((await at.engine.executeRaw<{ text: string }>('SELECT compiled_truth AS text FROM page_versions WHERE page_id = $1 ORDER BY id', [await at.id(PAGE)]))[0]!.text).toContain('The first draft.');
   });
 }

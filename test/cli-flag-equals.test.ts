@@ -123,7 +123,8 @@ describe('#7619 split rules', () => {
     expect(await refusalFor('serve', ['--', '--source-guard=true'])).toContain('--source-guard is a switch');
     expect(await argvFor('agent', ['run', '--', 'tool', '--access=read-only', '-y=n'])).toEqual(['run', '--', 'tool', '--access=read-only', '-y=n']);
     expect(await argvFor('frontmatter', ['validate', '--', '--path=x.md'])).toEqual(['validate', '--', '--path=x.md']);
-    expect([...END_OF_OPTIONS].sort()).toEqual(['agent run', 'frontmatter validate', 'recall']);
+    expect(await argvFor('creds', ['run', '--env=K=exa', '--', 'tool', '--env=x', '-y=n'])).toEqual(['run', '--env', 'K=exa', '--', 'tool', '--env=x', '-y=n']);
+    expect([...END_OF_OPTIONS].sort()).toEqual(['agent run', 'creds run', 'frontmatter validate', 'recall']);
     for (const [command, args, flag] of [
       ['frontmatter', ['generate', 'notes/', '--fix', '--', '--dry-run=true'], '--dry-run'],
       ['questions', ['pin', '--', 'what is x', '--source=source-a'], '--source'],
@@ -458,6 +459,7 @@ describe('#7619 split rules', () => {
       'src/core/backup/repository.ts': 'git child argv',
       'src/core/git/commit-guard.ts': 'git child argv',
       'src/core/git/fast-forward.ts': 'git child argv',
+      'src/core/git/unfinished-move.ts': 'git child argv',
       'src/core/git/remote-copies.ts': 'git child argv',
       'src/core/git/user-hooks.ts': 'git child argv',
       'src/commands/doctor/checks/foreign-writers.ts': 'git child argv',

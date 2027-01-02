@@ -42,9 +42,10 @@ import { credentialId, openVault, type CredentialEntry, type CredentialVault } f
 import { createProgress, startHeartbeat } from '../progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../cli-options.ts';
 import { planPageFileRemovals } from '../connectors/page-file-removal.ts';
-import { withStoredLabels } from '../connectors/owner-labels.ts';
+import { pagesNamingItem, withStoredLabels } from '../connectors/owner-labels.ts';
 import { slugifyPath } from '../sync.ts';
-import { canHandOver, keptApart } from '../connectors/fence-carry.ts';
+import { canHandOver, keptApart, storedConnectorPage } from '../connectors/fence-carry.ts';
+import { serializePageToMarkdown } from '../markdown.ts';
 import { emptyGoogleState as emptyState, googleStateFile, importRendered, isUsageLimit, loadPrivateSenders, markPartial, myAddressSet, readGoogleState, writeGoogleState, type ActivePack, type GoogleSyncDeps, type GoogleSyncSummary } from './sweep-shared.ts';
 import { ownerAddressSet } from './loops-owner-addresses.ts';
 import { sourceSpeakerOwnerStamp } from '../identity/speaker-owner.ts';
@@ -238,16 +239,12 @@ async function forgetRefusedPurgedThreads(deps: GoogleSyncDeps, managed: Managed
 
 const BACKFILL_BATCH_THREADS = 25;
 
+/** The live pages the sweep made for a thread. Somebody's own page that names the thread is none of them. */
 async function querySourceEmailPages(
   deps: GoogleSyncDeps,
   threadId: string,
 ): Promise<Array<{ slug: string; source_path: string | null; type: string; frontmatter: unknown }>> {
-  return deps.engine.executeRaw<{ slug: string; source_path: string | null; type: string; frontmatter: unknown }>(
-    `SELECT slug, source_path, type, frontmatter FROM pages
-      WHERE source_id = $1 AND type = 'email' AND deleted_at IS NULL
-        AND frontmatter @> jsonb_build_object('thread_id', $2::text)`,
-    [deps.sourceId, threadId],
-  );
+  return (await pagesNamingItem(deps.engine, deps.sourceId, 'thread_id', threadId)).filter(page => page.own && page.live && page.type === 'email');
 }
 
 async function processThread(
@@ -825,8 +822,26 @@ async function retierPrivatePages(g: GmailSweep): Promise<'aborted' | void> {
   let failure: string | null = null;
   let rewritten = 0;
   let unsettled = 0;
-  for (const [tid, threadPages] of [...byThread].slice(0, RETIER_MAX_THREADS)) {
+  for (const [tid, naming] of [...byThread].slice(0, RETIER_MAX_THREADS)) {
     if (deps.opts.signal?.aborted) return 'aborted';
+    const own = new Set((await querySourceEmailPages(deps, tid)).map((p) => p.slug));
+    const threadPages = naming.filter((p) => own.has(p.slug));
+    // A page of somebody's own has the sender's words too. It keeps its text and becomes private.
+    for (const { slug, source_path } of naming.filter((p) => !own.has(p.slug))) try {
+      const page = await storedConnectorPage(deps.engine, deps.sourceId, slug, 'private re-tier');
+      if (!page) continue;
+      const text = applyTierFrontmatter(serializePageToMarkdown(page, await deps.engine.getTags(slug, { sourceId: deps.sourceId })), 'private');
+      if (await importRendered(deps, source_path ?? `${slug}.md`, text, g.activePack, g.summary, g.countedSlugs) === null) {
+        unsettled++;
+        deps.log(`[google] ${slug} could not be made private, so it is retried next sweep`);
+      } else rewritten++;
+    } catch (e) {
+      if (deps.managed) rethrowConnectorWriteError(e);
+      failed++;
+      failure = e instanceof Error ? e.message : String(e);
+      deps.log(`[google] making ${slug} private failed (retried next sweep): ${failure}`);
+    }
+    if (!threadPages.length) continue;
     const seen: { thread?: GmailThreadData; tier?: IngestTier; slug?: string | null; excludedSettled?: boolean; deletedSlugs?: Set<string>; movedPending?: boolean; pendingWriteId?: string } = {};
     try {
       await processThread(deps, g.gmail, tid, g.activePack, g.summary, g.countedSlugs, seen);
@@ -1029,21 +1044,13 @@ async function reconcileGmailDeletes(
     ...(deps.opts.signal ? { signal: deps.opts.signal } : {}),
   });
   const liveThreads = new Set(ids.map((m) => m.threadId));
-  const rows = await deps.engine.executeRaw<{ slug: string; source_path: string | null; frontmatter: unknown }>(
-    `SELECT slug, source_path, frontmatter FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND slug LIKE 'emails/%'`,
-    [deps.sourceId],
-  );
+  const rows = (await pagesNamingItem(deps.engine, deps.sourceId, 'thread_id')).filter(page => page.own && page.live && page.slug.startsWith('emails/'));
   const stale: Array<{ slug: string; source_path: string | null }> = [];
   for (const r of rows) {
-    const fm =
-      typeof r.frontmatter === 'string'
-        ? (JSON.parse(r.frontmatter) as Record<string, unknown>)
-        : ((r.frontmatter ?? {}) as Record<string, unknown>);
-    const tid = typeof fm.thread_id === 'string' ? fm.thread_id : null;
-    const firstIso = typeof fm.first_message_date === 'string' ? fm.first_message_date : null;
+    const firstIso = typeof r.frontmatter.first_message_date === 'string' ? r.frontmatter.first_message_date : null;
     // Pages older than the window are out of enumeration scope — keep them.
     if (firstIso && Date.parse(firstIso) / 1000 < cutoffSec) continue;
-    if (tid && !liveThreads.has(tid)) stale.push({ slug: r.slug, source_path: r.source_path });
+    if (!liveThreads.has(r.item)) stale.push({ slug: r.slug, source_path: r.source_path });
   }
   if (stale.length === 0) return;
   const { massReconcileAllowed } = await import('../../commands/sync.ts');

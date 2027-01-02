@@ -130,6 +130,7 @@ test/concurrency-and-timezone-integrity.test.ts
 test/concurrent-facts-consistency.test.ts
 test/connected-agent-own-line-14179.test.ts
 test/connector-files-keep-notes.test.ts
+test/connector-leaves-somebodys-pages.test.ts
 test/connector-pages-keep-own-text.test.ts
 test/connector-pages-keep-timeline.test.ts
 test/connector-replacement-retire.test.ts
@@ -1415,6 +1416,7 @@ test/repair-slug-spelling-postgres.test.ts
 test/repair-unwithdrawn-facts-8819.test.ts
 test/repair-visibility-propose-gst2670.test.ts
 test/repair4-scoped-status-trust.test.ts
+test/repeated-fact-keeps-its-mark.test.ts
 test/replaced-remote-history.test.ts
 test/request-tools-combined-gbra449.test.ts
 test/requester-scope.test.ts
@@ -1701,6 +1703,7 @@ test/trust-relower-managed-sync-children.test.ts
 test/trust-relower-owner-decision-10178.test.ts
 test/unbound-source-6536.test.ts
 test/undated-page-keeps-its-date.test.ts
+test/unfinished-move-14140.test.ts
 test/unify-types-keeps-unconverted-13393.test.ts
 test/unindexed-files-convergence-7149.test.ts
 test/unindexed-files.test.ts

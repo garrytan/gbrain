@@ -354,7 +354,7 @@ async function main() {
   // only, fail-open, never blocks. Skips the update path's own commands + sets
   // GBRAIN_SKIP_STARTUP_HOOKS for their children. Runs for every real command.
   let backupNagEmitted = false;
-  if (command === 'custody') process.env.GBRAIN_SKIP_STARTUP_HOOKS = '1'; else if (!helpRequested) { // custody prints only its own result and starts no other process
+  if (command === 'custody') process.env.GBRAIN_SKIP_STARTUP_HOOKS = '1'; else if (!helpRequested && !(command === 'creds' && args[1] === 'run')) { // after creds run, stderr is the program's; custody prints only its own result and starts no other process
     maybeEmitUpdateMarker(command, args);
     const { maybeEmitBackupNag } = await import('../core/backup/status-file.ts');
     backupNagEmitted = maybeEmitBackupNag(command, { quiet: getCliOptions().quiet === true });

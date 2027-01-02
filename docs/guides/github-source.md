@@ -98,7 +98,8 @@ Three layers, fastest to cheapest:
 
 ### When an item is deleted on GitHub
 
-Its page leaves the brain.
+Its page leaves the brain. Another page you keep in the repository's folder, such as
+`gh/acme-example/app/my-notes.md`, stays.
 
 The page is hidden together with what you added to it: takes, timeline entries,
 tags and the facts saved in it. For 72 hours `gbrain restore <slug>` brings it back. After that

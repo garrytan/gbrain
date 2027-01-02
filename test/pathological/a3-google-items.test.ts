@@ -306,10 +306,10 @@ for (const { backend, databaseUrl } of pathologicalArms()) {
       }, { databaseUrl })), 240_000);
 
     const targets = [
-      { title: 'run: a run-scoped failure inside a contact stops the sweep and records no hold', lookup: "frontmatter->>'google_contact_id' = $2", id: 'people/c3', token: 'contacts' as const,
+      { title: 'run: a run-scoped failure inside a contact stops the sweep and records no hold', lookup: "frontmatter @> jsonb_build_object('google_contact_id', $2::text)", id: 'people/c3', token: 'contacts' as const,
         edit: (fx: FakeGoogle) => { putContact(fx, person('people/c1', 'Alice Example', 'Acme Example')); putContact(fx, person('people/c3', 'Carol Example', 'Acme Example')); },
         slug: (s: Awaited<ReturnType<typeof seeded>>) => slugifyPath(`${contactSlug(s.c3)}.md`) },
-      { title: 'run: a run-scoped failure inside an event stops the sweep and records no hold', lookup: "frontmatter->>'event_id' = $2", id: 'e3', token: 'calendar' as const,
+      { title: 'run: a run-scoped failure inside an event stops the sweep and records no hold', lookup: "frontmatter @> jsonb_build_object('event_id', $2::text)", id: 'e3', token: 'calendar' as const,
         edit: (fx: FakeGoogle) => { putEvent(fx, event('e1', 1, 'Planning example', 'An agenda.')); putEvent(fx, event('e3', 3, 'Review example', 'An agenda.')); },
         slug: (s: Awaited<ReturnType<typeof seeded>>) => slugifyPath(eventRelPath(s.e3)) },
     ];

@@ -39,7 +39,8 @@ decision with stated preconditions, below), and the soak cell (lane L5).
   admission passes a released `syncing` row by (`HOLDING_REFRESH_SQL`). The import that follows is an
   ordinary managed sync, and writes run beside it as they run beside a plain `gbrain sync`. A `syncing`
   row without `released_at` (moved there by an older release) still holds, and then only
-  `managed_sync_*` jobs are admitted.
+  `managed_sync_*` jobs are admitted. A `remember` with `replaces` is refused until the refresh ends, barrier
+  on or off: of two corrections kept for one fact, a replay would save the older.
 - Claims skip a worktree whose refresh is `fenced`, `merged` or `recovery_required`
   (`refreshFenceClear`); `draining` and `syncing` keep claiming so queued work drains.
 - `fenceAndMerge` refuses `refresh_source_changed` when any request, checkout effect or recovery
