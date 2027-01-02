@@ -39,7 +39,7 @@ const UNDECIDED_SHOWN = 200;
 const MAX_IDS = 1_000;
 const DECIDE_LOCK_MIN = 1;
 
-const refuse = (code: ConnectionErrorCode, detail: string): ConnectionProblemError => new ConnectionProblemError(buildProblemDetails({ code, detail }));
+const refuse = (code: ConnectionErrorCode, detail: string, fix?: string): ConnectionProblemError => new ConnectionProblemError(buildProblemDetails({ code, detail, fix }));
 const shown = ({ beat_at: _beat, sign_in_problem: _problem, ...run }: RunRecord) => run;
 
 function ids(body: Body, field: string): string[] {
@@ -74,7 +74,7 @@ export function mountConversations(app: Express, deps: ConversationsDeps): void 
     if (!isConnectorProviderName(name)) throw refuse('CONNECTION_NOT_FOUND', 'GBrain can\'t import conversations from this service.');
     return name;
   };
-  const elsewhere = (provider: ConnectorProviderName) => refuse('CONVERSATIONS_BUSY', `An import from ${SERVICE_NAME[provider]} is running that wasn't started here. Wait until that is done, or stop it where it was started.`);
+  const elsewhere = (provider: ConnectorProviderName) => refuse('CONVERSATIONS_BUSY', `An import from ${SERVICE_NAME[provider]} is running that wasn't started here. Wait until that is done, or stop it where it was started.`, 'Wait until that import is done, or stop it where it was started. Then try again.');
   const busy = async (provider: ConnectorProviderName) => (await readRun(engine, provider, await importSource(engine)))?.state === 'running'
     ? refuse('CONVERSATIONS_BUSY', `GBrain is reading ${SERVICE_NAME[provider]} right now. Wait until that is done, or stop it.`)
     : elsewhere(provider);

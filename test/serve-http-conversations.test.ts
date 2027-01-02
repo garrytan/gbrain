@@ -201,7 +201,7 @@ for (const backend of testBackends()) describe(`conversation imports in the web 
     const lock = (await tryAcquireDbLock(engine, connectorSyncLockId('chatgpt'), 5))!;
     try {
       for (const [path, body] of [['run', { kind: 'all' }], ['stop', {}], ['decide', { same: [] }]] as const)
-        expect(await post(`chatgpt/${path}`, body)).toMatchObject({ status: 409, body: { code: 'CONVERSATIONS_BUSY', detail: expect.stringContaining('where it was started') } });
+        expect(await post(`chatgpt/${path}`, body)).toMatchObject({ status: 409, body: { code: 'CONVERSATIONS_BUSY', detail: expect.stringContaining('where it was started'), fix: expect.stringContaining('where it was started') } });
     } finally { await lock.release(); }
     expect((await post('chatgpt/stop', {})).status).toBe(200);
   });
@@ -229,6 +229,16 @@ for (const backend of testBackends()) describe(`conversation imports in the web 
     const before = await engine.getPage(`old/${mark(c)}`, { sourceId: 'default' });
     expect(before!.compiled_truth).not.toContain('tomatoes');
     expect((await run('all')).run).toMatchObject({ state: 'done', saved: 0, counts: { new: 0, already_there: 1, continued: 0, unsure: 0 } });
+  });
+
+  test('the command named for conversations of an archived source is complete', async () => {
+    const c = chat();
+    await engine.executeRaw("INSERT INTO sources (id, name, config) VALUES ('closed', 'closed', '{}'::jsonb) ON CONFLICT (id) DO NOTHING");
+    await importFromContent(engine, `old/${mark(c)}`, `---\ntype: note\ntitle: ${c.title}\nurl: https://chatgpt.com/c/${c.id}\n---\n\n${c.turns.map(t => `**${t.role === 'user' ? 'You' : 'ChatGPT'}:** ${t.text}`).join('\n\n')}\n`, { sourceId: 'closed', noEmbed: true });
+    state.conversations = [c];
+    expect((await run('all')).run).toMatchObject({ saved: 0, counts: { already_there: 1 }, message: null });
+    await engine.executeRaw("UPDATE sources SET archived = true WHERE id = 'closed'");
+    expect((await run('all')).run!.message).toEndWith('To save them again, with everything else: gbrain connectors sync chatgpt --full --source default');
   });
 
   test('sign-ins that do not open are not taken for missing ones', async () => {

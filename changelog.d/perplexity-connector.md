@@ -6,3 +6,7 @@
 - Each answer is followed by its sources with their links. The page keeps the thread's link and its Space.
 - Pages another program made from Perplexity threads are recognised by either form of the thread's link. A page that has the answers but not the sources stays as it is, and GBrain saves the sources on a page of its own.
 - `gbrain transcripts ingest` reads Perplexity threads saved from your browser. The [guide](docs/guides/chat-connectors.md#perplexity) has the script.
+
+### Fixed
+- After an import in the web admin, the command that saves conversations of an archived source again now names the service and the source, so it runs as shown. Contributed by @DaCal90.
+- Stop, refused because the import was started in a terminal, no longer suggests Stop as the way out. Contributed by @DaCal90.

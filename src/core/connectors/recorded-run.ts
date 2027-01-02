@@ -13,7 +13,7 @@ import { redactCredentialText } from '../creds/redact.ts';
 import { backgroundContext } from '../persistence/background-context.ts';
 import { authErrorAtKey, autoSyncKey, chosenSource, connectorRef, connectorSourceKey, DEFAULT_SYNC_FLOOR_MIN, isConnectorSyncStale, isTruthy, readConnectorState, sourceIdKey, syncFloorMinKey, type ConnectorRef } from './config-keys.ts';
 import { listConnectorAccounts } from './credentials.ts';
-import { readFailedLedger, undecided } from './failed-ledger.ts';
+import { fullSyncArgv, readFailedLedger, undecided } from './failed-ledger.ts';
 import { connectorProviderNames, whenBlocked } from './registry.ts';
 import { runConnectorSync, type ConnectorSyncDeps, type ConnectorSyncOpts, type ConnectorSyncResult } from './sync.ts';
 import type { ConnectorProviderName } from './types.ts';
@@ -155,7 +155,7 @@ export async function startRun(engine: BrainEngine, opts: StartRunOpts): Promise
           opts.sync?.onProgress?.(p);
         },
       });
-      Object.assign(run, ending(SERVICE_NAME[provider], kind, result), { listed: result.listed, fetched: Math.max(run.fetched, result.fetched), saved: result.saved });
+      Object.assign(run, ending(SERVICE_NAME[provider], kind, result, fullSyncArgv(ref, sourceId).join(' ')), { listed: result.listed, fetched: Math.max(run.fetched, result.fetched), saved: result.saved });
       run.counts = result.preview
         ? { new: result.preview.new, already_there: result.preview.already_there, continued: result.preview.continued, unsure: result.preview.unsure }
         : { new: Math.max(0, result.saved - result.continued - result.wentOn), already_there: result.alreadyThere + result.skippedUnchanged, continued: result.continued + result.wentOn, unsure: undecided(await readFailedLedger(engine, ref, sourceId)).length };
@@ -184,7 +184,7 @@ export async function startRun(engine: BrainEngine, opts: StartRunOpts): Promise
 const some = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 /** How a run ended, in words for its owner. */
-function ending(service: string, kind: RunKind, r: ConnectorSyncResult): Pick<RunRecord, 'state' | 'message' | 'sign_in_problem'> {
+function ending(service: string, kind: RunKind, r: ConnectorSyncResult, fullSync: string): Pick<RunRecord, 'state' | 'message' | 'sign_in_problem'> {
   const again = kind === 'preview' ? 'Try the preview again later.' : 'What was saved stays. Start the import again later; it goes on from there.';
   if (r.status === 'auth_required') return { state: 'failed', sign_in_problem: 'expired', message: `${service} no longer accepts the saved sign-in. Connect it again.` };
   if (r.status === 'forbidden') return { state: 'failed', sign_in_problem: 'blocked', message: `${service} refuses requests from this server. Instead, ${whenBlocked(r.provider).replaceAll('`', '')}.` };
@@ -196,7 +196,7 @@ function ending(service: string, kind: RunKind, r: ConnectorSyncResult): Pick<Ru
   const notes = kind === 'preview' ? [] : [
     ...(r.unresolved ? [`${some(r.unresolved, 'conversation', 'conversations')} couldn't be saved yet. GBrain tries again with the next run.`] : []),
     ...(r.pending.length ? [`${some(r.pending.length, 'conversation is', 'conversations are')} still being written.`] : []),
-    ...(r.olderGone ? [`${some(r.olderGone, 'conversation was', 'conversations were')} in part or whole only on older pages of a source that is archived or removed now. gbrain connectors sync --full saves them again.`] : []),
+    ...(r.olderGone ? [`${some(r.olderGone, 'conversation was', 'conversations were')} in part or whole only on older pages of a source that is archived or removed now. To save them again, with everything else: ${fullSync}`] : []),
   ];
   return { state: 'done', sign_in_problem: null, message: notes.length ? notes.join(' ') : null };
 }
