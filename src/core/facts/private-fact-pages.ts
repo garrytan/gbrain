@@ -9,6 +9,7 @@
 import { MEMBER_PAGE_PREFIX } from '../access/principals.ts';
 import type { BrainEngine } from '../engine.ts';
 import { ownerOnlyReadsCompleteExpr } from '../access/reads-complete-sql.ts';
+import { factWithdrawnSql } from '../eligibility/sql.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
 import { derivationPrivateSql, privacyPartSql } from '../search/private-visibility.ts';
 import { ACCESS_TABLES_READABLE_SQL, cameFromClosedPageSql, closedInputKeySql, DERIVATION_INPUTS_READABLE_SQL, factDerivationInputPageJoinSql, factDerivationInputPagesExistSql, factProvenanceSlugSql, PAGES_READABLE_SQL, RENAME_TABLES_READABLE_SQL, sharedFromClosedPageSql } from './provenance-slug-sql.ts';
@@ -57,13 +58,17 @@ export function factInputGoneSql(f: string, counts?: (input: string) => string):
     AND EXISTS (SELECT 1 ${factDerivationInputPageJoinSql(f, 'odm', 'odmp', { leftJoin: true })} AND (odmp.id IS NULL OR odmp.slug LIKE '%~purged-' || odmp.id)${counts ? ` AND ${counts('odm')}` : ''})))`;
 }
 
+/** The owner was asked to open fact `f` for everyone: its row in a page's text says `world`, and the fact is held narrower. With `answers`, only questions in these states count, else every one the owner hasn't agreed to. */
+export const askedToWidenSql = (f: string, answers?: readonly string[]): string => `EXISTS (SELECT 1 FROM trust_proposals tp WHERE tp.action IN ('supersede_fact', 'confirm') AND tp.related_table = 'facts'
+      AND tp.related_id = ${f}.id AND tp.status ${answers ? `IN (${answers.map(a => `'${a}'`).join(', ')})` : "<> 'accepted'"} AND tp.before_state->'visibility' IS NOT NULL)`;
+
 /**
- * Private fact `f` was ended after a page it came from went. Its row in a page's text can still say `world`, so what holds
- * that row from other readers while the fact is active holds it afterwards too. `states` says that the row states this fact;
- * it comes first, so the inputs of a page's other ended facts are never read.
+ * Private fact `f` was taken back, or ended after a page it came from went. A row in a page's text can still say `world` in its
+ * words, so what holds that row from other readers while the fact is active holds it afterwards too. `states` says that the row
+ * states this fact; it comes first, so the inputs and withdrawals of a page's other ended facts are never read.
  */
 export const endedWithoutInputSql = (f: string, states: string): string =>
-  `(${f}.expired_at IS NOT NULL AND ${f}.row_num IS NOT NULL AND ${f}.visibility = 'private' AND ${states} AND ${factInputGoneSql(f)})`;
+  `(${f}.expired_at IS NOT NULL AND ${f}.visibility = 'private' AND ${states} AND ((${f}.row_num IS NOT NULL AND ${factInputGoneSql(f)}) OR ${factWithdrawnSql(f)}))`;
 
 /**
  * Fact `f` has no row on any page because a page it came from is private (deleted or not), in a source that keeps private pages

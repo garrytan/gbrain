@@ -651,6 +651,7 @@ src/core/persistence/folder-import-merge.ts	holdsNoText	field	INLINE	digests or 
 src/core/persistence/folder-import-merge.ts	mergeFolderImport	field	INLINE	digests or merges a parsed file and a materialized snapshot (the callers materialize a segmented page first)
 src/core/persistence/folder-import-merge.ts	partsOf	field	INLINE	digests or merges a parsed file and a materialized snapshot (the callers materialize a segmented page first)
 src/core/persistence/folder-import-merge.ts	readImportBases	sql	INLINE	reads the saved version of a page an older gbrain imported, for its digests; a segmented version holds NULL and never matches
+src/core/persistence/forget-prepare.ts	otherHeldRows	field	SEGW	the body materializedPage read back within PAGE_MAX_BYTES, as prepareFenceRowRetirement reads it; that one refuses a segmented page over the ceiling (segmentedOverCeiling)
 src/core/persistence/forget-prepare.ts	prepareForgetMutation	call:serializePageToMarkdown	INLINE	a segmented page's struck file streams through unreadPageFile (its segments under the ledger plus the withdrawal) and returns before this render
 src/core/persistence/forget-prepare.ts	prepareForgetMutation	field	INLINE	the inline body materializedPage returns; a segmented page streams through unreadPageFile and returns before this read
 src/core/persistence/git-gap.ts	readDirectionEvidence	field	INLINE	direction evidence (d4) compares inline page_versions bodies only: segmented versions are skipped, and a segmented page is compared by its streamed export blob id (no_evidence otherwise)
@@ -676,6 +677,7 @@ src/core/persistence/loop-fact-retirement.ts	prepareLoopFactRetirement	call:seri
 src/core/persistence/manual-links.ts	prepareManualLinkMutation	call:serializePageToMarkdown	SEGW	wholeBodySnapshot first: a segmented page within 24 MiB is read back whole, a larger one refuses
 src/core/persistence/memory-mutations.ts	planRememberTarget	call:serializePageToMarkdown	SEGW	
 src/core/persistence/memory-mutations.ts	planRememberTarget	field	STREAM	
+src/core/persistence/memory-prepare.ts	prepareMemoryMutation	field	SEGW	the body materializedPage read back within PAGE_MAX_BYTES, for private facts rows not read from the page yet; a segmented page over the ceiling (segmentedOverCeiling) is skipped
 src/core/persistence/moved-pages.ts	bodyLines	field	INLINE	holdsEveryLine returns false for a page whose body is unread (segmented, bodyUnread) before bodyLines reads it, so a segmented page never pairs as a contained move
 src/core/persistence/origin-twins.ts	readOriginClaimants	sql	STREAM	#6948 twin verdict: md5 of an inline body; a segmented page (compiled_truth NULL) reads NULL and holds content_differs, so missing evidence never matches
 src/core/persistence/overwritten-edits.ts	CONTENT_COLUMNS	sql	STREAM	selects body_storage beside the inline body columns; a segmented version or page has NULL bodies and its overwrite is reported unknown (reason segmented), never compared or restored
@@ -931,6 +933,8 @@ src/core/transcripts/known-conversations.ts	INLINE_LINKS	sql	STREAM	chat ids in 
 src/core/transcripts/recover.ts	userlessCodexSessions	sql	STREAM	
 src/core/transcripts/secret-audit.ts	auditTranscriptSecrets	field	STREAM	
 src/core/transcripts/secret-audit.ts	auditTranscriptSecrets	sql	STREAM	
+src/core/trust/fence-guard.ts	heldRowSaysWorld	field	INLINE	reads the page's stored fence through readFenceBlocks; a segmented page reads segmented and counts as saying `world`, the wider of the two answers
+src/core/trust/fence-guard.ts	heldRowSaysWorld	sql	INLINE	loads the pages whose stored fence readFenceBlocks reads; a segmented page reads segmented and counts as saying `world`
 src/core/trust/fence-guard.ts	rowStayed	field	INLINE	page_versions rows that hold a body copy (compiled_truth IS NOT NULL), for whether a facts row stayed since its fact ended; a segmented version has none and is not read, and the stored fence of each generation stands for it
 src/core/trust/fence-guard.ts	rowStayed	sql	INLINE	page_versions rows that hold a body copy (compiled_truth IS NOT NULL), for whether a facts row stayed since its fact ended; a segmented version has none and is not read, and the stored fence of each generation stands for it
 src/core/trim-body.ts	sameStart	field	LEAD	the indentation of each region's first line; a segmented page comes in as the leads storedStart reads

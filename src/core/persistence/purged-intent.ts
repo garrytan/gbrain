@@ -40,7 +40,7 @@ export async function intentCarriesPurgedContent(tx: BrainEngine, row: Pick<Writ
   const claims = [intent.fact, intent.claim].filter((c): c is string => typeof c === 'string' && !!c.trim()).map(claim => ({ claim, subject }));
   let parsed: ReturnType<typeof parseMarkdown> | null = null;
   try { parsed = content ? parseMarkdown(content, `${row.slug}.md`, has.activePack ? { activePack: has.activePack } : undefined) : null; } catch { parsed = null; }
-  if (parsed) for (const body of [parsed.compiled_truth, parsed.timeline ?? '']) claims.push(...parseFactsFenceFor(body, { slug: row.slug }).facts.map(f => ({ claim: f.claim, subject: row.slug })));
+  if (parsed) for (const body of [parsed.compiled_truth, parsed.timeline ?? '']) claims.push(...parseFactsFenceFor(body, { slug: row.slug }).facts.flatMap(f => [row.slug, ...(f.entity ? [f.entity] : [])].map(subject => ({ claim: f.claim, subject }))));
   if (has.facts && claims.length && tx.capabilities?.has('raw_sql') === false) {
     // An engine without raw SQL probes each claim through the typed ledger read: a tombstone of either
     // visibility, as the statement below matches any visibility. Its completeWriteRow reports no page

@@ -148,7 +148,7 @@ export interface ChatHistoryProvider {
    * Absent when the provider has no re-mint path (claude: the cookie IS the
    * auth, so a 401 is terminal → auth_required).
    */
-  refreshAccessToken?(cred: ConnectorCredential, client: ConnectorClient): Promise<boolean>;
+  refreshAccessToken?(cred: ConnectorCredential, client: ConnectorClient, signal?: AbortSignal): Promise<boolean>;
   /** Cheap liveness check — does this credential reach conversation history? */
   probe(client: ConnectorClient, signal?: AbortSignal): Promise<ProbeResult>;
   /**

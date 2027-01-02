@@ -18,15 +18,15 @@ import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pendin
 /** The engine's `executeRaw` (bound), with the two bounds these reads use. */
 export type EngineRawRead = <R = Record<string, unknown>>(sql: string, params?: unknown[], opts?: { timeoutMs?: number; jitOff?: boolean; prepare?: boolean }) => Promise<R[]>;
 
-/** One facts-fence cell of a page's text: its row number (-1 for a fragment), its claim, and whether a chunk boundary cut it. */
-export interface HeldFenceCellKey { sourceId: string; slug: string; rowNum: number; claim: string; partial: boolean }
+/** One facts-fence cell of a page's text: its row number (-1 for a fragment), its claim, whether a chunk boundary cut it, and the entity its row names on a holding page. */
+export interface HeldFenceCellKey { sourceId: string; slug: string; rowNum: number; claim: string; partial: boolean; entity?: string | null }
 /** A fence cell held from the current caller (fence-overlay.ts `heldRowSql`). */
-export interface HeldFenceCellRow { source_id: string; slug: string; row_num: number; claim: string }
+export interface HeldFenceCellRow { source_id: string; slug: string; row_num: number; claim: string; entity?: string }
 
 /**
  * GST-2891: the fence cells among `keys` held from the current caller, whose fact reads are world-only
  * (fence-overlay.ts `heldRowSql`, rendered for the caller in context: its member page and its private-facts grant). One
- * row per distinct held (source, slug, row number, claim); the order is not defined.
+ * row per distinct held (source, slug, row number, claim, entity); the order is not defined.
  */
 export async function withHeldFenceScope<T>(engine: BrainEngine, active: boolean, run: () => Promise<T>): Promise<T> {
   if (!active) return run();
@@ -39,15 +39,15 @@ const CELL_STATES_SQL = (f: string, k: string) => `(CASE WHEN ${k}.partial = 't'
 
 export async function listHeldFenceCells(raw: EngineRawRead, keys: readonly HeldFenceCellKey[]): Promise<HeldFenceCellRow[]> {
   if (!keys.length) return [];
-  const pre = renderFragment(sqlFragment`SELECT DISTINCT k.source_id, k.slug, k.row_num, k.claim, k.partial
-      FROM unnest(${keys.map(k => k.sourceId)}::text[], ${keys.map(k => k.slug)}::text[], ${keys.map(k => k.rowNum)}::int[], ${keys.map(k => k.claim)}::text[], ${keys.map(k => (k.partial ? 't' : 'f'))}::text[]) AS k(source_id, slug, row_num, claim, partial)
+  const pre = renderFragment(sqlFragment`SELECT DISTINCT k.source_id, k.slug, k.row_num, k.claim, k.partial, k.entity
+      FROM unnest(${keys.map(k => k.sourceId)}::text[], ${keys.map(k => k.slug)}::text[], ${keys.map(k => k.rowNum)}::int[], ${keys.map(k => k.claim)}::text[], ${keys.map(k => (k.partial ? 't' : 'f'))}::text[], ${keys.map(k => k.entity ?? null)}::text[]) AS k(source_id, slug, row_num, claim, partial, entity)
       WHERE EXISTS (SELECT 1 FROM facts hn WHERE hn.source_id = k.source_id AND hn.source_markdown_slug = k.slug AND hn.visibility <> 'world'
         AND CASE WHEN hn.expired_at IS NULL THEN hn.row_num = k.row_num OR ${trustedSql(CELL_STATES_SQL('hn', 'k'))} ELSE ${trustedSql(endedWithoutInputSql('hn', CELL_STATES_SQL('hn', 'k')))} END)`);
-  const cands = await raw<{ source_id: string; slug: string; row_num: number | string; claim: string; partial: string }>(pre.text, pre.params);
+  const cands = await raw<{ source_id: string; slug: string; row_num: number | string; claim: string; partial: string; entity: string | null }>(pre.text, pre.params);
   if (!cands.length) return [];
   const narrowed = renderFragment(sqlFragment`WITH cands AS MATERIALIZED (
-        SELECT k.source_id, k.slug, k.row_num, k.claim, k.partial
-        FROM unnest(${cands.map(k => k.source_id)}::text[], ${cands.map(k => k.slug)}::text[], ${cands.map(k => Number(k.row_num))}::int[], ${cands.map(k => k.claim)}::text[], ${cands.map(k => k.partial)}::text[]) AS k(source_id, slug, row_num, claim, partial)
+        SELECT k.source_id, k.slug, k.row_num, k.claim, k.partial, k.entity
+        FROM unnest(${cands.map(k => k.source_id)}::text[], ${cands.map(k => k.slug)}::text[], ${cands.map(k => Number(k.row_num))}::int[], ${cands.map(k => k.claim)}::text[], ${cands.map(k => k.partial)}::text[], ${cands.map(k => k.entity)}::text[]) AS k(source_id, slug, row_num, claim, partial, entity)
       ),
       narrower_facts AS MATERIALIZED (
         SELECT f.source_id, f.source_markdown_slug AS slug, CASE WHEN f.expired_at IS NULL THEN f.row_num END AS row_num, f.fact
@@ -56,37 +56,37 @@ export async function listHeldFenceCells(raw: EngineRawRead, keys: readonly Held
           AND (f.expired_at IS NULL OR ${trustedSql(endedWithoutInputSql('f', `EXISTS (SELECT 1 FROM cands c WHERE c.source_id = f.source_id AND c.slug = f.source_markdown_slug AND ${CELL_STATES_SQL('f', 'c')})`))})
           AND ${trustedSql(heldNarrowerAdmitExclusionSql('f'))}
       )
-      SELECT c.source_id, c.slug, c.row_num, c.claim, c.partial,
+      SELECT c.source_id, c.slug, c.row_num, c.claim, c.partial, c.entity,
         EXISTS (SELECT 1 FROM narrower_facts nf WHERE nf.source_id = c.source_id AND nf.slug = c.slug AND nf.row_num = c.row_num) AS by_row,
         EXISTS (SELECT 1 FROM narrower_facts nf WHERE nf.source_id = c.source_id AND nf.slug = c.slug AND (CASE WHEN c.partial = 't' THEN strpos(nf.fact, c.claim) > 0 ELSE nf.fact = c.claim END)) AS by_claim
       FROM cands c`);
-  const rows = await raw<{ source_id: string; slug: string; row_num: number | string; claim: string; partial: string; by_row: boolean; by_claim: boolean }>(narrowed.text, narrowed.params, { jitOff: true });
+  const rows = await raw<{ source_id: string; slug: string; row_num: number | string; claim: string; partial: string; entity: string | null; by_row: boolean; by_claim: boolean }>(narrowed.text, narrowed.params, { jitOff: true });
   const out: HeldFenceCellRow[] = [];
   const seen = new Set<string>();
-  const add = (r: { source_id: string; slug: string; row_num: number | string; claim: string }) => {
+  const add = (r: { source_id: string; slug: string; row_num: number | string; claim: string; entity: string | null }) => {
     const rowNum = Number(r.row_num);
-    const key = `${r.source_id}\0${r.slug}\0${rowNum}\0${r.claim}`;
+    const key = `${r.source_id}\0${r.slug}\0${rowNum}\0${r.claim}\0${r.entity ?? ''}`;
     if (seen.has(key)) return;
     seen.add(key);
-    out.push({ source_id: r.source_id, slug: r.slug, row_num: rowNum, claim: r.claim });
+    out.push({ source_id: r.source_id, slug: r.slug, row_num: rowNum, claim: r.claim, ...(r.entity === null ? {} : { entity: r.entity }) });
   };
-  const needWorld: Array<{ source_id: string; slug: string; row_num: number; claim: string; partial: string }> = [];
+  const needWorld: Array<{ source_id: string; slug: string; row_num: number; claim: string; partial: string; entity: string | null }> = [];
   for (const r of rows) {
     if (r.by_row === true) add(r);
-    else if (r.by_claim === true) needWorld.push({ source_id: r.source_id, slug: r.slug, row_num: Number(r.row_num), claim: r.claim, partial: r.partial });
+    else if (r.by_claim === true) needWorld.push({ source_id: r.source_id, slug: r.slug, row_num: Number(r.row_num), claim: r.claim, partial: r.partial, entity: r.entity });
   }
   if (needWorld.length) {
-    const world = renderFragment(sqlFragment`SELECT DISTINCT k.source_id, k.slug, k.row_num, k.claim
-      FROM unnest(${needWorld.map(k => k.source_id)}::text[], ${needWorld.map(k => k.slug)}::text[], ${needWorld.map(k => k.row_num)}::int[], ${needWorld.map(k => k.claim)}::text[], ${needWorld.map(k => k.partial)}::text[]) AS k(source_id, slug, row_num, claim, partial)
-      WHERE NOT ${trustedSql(heldWorldEligibleClaimSql('k.source_id', 'k.slug', 'k.claim', "k.partial = 't'"))}`);
-    const held = await raw<{ source_id: string; slug: string; row_num: number | string; claim: string }>(world.text, world.params, { jitOff: true });
+    const world = renderFragment(sqlFragment`SELECT DISTINCT k.source_id, k.slug, k.row_num, k.claim, k.entity
+      FROM unnest(${needWorld.map(k => k.source_id)}::text[], ${needWorld.map(k => k.slug)}::text[], ${needWorld.map(k => k.row_num)}::int[], ${needWorld.map(k => k.claim)}::text[], ${needWorld.map(k => k.partial)}::text[], ${needWorld.map(k => k.entity)}::text[]) AS k(source_id, slug, row_num, claim, partial, entity)
+      WHERE NOT ${trustedSql(heldWorldEligibleClaimSql('k.source_id', 'k.slug', 'k.claim', "k.partial = 't'", 'k.entity'))}`);
+    const held = await raw<{ source_id: string; slug: string; row_num: number | string; claim: string; entity: string | null }>(world.text, world.params, { jitOff: true });
     for (const r of held) add(r);
   }
   return out;
 }
 
-/** One world fence row of a page body, as the fence overlay asks about it: its row number, claim, visibility and hold fingerprint (null: no hold check). */
-export interface FenceOverlayIncomingRow { row_num: number; claim: string; visibility: string; fp: string | null }
+/** One world fence row of a page body, as the fence overlay asks about it: its row number, claim, visibility, hold fingerprint (null: no hold check) and, on a holding page, the entity it names. */
+export interface FenceOverlayIncomingRow { row_num: number; claim: string; visibility: string; fp: string | null; entity?: string | null }
 /**
  * What the fence overlay reads for one incoming row: the page's tier (a deleted page's too: a restore cuts its text before it is live again), the tier of the page's newest fact at the row
  * number and whether that fact is activation-suppressed (null when the page or the fact is missing), whether a fact
@@ -151,15 +151,15 @@ export async function readFenceOverlayRows(raw: EngineRawRead, page: { sourceId:
       else if (r.by_claim === true) narrowerByClaim.add(idx);
     }
   }
-  let worldClaims = new Set<string>();
+  let opened = new Set<number>();
   if (narrowerByClaim.size) {
-    const needWorldClaims = [...new Set([...narrowerByClaim].map(idx => incoming[idx]!.claim))];
+    const needWorld = [...narrowerByClaim];
     const world = renderFragment(sqlFragment`WITH v AS MATERIALIZED (SELECT ${page.sourceId}::text AS source_id, ${page.slug}::text AS slug)
-      SELECT c.claim FROM unnest(${needWorldClaims}::text[]) AS c(claim)
+      SELECT c.idx FROM unnest(${needWorld}::int[], ${needWorld.map(idx => incoming[idx]!.claim)}::text[], ${needWorld.map(idx => incoming[idx]!.entity ?? null)}::text[]) AS c(idx, claim, entity)
       CROSS JOIN v
-      WHERE ${trustedSql(heldWorldEligibleClaimSql('v.source_id', 'v.slug', 'c.claim'))}`);
-    const worldRows = await raw<{ claim: string }>(world.text, world.params, { jitOff: true });
-    worldClaims = new Set(worldRows.map(r => r.claim));
+      WHERE ${trustedSql(heldWorldEligibleClaimSql('v.source_id', 'v.slug', 'c.claim', 'false', 'c.entity'))}`);
+    const worldRows = await raw<{ idx: number | string }>(world.text, world.params, { jitOff: true });
+    opened = new Set(worldRows.map(r => Number(r.idx)));
   }
   return rows.map((r, idx) => ({
     row_num: Number(r.row_num),
@@ -168,7 +168,7 @@ export async function readFenceOverlayRows(raw: EngineRawRead, page: { sourceId:
     row_flagged: r.row_flagged,
     purged: r.purged === true,
     held: r.held === true,
-    narrower: narrowerByRow.has(idx) || (narrowerByClaim.has(idx) && !worldClaims.has(incoming[idx]!.claim)),
+    narrower: narrowerByRow.has(idx) || (narrowerByClaim.has(idx) && !opened.has(idx)),
   }));
 }
 

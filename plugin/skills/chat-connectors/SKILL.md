@@ -140,7 +140,8 @@ gbrain autopilot --install                             # harness-agnostic schedu
 
 `gbrain autopilot --install` picks launchd / systemd / crontab / a container
 start-script for you and runs the tick that dispatches the sync (credential-gated
-+ auto_sync-gated; a dead cookie stops it and surfaces in `gbrain doctor`).
++ auto_sync-gated; a dead cookie stops it and surfaces in `gbrain doctor`). A
+running `gbrain serve --http` does the daily sync by itself and needs no autopilot.
 
 **Daemonless hosts** (no autopilot): a host cron line works too —
 `0 6 * * * gbrain connectors sync --all` (daily). Tune the floor with

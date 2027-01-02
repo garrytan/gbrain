@@ -117,11 +117,11 @@ export async function readConnectorSourceStatuses(engine: Pick<BrainEngine, 'exe
 export function connectorStatusLines(sourceId: string, status: ConnectorSourceStatus): string[] {
   const lines: string[] = [];
   const run = status.last_run;
-  if (status.collector) lines.push(...collectorLines(sourceId, status.collector));
-  else lines.push(`  ${sourceId}: connector ${run ? `last run ${run.finished_at.slice(0, 19).replace('T', ' ')}: ${run.page_admissions} page admission(s), `
-    + `${run.skipped_unchanged} skipped unchanged, ${run.pending} pending, ${run.checkpoint_admissions} checkpoint admission(s)`
+  const counts = run ? `: ${run.page_admissions} page admission(s), ${run.skipped_unchanged} skipped unchanged, ${run.pending} pending, ${run.checkpoint_admissions} checkpoint admission(s)`
     + `${run.stopped_on_wait_budget ? ', stopped on wait budget' : ''}${run.dropped_upstream ? `, ${run.dropped_upstream} dropped (deleted upstream)` : ''}`
-    + `${run.purged_skipped ? `, ${run.purged_skipped} skipped as purged content` : ''}` : 'has not run since the upgrade'}`);
+    + `${run.purged_skipped ? `, ${run.purged_skipped} skipped as purged content` : ''}` : '';
+  if (status.collector) lines.push(...collectorLines(sourceId, status.collector, counts));
+  else lines.push(`  ${sourceId}: connector ${run ? `last run ${run.finished_at.slice(0, 19).replace('T', ' ')}${counts}` : 'has not run since the upgrade'}`);
   const failure = status.last_failure;
   if (failure) {
     const where = failure.slug ? ` on ${failure.slug}${failure.request_id ? ` (request ${failure.request_id})` : ''}` : '';
@@ -147,9 +147,9 @@ export function connectorStatusLines(sourceId: string, status: ConnectorSourceSt
   return lines;
 }
 
-function collectorLines(sourceId: string, { last_run: run, missing }: NonNullable<ConnectorSourceStatus['collector']>): string[] {
+function collectorLines(sourceId: string, { last_run: run, missing }: NonNullable<ConnectorSourceStatus['collector']>, counts: string): string[] {
   return [
-    `  ${sourceId}: connector ${run ? `last run ${new Date(run.finishedAt).toISOString().slice(0, 19).replace('T', ' ')}${run.stopped ? `, ended early (${run.stopped.reason})` : ''}` : 'has not run yet'}`,
+    `  ${sourceId}: connector ${run ? `last run ${new Date(run.finishedAt).toISOString().slice(0, 19).replace('T', ' ')}${run.stopped ? `, ended early (${run.stopped.reason})` : ''}${counts}` : 'has not run yet'}`,
     ...(run ? [`    ${run.saved} page(s) saved, ${run.deleted} deleted, ${run.pending} pending${run.more ? '; older history is still to come' : ''}`] : []),
     ...(run?.stopped ? [`    it ended early: ${run.stopped.message}`] : []),
     ...(missing.length ? [`    ${missing.length} item(s) missing, asked for again later:`, ...missing.slice(0, HELD_STATUS_LIMIT).map(({ item, message }) => `      ${item}: ${message}`)] : []),

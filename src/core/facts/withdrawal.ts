@@ -3,8 +3,10 @@ import type { ParsedFact } from '../facts-fence.ts';
 import { OperationError, opError, type WithdrawnDetail } from '../ops/contract.ts';
 import { fenceOperationError } from '../fence-repair/refusal.ts';
 import { strikeFactsFenceRows, withdrawnFact, withdrawalFenceBlocks } from './withdrawal-overlay.ts';
+export { FACT_WITHDRAWN_SUGGESTION } from './withdrawal-discovery.ts';
 import { ambiguousFenceClaims, discoverWithdrawalTargets, forgetDiscoveryFailure, withdrawalMatchBatches } from './withdrawal-discovery.ts';
 import { privateFactLostInput } from './private-fact-pages.ts';
+import { transitionTrustProposal } from '../trust/proposals.ts';
 import { dropPurgedFenceRows, type PurgedRows } from './purge-overlay.ts';
 import { remoteProvenanceFloorSql } from '../search/private-visibility.ts';
 import { outcomeMarkerSql } from './audit-sources.ts';
@@ -13,7 +15,7 @@ import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { createPageVersion } from '../page-state/versions.ts';
 import { validateSlug } from '../utils.ts';
 import { factWithdrawalSubjectSql, onOwnedMemoryPageSql, withdrawalReachedFactSql } from '../access/member-facts.ts';
-import { ownedMemorySubjectSql, unbackedEntitySql } from './withdrawal-schema.ts';
+import { ownedMemorySubjectSql, unbackedEntitySql, unbackedNameSql } from './withdrawal-schema.ts';
 import { dropWithdrawnLabels } from '../people/purge.ts';
 import { bumpWithdrawalVersion } from '../context/withdrawal-version.ts';
 import { oldKey } from '../entities/name-key.ts';
@@ -24,14 +26,6 @@ export interface WithdrawalCommit {
 }
 
 export const FACT_WITHDRAWN_MESSAGE = 'fact_withdrawn: this exact claim was explicitly forgotten in this source and visibility.';
-/**
- * R1: the refusal names why repeating the claim fails and the write that works. A claim forgotten
- * without an entity is withdrawn for every entity, so "forget, then remember it with an entity" is refused.
- */
-export const FACT_WITHDRAWN_SUGGESTION = 'A forgotten claim stays withdrawn, and remembering the same text again is refused; '
-  + 'a claim forgotten without an entity is withdrawn for every entity. If it is still true, remember it in new words. '
-  + 'To link a fact saved without an entity, do not forget it: remember it with entity and replaces set to its fact id.';
-
 /** DB-first: no filesystem ownership, provider work or root lock is required. */
 /**
  * Called inside the withdrawal transaction after the ledger row commits with
@@ -74,20 +68,28 @@ function withdrawalAdmitSql(excludePrivate?: boolean): string {
 type Label = 'private' | 'world';
 /**
  * The labels a withdrawal of fact `id` covers its claim under, for `subject` (its own when left out): the fact's, or both when
- * a page that a private fact it ends came from is gone (privateFactLostInput). A caller that takes back `world` facts only
+ * a page that a private fact it ends came from is gone (privateFactLostInput), or when a private fact is taken back whose
+ * repetition the page's text still has as `world` (heldRowSaysWorld). A caller that takes back `world` facts only
  * (`worldOnly`) never reaches a private copy of one.
  */
 export async function withdrawnLabels(engine: BrainEngine, id: number, sourceId: string, opts: { subject?: string; worldOnly?: boolean } = {}): Promise<Label[]> {
-  const ended = await engine.executeRaw<{ id: number; visibility: Label }>(`SELECT l.id, l.visibility FROM facts u
+  return (await withdrawalLabels(engine, id, sourceId, opts)).labels;
+}
+
+/** withdrawnLabels, and whether `world` is among them only for the row of a repetition: nothing else that the withdrawal reaches is taken back for everyone then. */
+async function withdrawalLabels(engine: BrainEngine, id: number, sourceId: string, opts: { subject?: string; worldOnly?: boolean }): Promise<{ labels: Label[]; repeated: boolean }> {
+  const reached = (await engine.executeRaw<{ id: number; visibility: Label; live: boolean; slug: string | null; fact: string }>(`SELECT l.id, l.visibility, l.expired_at IS NULL AS live, l.source_markdown_slug AS slug, l.fact FROM facts u
     CROSS JOIN LATERAL (SELECT COALESCE($3::text, ${factWithdrawalSubjectSql('u')}) AS subject) q
     JOIN facts l ON l.source_id=u.source_id AND l.visibility IN ('private','world') AND gbrain_fact_fingerprint(l.fact)=gbrain_fact_fingerprint(u.fact)
-      AND (l.id=u.id OR (l.visibility='private' AND l.expired_at IS NULL AND ${withdrawalReachedFactSql('q', 'l')}))
-    WHERE u.id=$1 AND u.source_id=$2`, [id, sourceId, opts.subject ?? null]);
-  const label = ended.find(row => Number(row.id) === Number(id))?.visibility;
-  if (!label) return [];
-  if (label === 'world' && opts.worldOnly) return [label];
-  const copies = ended.filter(row => row.visibility === 'private').map(row => Number(row.id));
-  return copies.length && await privateFactLostInput(engine, 'f.id = ANY($1::bigint[])', [copies]) ? ['private', 'world'] : [label];
+      AND (l.id=u.id OR ${withdrawalReachedFactSql('q', 'l')})
+    WHERE u.id=$1 AND u.source_id=$2`, [id, sourceId, opts.subject ?? null])).map(row => ({ ...row, id: Number(row.id) }));
+  const label = reached.find(row => row.id === Number(id))?.visibility;
+  if (!label) return { labels: [], repeated: false };
+  if (label === 'world' && opts.worldOnly) return { labels: [label], repeated: false };
+  const copies = reached.filter(row => row.visibility === 'private' && (row.live || row.id === Number(id))).map(row => row.id);
+  if (copies.length && await privateFactLostInput(engine, 'f.id = ANY($1::bigint[])', [copies])) return { labels: ['private', 'world'], repeated: false };
+  const repeated = label === 'private' && await (await import('../trust/fence-guard.ts')).heldRowSaysWorld(engine, sourceId, reached);
+  return { labels: repeated ? ['private', 'world'] : [label], repeated };
 }
 
 /**
@@ -106,7 +108,7 @@ export async function planFactWithdrawal(engine: BrainEngine, id: number, source
   // Discovery is keyed on the claim and its subject: a subject-scoped
   // withdrawal changes only that entity's pages and its facts' provenance.
   // Only an existing withdrawal covering this subject makes it a no-op.
-  const labels: Label[] = await withdrawnLabels(engine, id, sourceId, { subject: loadedSubject, worldOnly });
+  const { labels, repeated } = await withdrawalLabels(engine, id, sourceId, { subject: loadedSubject, worldOnly });
   const covered = new Set((await engine.executeRaw<{ visibility: Label }>(`SELECT DISTINCT visibility FROM fact_withdrawals
     WHERE source_id=$1 AND visibility=ANY($2::text[]) AND fact_hash IN ($3,gbrain_fact_fingerprint_v1($5)) AND (subject='*' OR subject=$4)`,
   [sourceId, labels, fact_hash, subject, fact])).map(row => row.visibility));
@@ -119,7 +121,18 @@ export async function planFactWithdrawal(engine: BrainEngine, id: number, source
       AND COALESCE(source_markdown_slug, entity_slug) IS NOT NULL`, [sourceId, labels, fact_hash, subject]))
     .map(r => r.slug).filter(slug => { try { validateSlug(slug); return true; } catch { return false; } });
   const slugs = [...new Set([...affected.map(page => page.slug), ...streams])].sort();
-  return { labels, fact, fact_hash, subject, expired: expired === true, existing, affected, slugs };
+  return { labels, repeated, fact, fact_hash, subject, expired: expired === true, existing, affected, slugs };
+}
+
+export type FactWithdrawalPlan = NonNullable<Awaited<ReturnType<typeof planFactWithdrawal>>>;
+
+/** A question whether to open a private fact for everyone ends with the fact. */
+async function closeWideningQuestions(tx: BrainEngine, sourceId: string, fact: string, subject: string): Promise<void> {
+  const [schema] = await tx.executeRaw<{ present: boolean }>("SELECT pg_catalog.to_regclass('public.trust_proposals') IS NOT NULL AS present");
+  if (!schema?.present) return;
+  for (const { id } of await tx.executeRaw<{ id: number }>(`SELECT DISTINCT tp.id FROM facts f JOIN trust_proposals tp ON tp.related_table='facts' AND tp.related_id=f.id AND tp.status='pending'
+      AND tp.action IN ('supersede_fact','confirm') AND tp.before_state->'visibility' IS NOT NULL CROSS JOIN (SELECT $3::text AS subject) q
+    WHERE f.source_id=$1 AND f.visibility='private' AND f.expired_at IS NOT NULL AND gbrain_fact_fingerprint(f.fact)=gbrain_fact_fingerprint($2) AND ${withdrawalReachedFactSql('q', 'f')}`, [sourceId, fact, subject])) await transitionTrustProposal(tx, Number(id), 'pending', 'superseded');
 }
 
 /** Whether withdrawing fact `id` would expire another active fact with it, among the rows `expireFactsByWithdrawal` reaches. */
@@ -145,7 +158,9 @@ export async function recordFactWithdrawal(
      * Nothing is locked, batched or queued here; the ledger row carries the timestamp the files were struck with, and
      * a discovery that no longer finds exactly `expectedSlugs` refuses `revision_conflict` so the request prepares again.
      */
-    publication?: { withdrawnAt: string; expectedSlugs: readonly string[] };
+    publication?: { withdrawnAt: string; expectedSlugs: readonly string[];
+      /** Planned in this transaction before a holding page's rows were struck, when its text still said what the repetition was told as. */
+      plan?: FactWithdrawalPlan | null };
     /** The withdrawal was made elsewhere and read from Git (withdrawal-files.ts): its own subject and time count, never what this fact would give. */
     loaded?: { subject: string; withdrawnAt: string } } = {},
 ): Promise<WithdrawalCommit> {
@@ -155,12 +170,12 @@ export async function recordFactWithdrawal(
     // A managed caller takes this EXCLUSIVE source lock before authority,
     // counters and request rows. Repeating an already-held lock is safe.
     if (!opts.publication) await tx.executeRaw('SELECT id FROM sources WHERE id=$1 FOR UPDATE', [sourceId]);
-    const plan = await planFactWithdrawal(tx, id, sourceId, worldOnly, opts.excludePrivate, opts.memberPage, opts.loaded?.subject);
+    const plan = opts.publication?.plan ?? await planFactWithdrawal(tx, id, sourceId, worldOnly, opts.excludePrivate, opts.memberPage, opts.loaded?.subject);
     if (!plan) {
       if (opts.commitMeta) { opts.commitMeta.found = false; opts.commitMeta.expiredIds = []; }
       return { withdrawn: false, pages: [] };
     }
-    const { affected, slugs, labels } = plan;
+    const { affected, slugs, labels, repeated } = plan;
     if (opts.publication) {
       if (JSON.stringify(slugs) !== JSON.stringify([...opts.publication.expectedSlugs].sort())) {
         throw new OperationError('revision_conflict', 'The pages this withdrawal changes moved during preparation.',
@@ -197,10 +212,11 @@ export async function recordFactWithdrawal(
       const expiredIds: number[] = [];
       for (const label of labels) expiredIds.push(...(await tx.expireFactsByWithdrawal(sourceId, label, row.fact, row.subject)).map(r => Number(r.id)));
       expiredCount = expiredIds.length;
-      // A row on an owned memory page is read again under that page, whose own withdrawals alone cover it there.
-      if (labels.length > 1 && expiredIds.length) await tx.executeRaw(`INSERT INTO fact_withdrawals(source_id,visibility,subject,fact_hash,withdrawn_at)
+      // A row on an owned memory page is read again under that page, whose own withdrawals alone cover it there. A repetition takes nothing of somebody else's page along.
+      if (labels.length > 1 && !repeated && expiredIds.length) await tx.executeRaw(`INSERT INTO fact_withdrawals(source_id,visibility,subject,fact_hash,withdrawn_at)
         SELECT DISTINCT w.source_id,w.visibility,f.source_markdown_slug,w.fact_hash,w.withdrawn_at FROM fact_withdrawals w JOIN facts f ON f.source_id=w.source_id AND f.id=ANY($3::bigint[])
           WHERE w.source_id=$1 AND w.fact_hash=gbrain_fact_fingerprint($2) AND w.subject=$4 AND ${onOwnedMemoryPageSql('f')} AND f.source_markdown_slug<>$4 ON CONFLICT DO NOTHING`, [sourceId, row.fact, expiredIds, row.subject]);
+      if (labels.includes('private')) await closeWideningQuestions(tx, sourceId, row.fact, row.subject);
       noteBelief({ kind: 'withdrawn', factIds: expiredIds });
       await dropWithdrawnLabels(tx, sourceId, expiredIds);
       if (!inserted.length) {
@@ -382,6 +398,15 @@ export async function isFactWithdrawn(
   // GST-7207: a claim forgotten under the key its name had before stays forgotten.
   const before = oldKey(entitySlug);
   return rows.length > 0 || before !== null && isFactWithdrawn(engine, sourceId, visibility, claim, before);
+}
+
+/**
+ * Whether the insert guard would save a claim about `entitySlug`, a name without a page, as withdrawn: a withdrawal of it about anybody reaches such a name
+ * (unbackedEntitySql), unless it is one of an owned memory page.
+ */
+export async function isUnbackedClaimWithdrawn(engine: BrainEngine, sourceId: string, visibility: string, claim: string, entitySlug: string): Promise<boolean> {
+  return (await engine.executeRaw(`SELECT 1 FROM fact_withdrawals WHERE source_id=$1 AND visibility=$2 AND fact_hash IN (gbrain_fact_fingerprint($3),gbrain_fact_fingerprint_v1($3))
+    AND NOT ${ownedMemorySubjectSql('subject')} AND ${unbackedNameSql('$4::text', '$1')} LIMIT 1`, [sourceId, visibility, claim, entitySlug])).length > 0;
 }
 
 export async function isBoundFactWithdrawn(
