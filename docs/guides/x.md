@@ -7,7 +7,7 @@ search X live. It only reads: nothing here can post, like or send.
 **Say to your agent:** *"What did I post about batteries last spring, and how did it do?"*
 **Say to your agent:** *"What are people on X saying about acme-example today?"*
 
-Bookmarks and direct messages aren't read.
+Bookmarks and direct messages aren't read. On the Rust engine the search works, and keeping posts and mentions isn't there yet.
 
 ## Connect
 

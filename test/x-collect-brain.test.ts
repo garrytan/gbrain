@@ -6,9 +6,10 @@ import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { runCollectorAdd } from '../src/commands/sources-add-collector.ts';
 import { runCollectorSync } from '../src/core/connectors/collector-sync.ts';
 import { BrainCollectorStore } from '../src/core/connectors/saving-brain.ts';
-import type { CollectorSource } from '../src/core/connectors/saving.ts';
+import type { Collector, CollectorSource } from '../src/core/connectors/saving.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { activatePersistence } from '../src/core/persistence/activation.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
@@ -53,16 +54,23 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
       const fake: FakeX = { users: { [owner]: { name: 'Olive Example', username: 'olive_example' }, [ALICE]: { name: 'Alice Example', username: 'alice_example' } }, posts: [], calls: [], ...more };
       const clock = { now: T('2026-06-15T12:00:00Z') };
       const store = new BrainCollectorStore(engine, options);
-      const source: CollectorSource = await store.openSource({ account: { service: 'x', id: owner }, ownerOnly: true, settings: { timezone: 'UTC' } });
       const usage = () => new XUsage({ path: join(home, owner, 'x-usage.json'), now: () => clock.now });
       const deps = () => ({ token: ['synthetic', 'app', 'key'].join('-'), usage: usage(), fetchImpl: xFetch(fake), minDelayMs: 0, sleep: async () => {}, now: () => clock.now });
+      const collectors = { x: { everyMinutes: 30, load: async (): Promise<Collector> => ({ service: 'x', collect: run => xCollector.collect(run, deps()), setup: { flags: xCollector.setup.flags, spec: flags => xCollector.setup.spec(flags, deps()) } }) } };
+      const add = async (...args: string[]) => {
+        let said = '';
+        await runCollectorAdd('x', ['add', `x-${owner}`, '--kind', 'x', '--account', 'olive_example', ...args], { engine: 'postgres', database_url: 'postgresql://unused' }, async () => engine, collectors, async text => { said += text; });
+        return said;
+      };
+      await add('--timezone', 'UTC');
+      const source: CollectorSource = (await store.sources('x')).find(({ account }) => account.id === owner)!;
       const at = (kind: string, day: string) => `x/${owner}/${kind}/${day}`;
       return {
-        owner, fake, clock, usage, at,
+        owner, fake, clock, usage, at, add, source,
         status: () => store.status(source),
         sync: async (more: Record<string, unknown> = {}) => {
           const [{ config }] = await engine.executeRaw<{ config: Record<string, unknown> }>('SELECT config FROM sources WHERE id=$1', [source.id]) as [{ config: Record<string, unknown> }];
-          return runCollectorSync(engine, source.id, config, { ...options, sourceId: source.id, ...more }, { x: { everyMinutes: 30, load: async () => ({ service: 'x', collect: run => xCollector.collect(run, deps()) }) } });
+          return runCollectorSync(engine, source.id, config, { ...options, sourceId: source.id, ...more }, collectors);
         },
         pages: async () => Object.fromEntries((await engine.executeRaw<{ slug: string; text: string; visibility: string }>("SELECT slug, compiled_truth || coalesce(timeline, '') AS text, frontmatter->>'visibility' AS visibility FROM pages WHERE source_id=$1 AND deleted_at IS NULL ORDER BY slug", [source.id])).map(page => [page.slug, page])),
         read: async (slug: string, remote: boolean) => (await dispatchToolCall(engine, 'get_page', { slug, source_id: source.id }, { remote, sourceId: source.id })).content.map(part => part.text).join(''),
@@ -94,6 +102,18 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
       expect(await w.sync()).toMatchObject({ status: 'synced', added: 0, modified: 0, deleted: 1 });
       expect(Object.keys(await w.pages())).toEqual([posts]);
       expect(await w.read(mentions, false)).not.toContain('harbour');
+    });
+
+    test('the owner adds an account and later changes one setting and the limit', async () => {
+      const w = await world();
+      expect(w.source).toMatchObject({ id: `x-${w.owner}`, account: { service: 'x', id: w.owner, label: '@olive_example' }, ownerOnly: true, settings: { timezone: 'UTC' } });
+      expect(w.usage().report().limit).toBeNull();
+      expect(await w.add('--start', '2026-01-01', '--limit-usd', '50')).toContain('has the new settings');
+      const config = (await engine.executeRaw<{ config: Record<string, unknown> }>('SELECT config FROM sources WHERE id=$1', [w.source.id]))[0]!.config;
+      expect(config).toMatchObject({ kind: 'collector', service: 'x', owner_only: true, settings: { timezone: 'UTC', start: '2026-01-01' } });
+      expect(w.usage().report().limit).toBe(50);
+      w.fake.posts.push(xPost(T('2026-02-01T10:00:00Z'), w.owner, 'In winter'));
+      expect(await w.sync()).toMatchObject({ status: 'synced', added: 1 });
     });
 
     test('a page somebody wrote where a day belongs is left alone, and the other days come in', async () => {

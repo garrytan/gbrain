@@ -162,7 +162,7 @@ describe('adding an account', () => {
   test('the name becomes the ID that never changes, and the limit is for everything that uses the key', async () => {
     const fake = world(), count = usage();
     expect(await spec({ account: '@Olive_Example', timezone: 'America/Los_Angeles', start: '2020-01-31', 'mentions-start': 'all', streams: 'mentions,posts', 'limit-usd': '50' }, deps(fake, count))).toEqual({
-      account: { service: 'x', id: OWNER, label: '@olive_example' }, ownerOnly: true, name: 'X @olive_example',
+      account: { service: 'x', id: OWNER, label: '@olive_example' }, ownerOnly: true,
       settings: { timezone: 'America/Los_Angeles', start: '2020-01-31', mentions_start: '2006-03-21', streams: ['mentions', 'posts'] },
     });
     expect(count.report().limit).toBe(50);

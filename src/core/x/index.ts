@@ -78,7 +78,7 @@ async function spec(flags: Readonly<Record<string, string>>, deps: XDeps = {}): 
     if (!deps.token) await connectorSignInWorked('x');
     if (account.protected) throw new XAccountUnavailableError('protected', `@${account.handle}`);
     if (limit !== undefined) usage.setLimit(dollars);
-    return { account: { service: 'x', id: account.id, label: `@${account.handle}` }, ownerOnly: true, name: `X @${account.handle}`, settings };
+    return { account: { service: 'x', id: account.id, label: `@${account.handle}` }, ownerOnly: true, settings };
   } catch (error) {
     throw xOperationError(error);
   }
