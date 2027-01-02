@@ -92,6 +92,9 @@ sqlite3 ~/.gbrain/messages/whatsapp/queue.sqlite ".restore whatsapp-copy.sqlite"
 Link the phone again afterwards: a login from a copy is out of date, and WhatsApp may refuse it. What arrived in those groups
 since the copy is missing. gbrain notices that, and `possible_gap` says from when to when for 30 days.
 
+After `gbrain backup restore` of the brain alone, gbrain puts what was saved since that backup onto its pages again, from
+`queue.sqlite`, for up to 30 days back.
+
 **Moving to another server:** turn WhatsApp off, take `~/.gbrain/messages` along, and link it there.
 
 **Turning it off** ends the link at WhatsApp and deletes the login. Your saved pages stay.
