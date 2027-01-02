@@ -250,7 +250,7 @@ describe('source scope strategy: walk overfetch, walk skip and scope scan', () =
     const cte = scan.slice(scan.indexOf('WITH scope_scan AS MATERIALIZED ('), scan.indexOf('hnsw_candidates AS ('));
     const open = cte.indexOf('ANY(ARRAY(');
     let close = open + 'ANY('.length;
-    for (let depth = 0; close < cte.length; close++) if (cte[close] === '(') depth++; else if (cte[close] === ')' && --depth === 0) break;
+    for (let depth = 0; close < cte.length; close++) if (cte[close] === "'") close = cte.indexOf("'", close + 1); else if (cte[close] === '(') depth++; else if (cte[close] === ')' && --depth === 0) break;
     const pagesSubquery = cte.slice(open, close);
     expect(cte).toContain('SELECT cc.id\n        FROM content_chunks cc\n        WHERE cc.page_id = ANY(ARRAY(');
     for (const filter of ['AND p.type = $2', 'AND p.slug != ALL($3::text[])', 'AND p.source_id = ANY($5::text[])', `COALESCE(p.frontmatter->>'visibility'`, "AND NOT (p.slug LIKE 'test/%'"]) {

@@ -16,9 +16,14 @@ triggers:
   - "create brain page"
   - "which directory does this go"
   - "which directory does this page go"
+  - "pages in the wrong category"
+  - "entries in the wrong folder"
+  - "what kind of page is this"
 mutating: false
 when_to_use: "Use when the user asks: \"where does this brain page go\", \"file this in the brain\", \"brain taxonomist\", \"taxonomy check\", \"refile brain page\"."
 ---
+
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
 
 # brain-taxonomist
 

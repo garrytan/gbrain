@@ -1,4 +1,5 @@
 import postgres from '#postgres';
+import { ofDatabase } from '../call-reach.ts';
 import { GBrainError } from '../types.ts';
 import { addressMismatchError, addressOf } from '../pg-address.ts';
 import { withPgTls } from '../pg-tls.ts';
@@ -72,7 +73,7 @@ export class EngineHome {
     if (!this.used || (this.reached && !this.proving)) return own;
     this.asked = true;
     if (own && !this.proving) return own;
-    throw new GBrainError('No database connection', 'connect() of this engine has not finished, or it failed', 'Wait for connect(). If it failed, fix the error it reported, then connect again');
+    throw ofDatabase(new GBrainError('No database connection', 'connect() of this engine has not finished, or it failed', 'Wait for connect(). If it failed, fix the error it reported, then connect again'));
   }
 
   assertLeadsHere(route: string | null): void {

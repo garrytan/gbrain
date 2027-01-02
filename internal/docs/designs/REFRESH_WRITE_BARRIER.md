@@ -34,8 +34,13 @@ decision with stated preconditions, below), and the soak cell (lane L5).
 - `fenceDraining` inserts the refresh row `draining` while holding the worktree row FOR UPDATE.
 - Admission (`assertWorktreeAdmission`) holds the worktree row FOR SHARE and reads the active
   refresh in the same pipelined statement pair, so an admission either commits before the fence
-  (and is drained) or sees it and is refused. During `syncing` any
-  `managed_sync_*` job is admitted.
+  (and is drained) or sees it and is refused.
+- The refresh holds writes until its merge is recorded: the move into `syncing` sets `released_at`, and
+  admission passes a released `syncing` row by (`HOLDING_REFRESH_SQL`). The import that follows is an
+  ordinary managed sync, and writes run beside it as they run beside a plain `gbrain sync`. A `syncing`
+  row without `released_at` (moved there by an older release) still holds, and then only
+  `managed_sync_*` jobs are admitted. A `remember` with `replaces` is refused until the refresh ends, barrier
+  on or off: of two corrections kept for one fact, a replay would save the older.
 - Claims skip a worktree whose refresh is `fenced`, `merged` or `recovery_required`
   (`refreshFenceClear`); `draining` and `syncing` keep claiming so queued work drains.
 - `fenceAndMerge` refuses `refresh_source_changed` when any request, checkout effect or recovery
@@ -48,8 +53,8 @@ decision with stated preconditions, below), and the soak cell (lane L5).
 
 ### The barrier sequence
 
-When the flag is on and an admission sees an active refresh in `draining`, `fenced`, `merged` or
-`syncing`, a **page write** (target `page`, one of the page write operations) that is not a
+When the flag is on and an admission sees an active refresh that holds writes (`draining`, `fenced`,
+`merged`, or an unreleased `syncing`), a **page write** (target `page`, one of the page write operations) that is not a
 `managed_sync_*` job is **admitted as a deferred request** instead of refused:
 
 1. It is journaled with **state `deferred`** (a new request state) and
@@ -59,10 +64,16 @@ When the flag is on and an admission sees an active refresh in `draining`, `fenc
    `{ status: "pending", request_id, receipt, deferred: { refresh_id, refresh_state }, next }`.
    `next` is `get_write_request` / `gbrain write-request <id>` after `retry_after_ms`.
 3. A deferred row is **unclaimable until its refresh is released.** A refresh is released when its
-   row reaches `completed` or `aborted` (`released_at` is set in the same statement).
+   row reaches `syncing`, `completed` or `aborted` (`released_at` is set in the same statement), so a
+   write waits for the drain and the merge, never for the import. A row that goes `recovery_required`
+   loses its `released_at` and holds writes again. A `syncing` refresh whose checkout someone reset goes
+   there only once the worktree is quiet, checked with the brain row locked as the fence does: no write
+   queued or claimed, no Git effect running, no recovery record. So nothing admitted earlier lands on the
+   unverified HEAD; `--resume` waits for that up to 30 s, then refuses `refresh_in_progress`.
 4. After release, the new claim moves deferred rows **straight from `deferred` to `running`** in
    sequence order (they never pass through `queued`), and each one gets the refresh-change check
-   (below) before it publishes.
+   (below) before it publishes. A row whose file the refresh changed ends `revision_conflict` then,
+   without waiting for that file's import: the outcome is already decided.
 
 Not deferred, refused as today: `recovery_required` (`refresh_recovery_required`: HEAD is
 unverified and may stay so until a person runs `--resume`), `submit_job` writes, and
@@ -91,7 +102,7 @@ when a new one appears without a decision about `deferred`.
 ```sql
 ALTER TABLE persistence_worktree_refreshes
   ADD COLUMN IF NOT EXISTS barrier_sequence bigint,   -- requests' sequence high-water when the fence row was inserted (diagnostic)
-  ADD COLUMN IF NOT EXISTS released_at timestamptz;   -- set exactly once, on completed/aborted
+  ADD COLUMN IF NOT EXISTS released_at timestamptz;   -- set on syncing/completed/aborted, cleared on recovery_required
 ALTER TABLE persistence_requests
   ADD COLUMN IF NOT EXISTS deferred_refresh_id uuid REFERENCES persistence_worktree_refreshes(id);
 -- the state CHECK gains 'deferred': drop the old constraint, ADD the new one NOT VALID, then VALIDATE
@@ -109,7 +120,7 @@ plus two triggers:
   `completed` or `aborted` from an active state, `NEW.released_at := now()`. This covers every
   writer of that column: `transition()`, admission's direct syncing-completion update (journal.ts),
   orphan adoption, `--resume`/`--abandon`, and an older binary's transitions in a mixed-version
-  window.
+  window. The release at `syncing` is `transition()`'s own statement, not the trigger's.
 - **Deferred-row guard** (BEFORE UPDATE on persistence_requests, a new function and trigger; the
   shipped request protocol guard bodies are untouched): a row may leave `deferred` only to
   `running` (and only when its refresh is released and the session declares
@@ -131,7 +142,8 @@ while holding the worktree FOR UPDATE, so the refresh side already follows this 
 With the flag on, admission's first pipelined round becomes: the worktree row FOR SHARE, then
 `SELECT id, state FROM persistence_worktree_refreshes WHERE worktree_id=$1 AND state IN
 ('draining','fenced','merged','syncing','recovery_required') FOR NO KEY UPDATE`. Then it branches:
-no row (none active, or it already went terminal and so is released) → normal admission;
+no row that holds writes (none active, it already went terminal, or it is `syncing` and released) →
+normal admission;
 `recovery_required` → refuse; `syncing` whose members all reached the target → complete it (the
 existing update, now without a share-to-update upgrade, so two admissions cannot deadlock on it) and
 admit normally; any other active state → deferred admission. Taking the refresh row exclusively costs

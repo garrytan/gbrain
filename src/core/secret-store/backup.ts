@@ -18,6 +18,7 @@ import { atomicWriteFileSync } from '../atomic-write.ts';
 import { gbrainPath, loadConfig } from '../config.ts';
 import { opError } from '../ops/contract.ts';
 import type { StorageBackend, StorageConfig } from '../storage.ts';
+import { defaultStorageFolder } from '../storage/default-folder.ts';
 import { currentKey, keyById, storeHost } from './keyring.ts';
 import { insertBackupRows, openEntry, storeSnapshot, type BackupEntryRow, type BackupOccurrenceRow } from './store.ts';
 
@@ -55,7 +56,7 @@ const aad = (keyId: string, createdAt: string) => Buffer.from(`${KIND}-v1\0${key
  */
 export function storageIdentity(config: Pick<StorageConfig, 'backend' | 'bucket'> & Partial<Pick<StorageConfig, 'endpoint' | 'projectUrl' | 'localPath'>>): string {
   const host = (url?: string) => { try { return url ? new URL(url).host : ''; } catch { return ''; } };
-  return [config.backend, config.bucket, host(config.endpoint) || host(config.projectUrl), config.localPath ?? ''].join(':').replace(/:+$/, '');
+  return [config.backend, config.bucket, host(config.endpoint) || host(config.projectUrl), config.localPath || (config.backend === 'local' ? defaultStorageFolder() : '')].join(':').replace(/:+$/, '');
 }
 
 /** The storage backend the owner configured for files with its identity, or null when there is none. */
@@ -122,9 +123,9 @@ export async function backupStore(engine: BrainEngine, storage: StorageBackend, 
  * row that backup held, or a different number of entries or occurrences, or an occurrence moved (a rename). Both sides are database timestamps, so a host
  * clock ahead of the database's does not hide a change.
  */
-/** A digest of where every occurrence is, so a rename (which moves occurrences and changes no count or time) is a change. */
+/** A digest of where every occurrence is and what it names, so a rename or a duplicate's id (no new count or time) is a change. */
 function placesOf(occurrences: BackupOccurrenceRow[]): string {
-  return createHash('sha256').update(occurrences.map(o => [o.entry_id, o.source_id, o.slug, o.commit_sha, o.path, o.line, o.field].join('\u0000')).sort().join('\n')).digest('hex');
+  return createHash('sha256').update(occurrences.map(o => [o.entry_id, o.source_id, o.slug, o.commit_sha, o.path, o.line, o.field, o.created_by].join('\u0000')).sort().join('\n')).digest('hex');
 }
 
 export async function backupDue(engine: BrainEngine, backend?: string): Promise<boolean> {

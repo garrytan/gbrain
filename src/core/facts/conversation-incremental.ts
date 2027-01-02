@@ -60,10 +60,10 @@ import { estimateChatCallUsd, estimateFactsExtractionUsd, meterPaidCall, unprice
 import { readExtractionReceipt, setExtractionReceipt, type InputTruncated } from '../extraction-watermark.ts';
 import { planSegmentDerivations, segmentDerivationContextHash, sourceWindowFor, sourceWindowKey, type SegmentDerivationInput,
   type SegmentDerivationRow, type SourceWindow } from '../page-body/derivations.ts';
-import { conversationDetectionWork, readConversationOccurrences, readOccurrenceText } from '../page-body/segment-conversation.ts';
+import { conversationDetectionWork, occurrenceReader, readConversationOccurrences } from '../page-body/segment-conversation.ts';
 import { emptySaveTimeResolutionCounts, mergeSaveTimeResolutionCounts } from '../entities/resolve-on-save.ts';
 import { conversationEntityHints } from './conversation-entity-hints.ts';
-import { countConversationFactsOutside, countWindowFacts, notePurgedSkips, publishConversationFacts, type ConversationFactRow } from './conversation-publication.ts';
+import { countConversationFactsOutside, countWindowFacts, holdConversationPage, notePurgedSkips, publishConversationFacts, type ConversationFactRow } from './conversation-publication.ts';
 import { BUILTIN_PATTERNS } from '../conversation-parser/builtins.ts';
 import { recordFailedPage } from './conversation-run-status.ts';
 import { detectPagePattern, startsConversationRun, streamConversationWindows } from './conversation-stream.ts';
@@ -71,6 +71,7 @@ import type { ConversationSegment } from './conversation-types.ts';
 import { hasSurvivingSplitTurnText, projectSegmentForExtraction, renderSegmentForExtraction, splitTurnQuietSha } from './conversation-windows.ts';
 import { conversationOwner, type ConversationOwner } from './conversation-owner-guard.ts';
 import { AGENT_NOISE_SCRUBBER_RULES_VERSION } from '../transcripts/agent-noise-scrubber.ts';
+import { pasteCarriedInto } from '../transcripts/pasted-turns.ts';
 import { resolveNoiseScrubberConfig } from './noise-scrubber-config.ts';
 import { extractConversationWindow, nonExtractableAuditFact, regularPageVersionToken, terminalAuditFact, type ConversationWindowRun } from './conversation-window-extract.ts';
 import { getFactsExtractionMaxTokens, resolveFactsExtractionModel, type ExtractInput } from './extract.ts';
@@ -337,6 +338,7 @@ export async function processSegmentedConversationPage(run: SegmentedConversatio
   const contextOf = (extractionModel: string) => segmentDerivationContextHash(KIND, { entryState: null, page: { ...inputs, model: extractionModel } });
   const contextHash = contextOf(model);
   const { body, occurrences } = await readConversationOccurrences(engine, page.id);
+  const readOccurrence = await occurrenceReader(engine, page, body, occurrences);
   const live = occurrences.map(o => ({ occurrenceId: o.row.occurrenceId, sha256: o.row.sha256, contextHash }));
   const liveIds = live.map(segment => segment.occurrenceId);
   const prior = await readPriorRows(engine, page.id, model, contextOf, opts.retryFailed === true);
@@ -385,14 +387,14 @@ export async function processSegmentedConversationPage(run: SegmentedConversatio
   // A page held at this version stays held without reading it (a --force run checks it again).
   const heldAt = choice === undefined && !opts.retryFailed && !opts.sinceIso && stored?.kind === 'detection_ambiguous' && stored.version_token === versionToken ? stored.grammars : undefined;
   if (heldAt && !pattern && from < liveIds.length) return hold(heldAt, false);
-  if (choice === undefined && !pattern && from < liveIds.length) pattern = await detectPagePattern(occurrences, i => readOccurrenceText(engine, body, occurrences[i]!.row, { detection: true }));
+  if (choice === undefined && !pattern && from < liveIds.length) pattern = await detectPagePattern(occurrences, i => readOccurrence(i, { detection: true }));
   if (choice === undefined && !pattern && from < liveIds.length) {
     if (opts.sinceIso) { result.pages_skipped++; return { newestEnd: null }; }
     // No format is detected over the whole page. One that still parses a message may be the page's (text around a
     // transcript can tip the density test) or a quoted part of it: the page is held (no call, nothing published or
     // collected, a detection_ambiguous receipt with each format's count for this version) until it changes or the operator
     // chooses. A page no format parses a message in is not a transcript: it settles as non-extractable below, collected.
-    const grammars = await messagesByGrammar(occurrences, { page, gapMinutes: opts.gapMinutes }, i => readOccurrenceText(engine, body, occurrences[i]!.row, { detection: true }));
+    const grammars = await messagesByGrammar(occurrences, { page, gapMinutes: opts.gapMinutes }, i => readOccurrence(i, { detection: true }));
     if (Object.keys(grammars).length) return hold(grammars, true);
     from = 0;
   }
@@ -423,7 +425,7 @@ export async function processSegmentedConversationPage(run: SegmentedConversatio
   const readText = async (i: number) => {
     const cached = texts.get(i);
     if (cached !== undefined) return cached;
-    const text = await readOccurrenceText(engine, body, occurrences[i]!.row);
+    const text = await readOccurrence(i);
     texts.set(i, text);
     return text;
   };
@@ -432,7 +434,8 @@ export async function processSegmentedConversationPage(run: SegmentedConversatio
     let start = end - 1;
     while (start > from && !startsConversationRun(occurrences, start, await readText(start), await readText(start - 1), streamOpts)) start--;
     const runWindows: StreamWindow[] = [];
-    const streamed = await streamConversationWindows(occurrences, start, end, streamOpts, readText, {
+    const streamed = await streamConversationWindows(occurrences, start, end,
+      { ...streamOpts, pasteCarry: start === 0 ? await pasteCarriedInto(engine, page, await readText(0)) : null }, readText, {
       window(index, seg) {
         const owner = liveIds[index]!;
         const ordinal = ordinals.get(owner) ?? 0;
@@ -502,6 +505,7 @@ export async function processSegmentedConversationPage(run: SegmentedConversatio
       ...windows.map(w => ({ key: sourceWindowKey(w.window), failed: w.state === 'failed', noiseSkipped: w.state === 'noise_skipped' || w.noiseSkipped === true, noiseScrubbed: w.noiseScrubbed === true }))];
     const moves = [...pendingMoves];
     const out = await writeDerivedFacts(engine, sourceId, page.slug, async db => {
+      await holdConversationPage(db, sourceId, page);
       let unchanged = true;
       if (final) {
         await db.lockPageById(page.id);

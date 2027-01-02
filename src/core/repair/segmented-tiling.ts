@@ -33,6 +33,7 @@ import type { BrainEngine } from '../engine.ts';
 import { OperationError, opError } from '../ops/contract.ts';
 import { trustedCliRequired } from '../ops/op-fix.ts';
 import { parseMarkdown } from '../markdown.ts';
+import { trimBody } from '../trim-body.ts';
 import { maintenanceAttribution } from '../persistence/attribution.ts';
 import { stableJson } from '../persistence/digest.ts';
 import { withoutSafetyAssessments } from '../persistence/reconcile-safety.ts';
@@ -174,8 +175,8 @@ async function stageable(engine: BrainEngine, page: { source_id: string; slug: s
   const storedTags = new Set(stored?.tags ?? []);
   const asStored = settled.title === stored?.title && settled.type === stored?.type && settled.tags.every(tag => storedTags.has(tag))
     && stableJson(withoutSafetyAssessments(settled.frontmatter)) === stableJson(withoutSafetyAssessments(storedFrontmatter));
-  return { hold, asStored, truth: (await preserveWithdrawnFenceRows(engine, page.source_id, body.compiled_truth, page.slug)).trim(),
-    timeline: (await preserveWithdrawnFenceRows(engine, page.source_id, body.timeline ?? '', page.slug)).trim() };
+  return { hold, asStored, truth: trimBody(await preserveWithdrawnFenceRows(engine, page.source_id, body.compiled_truth, page.slug)),
+    timeline: trimBody(await preserveWithdrawnFenceRows(engine, page.source_id, body.timeline ?? '', page.slug)) };
 }
 
 /** The most damaged pages one preview lists; a preview that finds more says so (`truncated`), and the next preview after the apply lists the rest. */

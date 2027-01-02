@@ -30,6 +30,7 @@ import { createInterface } from 'node:readline';
 const dir = process.env.GBRAIN_FAKE, [command, ...rest] = process.argv.slice(2);
 const state = (name, fallback) => existsSync(dir + '/' + name) ? readFileSync(dir + '/' + name, 'utf8') : fallback;
 appendFileSync(dir + '/calls', command + ' ' + rest.join(' ') + '\n');
+appendFileSync(dir + '/usage-counts', command + ' ' + (process.env.GBRAIN_TELEMETRY ?? '-') + ' ' + (process.env.DO_NOT_TRACK ?? '-') + '\n');
 if (command === '--version') console.log('gbrain ' + state('version', '0.60.881.0'));
 if (command === 'init') { mkdirSync(process.env.HOME + '/.gbrain', { recursive: true }); writeFileSync(process.env.HOME + '/.gbrain/config.json', '{}'); }
 if (command === 'call' && state('slow')) await new Promise((resolve) => setTimeout(resolve, 30_000));
@@ -150,6 +151,22 @@ describe('the GBrain child', () => {
     expect(logs[0]).toContain('GBRAIN_GUARDRAILS_MODULE, GBRAIN_DATABASE_URL');
   });
 
+  test('a no to usage counts reaches it, and the brain it makes, whose notice nobody would read, starts with them off', async () => {
+    const seen = async (vars: Record<string, string>, dotenv = '') => {
+      const on = machine();
+      const folder = temp();
+      writeFileSync(join(folder, '.env'), dotenv);
+      Object.assign(on.env, vars);
+      await host(on, { steps: [search()] }, folder);
+      const lines = readFileSync(join(on.fake, 'usage-counts'), 'utf8').trim().split('\n');
+      return ['init', 'serve'].map((command) => lines.find((line) => line.startsWith(command)));
+    };
+    expect(await seen({})).toEqual(['init off -', 'serve - -']);
+    expect(await seen({ DO_NOT_TRACK: '1' })).toEqual(['init off 1', 'serve - 1']);
+    expect(await seen({ GBRAIN_TELEMETRY: 'off' })).toEqual(['init off -', 'serve off -']);
+    expect(await seen({ GBRAIN_TELEMETRY: 'on' }, 'GBRAIN_TELEMETRY=on\n')).toEqual(['init off -', 'serve off -']);
+  });
+
   test.each(['.', '.openclaw', '.openclaw-work', 'state', 'linked'])('GBrain settings from the user\'s own folder (%s) count', async (name) => {
     const on = machine();
     const folder = join(on.home, name);
@@ -237,13 +254,15 @@ describe('beside an existing setup', () => {
   });
 
   test('a brain another program holds is asked through it in the owner\'s own chat', async () => {
-    const { results } = await host(machine({ files: { held: 'lock_held' } }), {
+    const { results, startedHere } = await host(machine({ files: { held: 'lock_held' } }), {
       sessions: SESSIONS,
       steps: [search(OWNER), search({ memoryAudience: { kind: 'owner-private', agentId: 'main' } })],
     });
     for (const result of results) {
       expect(result.ok.details).toEqual({ result: { through: 'holder', tool: 'search', args: { query: 'zebra' } }, notices: ['[gbrain notice from call]'] });
     }
+    // Everything but the one long-lived child goes through OpenClaw's runner, which does not stop the gateway.
+    expect(startedHere.map((line: string) => line.split('/').at(-1))).toEqual(['gbrain serve --surface core']);
   });
 
   test('every other conversation gets a clear message and never that route', async () => {

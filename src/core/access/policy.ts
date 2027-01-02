@@ -25,6 +25,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { userInfo } from 'node:os';
 import type { BrainEngine } from '../engine.ts';
 import { opError } from '../ops/contract.ts';
+import { DELETE_INVALID_SQL, INSERT_INVALID_SQL } from '../engine-sql/access-policy.ts';
 import { classifyRulebook, coversDerived, folderRulesAllow, ruleCovers, rulebookDigest, rulesFromJson, sortRules, type Classification, type FolderRule, type RuleChange } from './folder-rules.ts';
 import { identityFor } from './principals.ts';
 import { listMembers } from './members.ts';
@@ -134,7 +135,8 @@ export async function getRevision(engine: Exec, sourceId: string, revision?: num
 
 export async function coverageRows(engine: Exec, sourceId: string): Promise<CoverageRow[]> {
   const rows = await engine.executeRaw<Record<string, unknown>>(
-    'SELECT prefix, reason, revision, detail FROM access_pending_coverage WHERE source_id = $1 ORDER BY reason, prefix', [sourceId]);
+    `SELECT prefix, reason, revision, CASE WHEN detail -> 'purge_replay' IS NULL THEN detail ELSE detail - 'purge_replay' END AS detail FROM access_pending_coverage
+      WHERE source_id = $1 AND (detail -> 'purge_replay' IS NULL OR detail - 'purge_replay' <> '{}'::jsonb) ORDER BY reason, prefix`, [sourceId]);
   return rows.map(r => ({ prefix: String(r.prefix), reason: r.reason as CoverageRow['reason'], revision: r.revision === null ? null : Number(r.revision),
     detail: typeof r.detail === 'string' ? JSON.parse(r.detail) : r.detail ?? null }));
 }
@@ -313,7 +315,10 @@ export async function resumePolicy(engine: BrainEngine, sourceId: string, onProg
 
 export interface WideningImpact {
   change: RuleChange;
+  /** Deleted pages included: a restore brings one back as open as the rules leave its folder. */
   pages: number;
+  /** How many of `pages` are deleted ones. */
+  deleted: number;
   sample: string[];
   /** Members who read at least one page after the change that they cannot read now; 'every_source_reader' when unbound callers gain too. */
   gains: string[] | 'every_source_reader';
@@ -357,15 +362,16 @@ export async function previewApply(engine: BrainEngine, sourceId: string, revisi
   for (const change of cls.held) {
     const old = current.find(r => r.id === change.rule);
     if (change.kind === 'derived_released') {
-      const covered = (await engine.executeRaw<{ slug: string }>(
-        'SELECT slug FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND starts_with(slug, $2) ORDER BY slug', [sourceId, change.prefix])).map(r => r.slug).filter(s => ruleCovers(s, change.prefix));
-      widening.push({ change, pages: covered.length, sample: covered.slice(0, 20), gains: 'every_source_reader', lineage: true });
+      const rows = (await engine.executeRaw<{ slug: string; deleted: boolean }>(
+        'SELECT slug, deleted_at IS NOT NULL AS deleted FROM pages WHERE source_id = $1 AND starts_with(slug, $2) ORDER BY slug', [sourceId, change.prefix])).filter(r => ruleCovers(r.slug, change.prefix));
+      widening.push({ change, pages: rows.length, deleted: rows.filter(r => r.deleted).length, sample: rows.slice(0, 20).map(r => r.slug), gains: 'every_source_reader', lineage: true });
       continue;
     }
     const prefixes = [...new Set([old?.prefix, change.prefix].filter((p): p is string => !!p))];
-    const slugs = (await engine.executeRaw<{ slug: string }>(
-      'SELECT slug FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND EXISTS (SELECT 1 FROM unnest($2::text[]) AS pfx WHERE starts_with(slug, pfx)) ORDER BY slug',
-      [sourceId, prefixes])).map(r => r.slug);
+    const rows = await engine.executeRaw<{ slug: string; deleted: boolean }>(
+      'SELECT slug, deleted_at IS NOT NULL AS deleted FROM pages WHERE source_id = $1 AND EXISTS (SELECT 1 FROM unnest($2::text[]) AS pfx WHERE starts_with(slug, pfx)) ORDER BY slug',
+      [sourceId, prefixes]);
+    const slugs = rows.map(r => r.slug);
     const gaining = (identity: string[]) => slugs.filter(s => !folderRulesAllow(s, current, identity) && folderRulesAllow(s, desired.rules, identity));
     const unbound = gaining([]);
     const pages = new Set(unbound);
@@ -375,7 +381,7 @@ export async function previewApply(engine: BrainEngine, sourceId: string, revisi
       if (g.length) gainers.push(m.id);
       for (const s of g) pages.add(s);
     }
-    widening.push({ change, pages: pages.size, sample: [...pages].sort().slice(0, 20), gains: unbound.length ? 'every_source_reader' : gainers });
+    widening.push({ change, pages: pages.size, deleted: rows.filter(r => r.deleted && pages.has(r.slug)).length, sample: [...pages].sort().slice(0, 20), gains: unbound.length ? 'every_source_reader' : gainers });
   }
   return { ...base, desired: desiredView, widening, plan_hash: planHash(sourceId, desired.revision, desired.digest, appliedDigest) };
 }
@@ -459,14 +465,14 @@ export async function markPolicyInvalid(engine: BrainEngine, sourceId: string, p
   await ensurePolicyState(engine, sourceId);
   await engine.transaction(async tx => {
     await lockSource(tx, sourceId);
-    await tx.executeRaw(`DELETE FROM access_pending_coverage WHERE source_id = $1 AND reason = 'invalid'`, [sourceId]);
+    await tx.executeRaw(DELETE_INVALID_SQL, [sourceId]);
     for (const prefix of prefixes ?? ['']) {
-      await tx.executeRaw(`INSERT INTO access_pending_coverage (source_id, prefix, reason, detail) VALUES ($1, $2, 'invalid', $3::text::jsonb)`, [sourceId, prefix, JSON.stringify(detail)]);
+      await tx.executeRaw(INSERT_INVALID_SQL, [sourceId, prefix, JSON.stringify(detail)]);
     }
   });
 }
 
 export async function clearPolicyInvalid(engine: Exec, sourceId: string): Promise<void> {
   await requireReadableAccessState(engine);
-  await engine.executeRaw(`DELETE FROM access_pending_coverage WHERE source_id = $1 AND reason = 'invalid'`, [sourceId]);
+  await engine.executeRaw(DELETE_INVALID_SQL, [sourceId]);
 }

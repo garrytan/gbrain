@@ -18,6 +18,10 @@ on:
 permissions:
   contents: read
 
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '40'
+
 jobs:
   # Trunk Dynamic CI filter (docs/ci-event-parity.md#trunk-dynamic-ci): it asks Trunk
   # whether this pull-request push needs crash-robot and convergence and writes one output per job;
@@ -83,6 +87,9 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         timeout-minutes: 3
         continue-on-error: true
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -100,7 +107,7 @@ jobs:
           bun --no-env-file scripts/persistence/performance.ts --engine=${{ matrix.engine }}
           --informational --manifest=.context/persistence-read-latency.json
       - if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: ./.github/actions/upload-artifact
         with:
           name: persistence-read-${{ matrix.engine }}-bun-${{ matrix.bun }}
           path: .context/persistence-read-latency.json
@@ -149,6 +156,9 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         timeout-minutes: 3
         continue-on-error: true
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -231,7 +241,7 @@ jobs:
             bun --no-env-file test --timeout=180000 test/e2e/pooled-pg-topology-regression.test.ts
           bun scripts/require-executed-tests.ts "${GBRAIN_TEST_RECEIPT_DIR}" pooled-pg-topology
       - if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: ./.github/actions/upload-artifact
         with:
           name: persistence-deployment-bun-${{ matrix.bun }}
           path: .context/persistence-runtime-matrix.json
@@ -288,7 +298,23 @@ jobs:
         run: |
           mkdir -p .context/shard-weights
           : > .context/shard-weights/.frozen
+      # No checkout here, so no ./.github/actions/upload-artifact: the second try is written out.
       - name: Upload frozen pg-arms shard weights
+        id: upload
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: shard-weights-pg-arms
+          path: |
+            .context/shard-weights/.frozen
+            .context/shard-weights/*-weights.json
+          include-hidden-files: true
+          retention-days: 14
+          overwrite: true
+      - if: steps.upload.outcome == 'failure'
+        run: sleep 15
+      - name: Upload frozen pg-arms shard weights, second try
+        if: steps.upload.outcome == 'failure'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
           name: shard-weights-pg-arms
@@ -341,6 +367,9 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         timeout-minutes: 3
         continue-on-error: true
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -358,7 +387,7 @@ jobs:
       # (JUnit included) for the executed-receipts ledger and nightly-watch's
       # failure manifest, and its output prints whole inside one ::group:: block.
       - name: Download frozen pg-arms shard weights
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        uses: ./.github/actions/download-artifact
         with:
           name: shard-weights-pg-arms
           path: ${{ runner.temp }}/shard-weights
@@ -368,6 +397,7 @@ jobs:
           GBRAIN_ARM_DATABASE_URLS: >-
             postgres://gbrain_test:gbrain_test@127.0.0.1:5432/gbrain_test
             postgres://gbrain_test:gbrain_test@127.0.0.1:5433/gbrain_test
+          GBRAIN_ARM_OWN_DATABASES: '1'
           GBRAIN_TEST_ALLOW_DATABASE_URL: '1'
           GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
           GBRAIN_TEST_RECEIPT_LANE: pg-arms-bun-${{ matrix.bun }}
@@ -376,7 +406,8 @@ jobs:
         run: bun scripts/postgres-unit-arms.ts run ${{ matrix.shard }} 40 --skip-repeated-pglite
       - name: Upload pg-arms timings
         if: success()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        continue-on-error: true
+        uses: ./.github/actions/upload-artifact
         with:
           name: timings-pg-arms-${{ matrix.shard }}-bun-${{ matrix.bun }}
           path: ${{ runner.temp }}/timings/pg-arms-${{ matrix.shard }}.json
@@ -385,7 +416,7 @@ jobs:
           overwrite: true
       - name: Upload receipts
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: ./.github/actions/upload-artifact
         with:
           name: receipts-pg-arms-${{ matrix.shard }}-bun-${{ matrix.bun }}
           path: ${{ runner.temp }}/receipts
@@ -427,6 +458,9 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         timeout-minutes: 3
         continue-on-error: true
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -450,7 +484,7 @@ jobs:
           --manifest=.context/persistence-manifest.json
       - name: Upload executed-case and latency manifest
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: ./.github/actions/upload-artifact
         with:
           name: persistence-${{ matrix.engine }}-bun-${{ matrix.bun }}
           path: .context/persistence-manifest.json
@@ -508,6 +542,9 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         timeout-minutes: 3
         continue-on-error: true
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -556,7 +593,7 @@ jobs:
           fi
       - name: Upload the crash-robot manifest
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: ./.github/actions/upload-artifact
         with:
           name: persistence-robot-${{ matrix.engine }}-bun-${{ matrix.bun }}
           path: .context/persistence-robot.json
@@ -595,6 +632,9 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         timeout-minutes: 3
         continue-on-error: true
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -622,7 +662,7 @@ jobs:
           fi
       - name: Upload receipts
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: ./.github/actions/upload-artifact
         with:
           name: receipts-reconciliation-${{ matrix.engine }}-bun-${{ matrix.bun }}
           path: ${{ runner.temp }}/receipts
@@ -631,7 +671,7 @@ jobs:
           overwrite: true
       - name: Upload reconciliation crash manifests
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: ./.github/actions/upload-artifact
         with:
           name: reconciliation-${{ matrix.engine }}-bun-${{ matrix.bun }}
           path: .context/reconcile-crashes/*.json
@@ -696,6 +736,9 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         timeout-minutes: 3
         continue-on-error: true
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -727,7 +770,7 @@ jobs:
         run: pkill -9 -f 'src/cli\.ts (serve|sync|put|call|extract)' || true
       - name: Upload the convergence fault evidence (plan, fired faults, every client, serve and writer log)
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: ./.github/actions/upload-artifact
         with:
           name: convergence-bun-${{ matrix.bun }}-${{ matrix.modes }}
           path: ${{ runner.temp }}/convergence
@@ -747,6 +790,9 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 3
         continue-on-error: true
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -766,7 +812,7 @@ jobs:
             shard-weights-v1-pg-arms-
       - name: Download pg-arms timings
         continue-on-error: true
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        uses: ./.github/actions/download-artifact
         with:
           pattern: timings-pg-arms-*
           path: ${{ runner.temp }}/timings-pg-arms

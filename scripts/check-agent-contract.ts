@@ -78,9 +78,6 @@ export const INTERACTIVE_IO_ALLOW: Readonly<Record<string, Readonly<Record<strin
   'src/commands/relay-v2-worker.ts': {
     'process.stdin.on': 'Claude Code PreToolUse/Elicitation hook-bridge payload: bounded, fail-closed stream read under the hook deadline',
   },
-  'src/shadow/child.ts': {
-    createInterface: 'stdin IS the data: the shadow supervisor pipes mirrored reads to its child line by line until EOF',
-  },
   'src/commands/watch.ts': {
     createInterface: 'stdin IS the data: transcript turns streamed line by line until EOF or SIGINT',
   },
@@ -272,7 +269,7 @@ function literalProp(obj: ts.ObjectLiteralExpression, name: string): string | un
 /** Read-only invocations a verify step may always name (doctor --only is the canonical one). */
 const STATIC_READ_ONLY = new Set(['doctor', 'errors', 'status', 'get', 'search', 'query', 'list', 'write-request', 'write-requests', 'whoami', 'stats']);
 /** Read-only subcommands of otherwise-mutating commands. */
-const READ_ONLY_SUBCOMMANDS = new Set(['config get', 'sources list', 'sources status', 'episodes status', 'files list', 'jobs get', 'jobs stats', 'jobs list', 'auth list', 'auth clients', 'backup status', 'backup verify-store', 'engine status',
+const READ_ONLY_SUBCOMMANDS = new Set(['config get', 'sources list', 'services list', 'sources status', 'episodes status', 'files list', 'jobs get', 'jobs stats', 'jobs list', 'auth list', 'auth clients', 'backup status', 'backup verify-store', 'engine status',
   // Engine graduation: --status and --plan are zero-mutation (pre-connect; no schema migration, no target DDL).
   'migrate --status', 'migrate --plan',
   // Reads the pack resolution only; never connects without a configured brain (#6090).

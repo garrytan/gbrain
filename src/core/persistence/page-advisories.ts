@@ -2,7 +2,7 @@ import type { BrainEngine } from '../engine.ts';
 import { lacksRawSql } from '../engine-capabilities.ts';
 import type { ParsedPage } from '../import-file.ts';
 import type { Page } from '../types.ts';
-import { renderAction, type Action, type RenderContext, type RenderedAction } from '../agent-output.ts';
+import { renderAction, shellQuote, type Action, type RenderContext, type RenderedAction } from '../agent-output.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { federatedSearchScope, readHolders } from '../ops/context.ts';
 import { sanitizeRemoteBody } from '../remote-body.ts';
@@ -17,6 +17,7 @@ import {
 } from '../output/validators/link.ts';
 import type { WriteRequest } from './model.ts';
 import type { TimelineRowsRemoved } from './canonical-projections.ts';
+import { revertArgv } from './timeline-cut.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { prepareFactsBackstop } from './effect-facts.ts';
 import { remoteSimilarPagesFloor } from './page-visibility.ts';
@@ -208,7 +209,7 @@ function withAdvisoryDeadline<T>(
   });
 }
 
-function isSourceReadableByCaller(ctx: OperationContext, sourceId: string): boolean {
+export function isSourceReadableByCaller(ctx: OperationContext, sourceId: string): boolean {
   if (!isValidSourceId(sourceId)) return false;
   try {
     federatedSearchScope(ctx, sourceId);
@@ -402,10 +403,10 @@ interface TargetResolutionPolicy {
 }
 
 /**
- * Resolve which extracted internal link targets are visible to the caller using
- * batched metadata-only queries on SQL engines (PGLite/Postgres) and short-circuiting
- * exact lookups on non-SQL engines (Rust store). Returns null when the wall-clock
- * budget expires so committed writes are never delayed.
+ * Resolve which extracted internal link targets are visible to the caller using batched
+ * metadata-only queries on SQL engines (PGLite/Postgres) and short-circuiting exact lookups on
+ * non-SQL engines. Returns null when the wall-clock budget expires so committed writes are never
+ * delayed.
  */
 async function resolveAvailableTargets(
   targets: readonly ExtractedInternalLink[],
@@ -546,7 +547,7 @@ async function resolveAvailableTargets(
       }
     }
   } else {
-    // Non-SQL engine (Rust store) or lineage read: exact getPage with short-circuit per target.
+    // Non-SQL engine or lineage read: exact getPage with short-circuit per target.
     const fetched = new Map<string, Page | null>();
     const matchedPages = new Map<string, Page>();
     for (const item of pending) {
@@ -1441,8 +1442,11 @@ const LINT_MESSAGES: Record<string,string> = { citation:'Paragraph has no citati
  * #5969: the timeline rows this write deleted (rows whose bullets the new body dropped). Dates only:
  * page-write receipts never carry stored text.
  */
-export function timelineRowsRemovedAdvisory(row: WriteRequest, removed: TimelineRowsRemoved): Record<string, unknown> {
+export function timelineRowsRemovedAdvisory(row: WriteRequest, removed: TimelineRowsRemoved, before: { version_id: number; revision: string } | null = null): Record<string, unknown> {
   return { ...removed,
+    ...(before ? { bring_back: { command: shellQuote(revertArgv(row.slug, row.source_id, before.version_id, before.revision)),
+      mcp: { tool: 'revert_version', arguments: { slug: row.slug, version_id: before.version_id, source_id: row.source_id, expected_revision: before.revision } },
+      note: 'Brings back the whole page as it was before this write, these rows included.' } } : {}),
     warning: `This write deleted ${removed.count} timeline row(s) of ${row.slug} dated ${removed.earliest}${removed.latest !== removed.earliest ? ` to ${removed.latest}` : ''}, because the content dropped their bullets.`,
     fix: readFix(`Lists ${row.slug}'s recent versions, read-only. If the rows were removed by mistake, revert_version with the id of the version before this write restores them (as new rows).`,
       { mcp: { tool: 'get_versions', arguments: { slug: row.slug, limit: 5, include_body: false } } }) };

@@ -54,7 +54,7 @@ describe.skipIf(process.platform !== 'win32')('console windows from a detached g
   test('control: the detached process has no console, and an unhidden launch from it shows a window', () => {
     expect(results.launcher).toEqual({ console: false, visibleWindow: false });
     if (JSON.stringify(results.control) !== JSON.stringify({ console: true, visibleWindow: true })) {
-      throw new Error(`windows_console_gate_unsupported: the unhidden control launch showed no visible console window (${JSON.stringify(results.control)}), so this runner cannot discriminate a hidden launch; the seam assertions below are not evidence here`);
+      throw new Error(`windows_console_gate_unsupported: the unhidden control launch showed no visible console window (${JSON.stringify(results.control)}, window class ${results.controlWindow}), so this runner cannot discriminate a hidden launch; the seam assertions below are not evidence here`);
     }
   });
 

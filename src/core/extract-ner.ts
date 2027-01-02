@@ -19,6 +19,8 @@ import type { BrainEngine } from './engine.ts';
 import type { LinkBatchInput } from './engine.ts';
 import { buildGazetteer, findMentionedEntities, type Gazetteer } from './by-mention.ts';
 import { isCrossSourceLinksEnabled } from './link-extraction.ts';
+import { closedMarkAt, closedRanges } from './closed-text.ts';
+import { activeSourceIds } from './mentions/policy.ts';
 import { inferLinkTypeFromPack } from './schema-pack/link-inference.ts';
 import { PageRegexBudget } from './schema-pack/redos-guard.ts';
 import { crossesDelegatedClause, edgeTakesVerb, endsWithOtherOrgName, isCoordinatedNerMention, isDelegatedRelativeClause, isPassiveNerBefore, isPrevOrgDirectlyBeforeVerb, linkCloseLengthAfterMention, nerClauseAfterMention, nerClauseBeforeMention, nerPostMentionTakesVerb } from './link-target-roles.ts';
@@ -56,6 +58,9 @@ export interface ExtractNerResult {
   pack_unavailable: boolean;
   /** Pages skipped because their body is stored in segments (`page_body_segmented`). Omitted when zero. */
   skipped_segmented?: number;
+  /** Links the table refused, or that a failed write left out, and the first error. Running the pass again writes what is missing. Omitted when zero. */
+  links_lost?: number;
+  link_error?: string;
 }
 
 /** Context window scanned around each mention for verb-pattern matching. */
@@ -243,9 +248,9 @@ export async function extractNerLinks(
   if (!targetTypeMap) return { pages: 0, created: 0, pack_unavailable: true };
   const orgAliasesByKey = buildOrgAliasMap(gazetteer, targetTypeMap);
 
-  const allRefs = opts.sourceIdFilter
-    ? (await engine.listAllPageRefs()).filter((r) => r.source_id === opts.sourceIdFilter)
-    : await engine.listAllPageRefs();
+  const active = await activeSourceIds(engine);
+  const allRefs = (await engine.listAllPageRefs())
+    .filter(r => active.has(r.source_id) && (!opts.sourceIdFilter || r.source_id === opts.sourceIdFilter));
 
   let processed = 0;
   let created = 0;
@@ -254,14 +259,29 @@ export async function extractNerLinks(
   const BATCH_SIZE = 500;
   const sinceMs = opts.since ? new Date(opts.since).getTime() : null;
 
+  let lost = 0;
+  let linkError: string | undefined;
+  /** A batch is one statement, so one refused row undoes the others: it is written again in halves until that row stands alone. */
+  async function write(rows: LinkBatchInput[]): Promise<void> {
+    try {
+      created += await engine.addLinksBatch(rows); // gbrain-allow-direct-insert: extract-ner — typed NER link write
+    } catch (error) {
+      const code = String((error as { code?: unknown } | null)?.code ?? '');
+      if (rows.length > 1 && /^2[23]/.test(code)) {
+        const half = Math.ceil(rows.length / 2);
+        await write(rows.slice(0, half));
+        await write(rows.slice(half));
+      } else if (code !== '23503') { // a page purged while the pass ran is owed no link
+        lost += rows.length;
+        linkError ??= error instanceof Error ? error.message : String(error);
+      }
+    }
+  }
+
   async function flush() {
     if (batch.length === 0) return;
     if (!dryRun) {
-      try {
-        created += await engine.addLinksBatch(batch); // gbrain-allow-direct-insert: extract-ner — typed NER link write
-      } catch {
-        // batch error: drop; the per-page progress continues
-      }
+      await write(batch);
     } else {
       created += batch.length;
     }
@@ -311,6 +331,7 @@ export async function extractNerLinks(
     if (mentions.length === 0) continue;
 
     const ordered = [...mentions].sort((a, b) => a.offset - b.offset);
+    const closed = closedRanges(body);
     const budget = new PageRegexBudget();
     const seenOrgNames: string[] = [];
     let prevEnd = 0;
@@ -362,6 +383,7 @@ export async function extractNerLinks(
           context: m.name,
           from_source_id: source_id,
           to_source_id: m.source_id,
+          origin_field: closedMarkAt(closed, m.offset), // its verb is read beside the mention
         });
         if (batch.length >= BATCH_SIZE) await flush();
       }
@@ -379,6 +401,7 @@ export async function extractNerLinks(
     created,
     pack_unavailable: false,
     ...(skippedSegmented > 0 ? { skipped_segmented: skippedSegmented } : {}),
+    ...(lost > 0 ? { links_lost: lost, link_error: linkError } : {}),
   };
 }
 

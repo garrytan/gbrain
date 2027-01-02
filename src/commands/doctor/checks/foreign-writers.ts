@@ -9,7 +9,7 @@
  *   pull --rebase picks, am) are looked up by their new sha. Other ref moves (update-ref after commit-tree) read the
  *   old..new range: a single-parent commit whose committer time is within 10 minutes of the entry is a candidate; a range
  *   that cannot be read is reported unknown. Merges, fast-forwards, pulls, resets, checkouts, branch moves and clones
- *   are excluded.
+ *   are excluded, and so are the Rust engine's saves (`gbrain: saves`).
  * - Reflog entries older than the ledger's start (or its oldest retained line after rotation) are uncovered, never
  *   foreign. A commit matching an open intent (parent = head_before, message digest, within 60 s) is unconfirmed: a
  *   warn, never written back.
@@ -76,6 +76,8 @@ const canonical = (path: string) => { try { return realpathSync(path); } catch {
 /** Porcelain creation kind of a reflog message; 'excluded' for moves that create nothing locally; 'other' for the rest. */
 export function classifyReflogMessage(message: string): ForeignKind | 'excluded' | 'other' {
   if (/^commit \(merge\)/.test(message)) return 'excluded';
+  // The Rust engine's own saves. It keeps no commit ledger.
+  if (message === 'gbrain: saves') return 'excluded';
   if (/^commit \(amend\):/.test(message)) return 'amend';
   if (/^commit( \(initial\))?:/.test(message)) return 'plain';
   if (/^commit \([^)]*\):/.test(message)) return 'rewrite';
@@ -129,18 +131,22 @@ function checkoutOf(repo: Repo, gitDir: string | null): string {
 
 async function repositories(engine: BrainEngine): Promise<{ repos: Repo[]; skipped: string[] }> {
   const roots = new Map<string, string[]>(await sourceRoots(engine));
+  const configuredRoots = new Set(roots.keys());
   const ownHostRoots = new Set<string>();
   const foreignHostRoots = new Set<string>();
   const boundSources = new Set<string>();
+  /** #14819: this host's worktrees no source writes to any more (retired, or bound to no source of a brain that binds its sources). */
+  const idleRoots = new Set<string>();
   try {
     const hostId = existingHostIdFor(engine);
     const sql = hostId
-      ? `SELECT (h.host_id = $1::uuid) AS is_self, h.local_path, s.source_id FROM persistence_host_bindings h LEFT JOIN persistence_source_bindings s ON s.worktree_id=h.worktree_id WHERE h.local_path IS NOT NULL ORDER BY h.local_path`
-      : `SELECT false AS is_self, h.local_path, s.source_id FROM persistence_host_bindings h LEFT JOIN persistence_source_bindings s ON s.worktree_id=h.worktree_id WHERE h.local_path IS NOT NULL ORDER BY h.local_path`;
-    for (const row of await engine.executeRaw<{ is_self: boolean; local_path: string; source_id: string | null }>(sql, hostId ? [hostId] : [])) {
-      if (row.source_id) boundSources.add(row.source_id);
+      ? `SELECT (h.host_id = $1::uuid) AS is_self, h.local_path, s.source_id, w.state='retired' AS retired FROM persistence_host_bindings h JOIN persistence_worktrees w ON w.id=h.worktree_id LEFT JOIN persistence_source_bindings s ON s.worktree_id=h.worktree_id WHERE h.local_path IS NOT NULL ORDER BY h.local_path`
+      : `SELECT false AS is_self, h.local_path, s.source_id, w.state='retired' AS retired FROM persistence_host_bindings h JOIN persistence_worktrees w ON w.id=h.worktree_id LEFT JOIN persistence_source_bindings s ON s.worktree_id=h.worktree_id WHERE h.local_path IS NOT NULL ORDER BY h.local_path`;
+    const rows = await engine.executeRaw<{ is_self: boolean; local_path: string; source_id: string | null; retired: boolean }>(sql, hostId ? [hostId] : []);
+    for (const row of rows) if (row.source_id) boundSources.add(row.source_id);
+    for (const row of rows) {
       if (row.is_self) {
-        ownHostRoots.add(row.local_path);
+        (!configuredRoots.has(row.local_path) && (row.retired || (!row.source_id && boundSources.size > 0)) ? idleRoots : ownHostRoots).add(row.local_path);
         const ids = roots.get(row.local_path) ?? [];
         if (row.source_id && !ids.includes(row.source_id)) ids.push(row.source_id);
         roots.set(row.local_path, ids);
@@ -155,7 +161,7 @@ async function repositories(engine: BrainEngine): Promise<{ repos: Repo[]; skipp
   for (const [root, ids] of [...roots].slice(0, MAX_ROOTS)) {
     if (!existsSync(root)) {
       const boundElsewhere = !ownHostRoots.has(root) && (
-        foreignHostRoots.has(root) || (ids.length > 0 && ids.every(id => boundSources.has(id)))
+        foreignHostRoots.has(root) || (ids.length > 0 ? ids.every(id => boundSources.has(id)) : idleRoots.has(root))
       );
       if (!boundElsewhere) skipped.push(`${root} is missing or inaccessible`);
       continue;

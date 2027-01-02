@@ -1,8 +1,12 @@
-import { join, resolve } from 'node:path';
+import { existsSync } from 'node:fs';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import type { BrainEngine } from './engine.ts';
+import { gitChildEnv } from './git-env.ts';
+import { HARDENED_GIT_ARGS } from './hardened-git.ts';
 import { resolveSourceLocalFilePath } from './markdown.ts';
 import { resolveSourceId } from './source-resolver.ts';
 import { ALL_SOURCES } from './source-id.ts';
+import { spawnSync } from './spawn.ts';
 import type { SlugRootMode } from './sync-anchor.ts';
 
 /** The restore request does not identify exactly one source and its repo. */
@@ -61,4 +65,36 @@ export function restoreFilePath(repo: string, slug: string, sourcePath: string |
   const recorded = resolveSourceLocalFilePath(repo, sourcePath, slug, slugRootMode);
   if (sourcePath && !recorded) throw new RestoreTargetError('The recorded restore file path is unsafe. Reconcile it before exporting.');
   return recorded ?? join(repo, slug + '.md');
+}
+
+/**
+ * Where a restore into the repository writes a missing page, relative to `repo`: `missing`, the file `restoreFilePath`
+ * looked for. An old row may record a bare file name for a page in a folder. `restoreFilePath` finds that file in the
+ * slug's folder too, so it goes there: at the repository root Git would track it.
+ */
+export function restoreWritePath(repo: string, slug: string, missing: string, slugRootMode: SlugRootMode): string {
+  const inRepo = (path: string) => relative(resolve(repo), resolve(path)).split(sep).join('/');
+  const path = inRepo(missing);
+  if (path.includes('/') || !slug.includes('/')) return path;
+  const inFolder = `${slug.slice(0, slug.lastIndexOf('/'))}/${path}`;
+  return inRepo(restoreFilePath(repo, slug, inFolder, Buffer.byteLength(inFolder), slugRootMode));
+}
+
+/**
+ * Which of `paths` (relative to `repo`) no commit takes along: those in no Git repository, and those `repo`'s own Git
+ * ignores and doesn't track. A path in a repository nested in `repo` isn't one of them, and none is when Git can't answer.
+ */
+export function pathsOutsideCommits(repo: string, paths: readonly string[]): Set<string> {
+  const root = resolve(repo), known = new Map<string, string | null>();
+  const gitRootOf = (dir: string): string | null => {
+    if (!known.has(dir)) known.set(dir, existsSync(join(dir, '.git')) ? dir : dirname(dir) === dir ? null : gitRootOf(dirname(dir)));
+    return known.get(dir)!;
+  };
+  const above = gitRootOf(root), roots = new Map(paths.map(path => [path, gitRootOf(dirname(resolve(root, path)))]));
+  const free = paths.filter(path => roots.get(path) === null);
+  const asked = above === null ? [] : paths.filter(path => roots.get(path) === above);
+  if (!asked.length) return new Set(free);
+  const { status, stdout } = spawnSync('git', [...HARDENED_GIT_ARGS, '-C', root, 'check-ignore', '-z', '--stdin'],
+    { input: asked.map(path => `${path}\0`).join(''), encoding: 'utf8', env: gitChildEnv(), timeout: 30_000, maxBuffer: 16 * 1024 * 1024 });
+  return new Set([...free, ...status === 0 ? stdout.split('\0').filter(Boolean) : []]);
 }

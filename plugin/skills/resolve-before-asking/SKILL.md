@@ -17,6 +17,9 @@ triggers:
   - "don't know who this is"
   - "to be filled by content analysis"
   - "placeholder on this page"
+  - "are these the same person"
+  - "which person do they mean"
+  - "check the notes before guessing"
 mutating: true
 writes_pages: true
 writes_to:
@@ -24,6 +27,8 @@ writes_to:
   - companies/
 when_to_use: "Use when the user asks: \"resolve before asking\", \"before asking the user\", \"unidentified contact\", \"unknown relationship\", \"should I ask who\"."
 ---
+
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
 
 # Resolve Before Asking — Exhaust the Brain Before Bothering the User
 

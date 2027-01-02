@@ -16,6 +16,8 @@ triggers:
   - "who am I"
   - "set up identity"
   - "change my agent's personality"
+  - "change how you talk to me"
+  - "update my communication preferences"
 tools:
   - shell
 mutating: true

@@ -6,7 +6,8 @@
  *
  * A lock wait stops at the schema lock timeout (`schema_lock_blocked`) long
  * before the 10-minute budget, so a timeout means the migration's own work took
- * that long. Three cases:
+ * that long. Four cases:
+ * - An online index build hit the pooled connection's own limit, which no budget changes: a direct connection.
  * - The run had no prelude for the migration and this release has one: rerun.
  * - Idle-in-transaction sessions were open: they may hold locks the work
  *   waited on row by row. They were sampled once and may be gone or unrelated,
@@ -16,7 +17,7 @@
  *   one run with a longer budget (its table locks are held that long).
  */
 import type { Action } from './agent-output.ts';
-import type { MigrationTimeoutRecord } from './migration-timeout.ts';
+import { DIRECT_CONNECTION_STEP, type MigrationTimeoutRecord } from './migration-timeout.ts';
 import { MIGRATION_PRELUDES } from './migration-preludes.ts';
 
 /** The one-run budget offered when a migration times out with no idle session seen. */
@@ -25,6 +26,14 @@ const LONG_BUDGET_MINUTES = 120;
 export function migrationTimeoutAdvice(record: MigrationTimeoutRecord, verify: { argv: string[] }): { message: string; fix: Action } {
   const which = `Migration v${record.version} (${record.name})`;
   const rerun = ['gbrain', 'apply-migrations', '--yes'];
+  if (record.index) {
+    return {
+      message: `${which} could not finish building ${record.index} within the time limit of the pooled database connection, which --statement-timeout does not change. ${DIRECT_CONNECTION_STEP}.`,
+      fix: { ask_user: true, argv: rerun, consent: [], actor: 'agent', requires_exclusive: false, verify,
+        why: `The build of ${record.index} grows with the table and ran on a pooled connection with its own limit; on a direct connection it has none, and it blocks no writes.`,
+        user_message: `Migration v${record.version} (${record.name}) builds an index that takes longer than the pooled database connection allows, so a plain rerun fails the same way. ${DIRECT_CONNECTION_STEP}. Writes go on during the build. Is that address set, and shall I run it?` },
+    };
+  }
   if (!record.batched && MIGRATION_PRELUDES.has(record.version)) {
     return {
       message: `${which} ran out of its statement budget in one transaction; this version runs its backfill in committed batches first, so run gbrain apply-migrations --yes.`,

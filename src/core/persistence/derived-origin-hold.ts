@@ -9,6 +9,7 @@
  * pruned. Rows are exempt from the op_checkpoints TTL sweep. No engine-sql imports, so `engine-sql/pages.ts` may import it.
  */
 import type { SqlEngine } from './model.ts';
+import { rowIdOfText } from '../engine-sql/text-row-id.ts';
 
 export const DERIVED_ORIGIN_PARK_OP = 'derived-origin-park';
 export const DERIVED_ORIGIN_PARKED_CODE = 'derived_origin_parked';
@@ -19,12 +20,12 @@ export const DERIVED_ORIGIN_PARKED_CODE = 'derived_origin_parked';
  */
 export interface DerivedOriginPark { source_id: string; slug: string; page_id: number; blocking_slug: string | null; code: string | null; reason: string; parked_at: string; held_request_id?: string; held_deleted_us?: string }
 
-/** The command that finishes an owner purge a park held: `gbrain delete` makes a new request_id, and an explicit purge writes the purge tombstones. */
-export const finishPurgeArgv = (sourceId: string, slug: string): string[] => ['gbrain', 'delete', slug, '--purge', '--source-id', sourceId];
+/** The command that starts finishing an owner purge a park held: it shows the page and prints the purge, which makes a new request_id and writes the purge tombstones. */
+export const finishPurgeArgv = (sourceId: string, slug: string): string[] => ['gbrain', 'delete', slug, '--purge', '--source-id', sourceId, '--dry-run'];
 
 /** The receipt clause of a held owner purge, after its condition ("Once ..., "): the command that finishes it, as a new request. */
 export function finishPurgeNote(sourceId: string, slug: string, requestId: string): string {
-  return `finish this purge with ${finishPurgeArgv(sourceId, slug).join(' ')} as a new request (not a replay of request_id ${requestId}): it writes the purge tombstones, which the automatic purge that otherwise removes the page does not.`;
+  return `finish this purge with the command that ${finishPurgeArgv(sourceId, slug).join(' ')} prints, as a new request (not a replay of request_id ${requestId}): it writes the purge tombstones, which the automatic purge that otherwise removes the page does not.`;
 }
 
 /** SQL predicate for a purge scan over `pages` aliased `alias`: the page is not a parked origin. */
@@ -51,7 +52,7 @@ export const OWED_PURGE_OP = 'owed-page-purge';
 export interface OwedPurge { source_id: string; page_id: number; deleted_us: string; request_id: string }
 
 const DELETED_US = (alias: string) => `floor(extract(epoch FROM ${alias}.deleted_at)*1000000)::bigint::text`;
-const OWED_TOMBSTONE = `EXISTS (SELECT 1 FROM pages p WHERE p.id::text = o.fingerprint AND p.deleted_at IS NOT NULL AND ${DELETED_US('p')} = o.completed_keys->0->>'deleted_us')`;
+const OWED_TOMBSTONE = `EXISTS (SELECT 1 FROM pages p WHERE p.id = ${rowIdOfText('o.fingerprint')} AND p.deleted_at IS NOT NULL AND ${DELETED_US('p')} = o.completed_keys->0->>'deleted_us')`;
 
 /**
  * Records that the owner's purge `requestId` is owed for page `pageId`'s current tombstone; a page that is not a tombstone
@@ -72,7 +73,7 @@ export async function recordOwedPurge(engine: SqlEngine, pageId: number, request
 /** Drops the owner purge a park holds once its page's tombstone is not the one the hold was recorded for (restored, deleted again). */
 export async function releaseStaleHolds(engine: SqlEngine): Promise<void> {
   await engine.executeRaw(`UPDATE op_checkpoints o SET updated_at=now(), completed_keys=jsonb_build_array((o.completed_keys->0) - 'held_request_id' - 'held_deleted_us')
-    FROM pages p WHERE o.op=$1 AND o.fingerprint=p.id::text AND (o.completed_keys->0) ? 'held_deleted_us'
+    FROM pages p WHERE o.op=$1 AND p.id=${rowIdOfText('o.fingerprint')} AND (o.completed_keys->0) ? 'held_deleted_us'
       AND (p.deleted_at IS NULL OR ${DELETED_US('p')} <> o.completed_keys->0->>'held_deleted_us')`, [DERIVED_ORIGIN_PARK_OP]);
 }
 
@@ -99,7 +100,7 @@ export async function clearDerivedOriginParks(engine: SqlEngine, pageIds: readon
   await engine.executeRaw('DELETE FROM op_checkpoints WHERE op=$1 AND fingerprint = ANY($2::text[])', [DERIVED_ORIGIN_PARK_OP, pageIds.map(String)]);
 }
 
-const TOMBSTONE = 'EXISTS (SELECT 1 FROM pages p WHERE p.id::text = o.fingerprint AND p.deleted_at IS NOT NULL)';
+const TOMBSTONE = `EXISTS (SELECT 1 FROM pages p WHERE p.id = ${rowIdOfText('o.fingerprint')} AND p.deleted_at IS NOT NULL)`;
 
 /** Drops the parks of pages that were restored or purged. */
 export async function pruneDerivedOriginParks(engine: SqlEngine): Promise<void> {

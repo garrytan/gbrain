@@ -8,11 +8,12 @@
  * force-pushes. A brain with no Git checkout reports no_repo and exits 0.
  *
  * Exit: 0 when every checkout is level (or has nothing to reconcile), 1 when one needs the user (a conflict, a
- * secret, a rewritten upstream, durability off), 4 when one failed in a way a retry can fix (network, a busy lock).
+ * secret, a rewritten upstream, durability off, a file only this machine has at an incoming path), 4 when one failed in a way a retry can fix (network, a busy lock).
  */
 import type { BrainEngine } from '../core/engine.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
-import { reconcileCheckout, fetchLevel, gitReader, withReconcileLock, type CheckoutReconcileStatus } from '../core/git/reconcile.ts';
+import { assertNotRefused, reconcileCheckout, fetchLevel, gitReader, withReconcileLock, type CheckoutReconcile, type CheckoutReconcileStatus } from '../core/git/reconcile.ts';
+import { blockedNextStep } from '../core/git/fast-forward.ts';
 import { CRASH_SIGNALS } from '../core/git/git-run.ts';
 import { isTruthy } from '../core/connectors/config-keys.ts';
 import { existsSync, realpathSync } from 'node:fs';
@@ -35,13 +36,16 @@ export type SourceReconcileStatus = CheckoutReconcileStatus | 'needs_user' | 'fa
 
 export interface SourceReconcile {
   sources: string[]; root: string; managed: boolean; status: SourceReconcileStatus; ahead: number; behind: number;
+  blocked_files?: CheckoutReconcile['blocked_files'];
   sha?: string; integrated?: number; reason?: string; refresh_id?: string | null;
   /** GST-2250: the sources with `sources.auto_reconcile.source.<id>` false, whose local commits are never published here. */
   publish_off?: string[];
   error?: { code: string; message: string; suggestion?: string; fix?: unknown };
 }
 
-export interface ReconcileOptions { sourceIds?: string[]; dryRun?: boolean; waitMs?: number; sleep?: (ms: number) => Promise<void>; childTimeoutMs?: number }
+export interface ReconcileOptions { sourceIds?: string[]; dryRun?: boolean; waitMs?: number; sleep?: (ms: number) => Promise<void>; childTimeoutMs?: number; fetchTimeoutMs?: number;
+  /** Autopilot's runs: commits the user's own Git hook refused wait for the user. */
+  unattended?: boolean }
 
 /** A git command stopped by its output limit or by a git crash stops the same way on a retry, so it goes to the user like the advice says. */
 function stoppedForGood(error: OperationError): boolean {
@@ -62,10 +66,11 @@ function groupRefusal(error: unknown, failure: ClassifiedItemFailure): Pick<Sour
 }
 
 async function reconcileManaged(engine: BrainEngine, sourceId: string, root: string, publish: boolean, opts: ReconcileOptions, unpublishedReason: string): Promise<Omit<SourceReconcile, 'sources' | 'root' | 'managed'>> {
-  const level = await fetchLevel(root, gitReader(root));
+  const level = await fetchLevel(root, gitReader(root), opts.fetchTimeoutMs);
   if (!level) return { status: 'no_upstream', ahead: 0, behind: 0 };
   if (!level.ahead && !level.behind) return { status: 'in_sync', ahead: 0, behind: 0, sha: level.target };
   if (level.ahead && !publish) return { status: 'unpublished', ahead: level.ahead, behind: level.behind, sha: level.target, reason: unpublishedReason };
+  if (level.ahead && opts.unattended) assertNotRefused(root, level.head);
   if (opts.dryRun) return { status: level.ahead ? 'published' : 'fast_forwarded', ahead: level.ahead, behind: level.behind, sha: level.target, reason: 'dry run: nothing changed' };
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)));
   const deadline = Date.now() + (opts.waitMs ?? 300_000);
@@ -125,7 +130,7 @@ export async function reconcileSources(engine: BrainEngine, opts: ReconcileOptio
       const result = group.managed
         ? await withReconcileLock(group.root, opts.waitMs ?? 300_000, () => reconcileManaged(engine, group.sources[0], group.root, publish, opts,
           optedOut.length ? offReason : `automatic publishing is off (${REFRESH_PUBLISH_DIVERGED_KEY} false)`))
-        : await reconcileCheckout(group.root, { dryRun: opts.dryRun, publish, ...(opts.waitMs !== undefined ? { waitMs: opts.waitMs } : {}), ...(opts.childTimeoutMs ? { childTimeoutMs: opts.childTimeoutMs } : {}),
+        : await reconcileCheckout(group.root, { dryRun: opts.dryRun, publish, ...(opts.unattended ? { unattended: true } : {}), ...(opts.waitMs !== undefined ? { waitMs: opts.waitMs } : {}), ...(opts.childTimeoutMs ? { childTimeoutMs: opts.childTimeoutMs } : {}), ...(opts.fetchTimeoutMs ? { fetchTimeoutMs: opts.fetchTimeoutMs } : {}),
           ...(optedOut.length ? { unpublishedReason: offReason } : publishSetting === null && !cloned ? { unpublishedReason: `gbrain sources add --url did not clone this checkout for the source, or the source folder is not the repository root; publish it with gbrain git commit-push --push-only --scan-secrets --path ${group.root}, or set ${REFRESH_PUBLISH_DIVERGED_KEY} true to publish such checkouts automatically` } : {}) });
       out.push({ ...entry, ...result, ...off });
     } catch (error) {
@@ -155,14 +160,14 @@ export function parseReconcileArgs(args: string[]): { json: boolean; options: Re
   return { json: args.includes('--json'), options: { sourceIds, dryRun: args.includes('--dry-run'), ...(waitMs !== undefined ? { waitMs } : {}) } };
 }
 
-function line(r: SourceReconcile): string {
+export function reconcileLine(r: SourceReconcile): string {
   const who = r.sources.length ? `${r.sources.join(', ')} (${r.root})` : 'this brain';
   const counts = r.ahead || r.behind ? ` [${r.ahead} ahead, ${r.behind} behind]` : '';
   switch (r.status) {
     case 'in_sync': return `${who}: in sync with its upstream`;
     case 'published': return `${who}: published local commits${r.integrated ? ` merged with ${r.integrated} upstream commit(s)` : ''}${counts}${r.reason ? ` (${r.reason})` : ''}`;
     case 'fast_forwarded': return `${who}: brought up to its upstream${counts}${r.reason ? ` (${r.reason})` : ''}`;
-    case 'lagging': return `${who}: published, but the checkout did not advance: ${r.reason ?? 'local edits block it'}`;
+    case 'lagging': return `${who}: ${r.ahead ? 'published, but ' : ''}the checkout did not advance: ${r.reason ?? 'local edits block it'}${r.blocked_files?.local_only.length ? `. ${blockedNextStep(r.blocked_files)}` : ''}`;
     case 'unpublished': return `${who}: ${r.ahead} local commit(s) left unpublished: ${r.reason}${counts}`;
     case 'no_repo': return `${who}: no Git checkout, nothing to reconcile`;
     case 'no_upstream': return `${who}: the branch has no upstream, nothing to reconcile`;
@@ -174,8 +179,8 @@ export async function runSourcesReconcile(engine: BrainEngine, args: string[]): 
   if (args.includes('--help') || args.includes('-h')) { console.log(USAGE); return; }
   const { json, options } = parseReconcileArgs(args);
   const results = await reconcileSources(engine, options);
-  const exit = results.some(r => r.status === 'needs_user') ? 1 : results.some(r => r.status === 'failed') ? 4 : 0;
+  const exit = results.some(r => r.status === 'needs_user' || r.blocked_files?.local_only.length) ? 1 : results.some(r => r.status === 'failed') ? 4 : 0;
   if (json) console.log(JSON.stringify({ results, exit }, null, 2));
-  else for (const r of results) console.log(`${line(r)}${r.publish_off && r.status !== 'unpublished' ? ` (automatic publishing is off for ${r.publish_off.join(', ')})` : ''}`);
+  else for (const r of results) console.log(`${reconcileLine(r)}${r.publish_off && r.status !== 'unpublished' ? ` (automatic publishing is off for ${r.publish_off.join(', ')})` : ''}`);
   if (exit) setCliExitVerdict(exit);
 }

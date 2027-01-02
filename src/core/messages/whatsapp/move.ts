@@ -1,12 +1,11 @@
 /**
- * Takes over from another program that read WhatsApp with Baileys: its login (a folder of `useMultiFileAuthState`), its
- * record of what it sent, and the messages it wrote down, one JSON object per line. That program has to be stopped first, and its copy of the login
+ * Takes over from another program that read WhatsApp with Baileys: its login (a folder of `useMultiFileAuthState`) and
+ * the messages it wrote down, one JSON object per line. That program has to be stopped first, and its copy of the login
  * must not be used again once ours has connected: WhatsApp would end the link.
  */
-import { readdirSync, readFileSync } from 'node:fs';
+import { readdirSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { JsonLines } from '../json-lines.ts';
-import { NEW_GROUP, Outbox, type Earlier } from '../outbox.ts';
 import { holdLock, messagesDir, openQueue, type MessageQueue } from '../queue.ts';
 import { makeDirectory } from './directory.ts';
 import { accountOf, linkedTo, WhatsAppLogin, type BaileysLogin, type Creds } from './login.ts';
@@ -17,41 +16,10 @@ export interface BaileysFolder extends BaileysLogin {
 }
 const TYPES = ['pre-key', 'session', 'sender-key', 'sender-key-memory', 'app-state-sync-key', 'app-state-sync-version', 'lid-mapping', 'device-list', 'tctoken', 'identity-key', 'message-secret'];
 
-type Sent = { jid?: unknown; text?: unknown; name?: unknown; members?: unknown; at: string; state: string; id?: string };
-const NOT_CONFIRMED = 'The program before gbrain sent this without a confirmation from WhatsApp. Look at the chat before you send it again.';
-const ENDS: Record<string, Pick<Earlier, 'state' | 'message'>> = {
-  sending: { state: 'unknown', message: NOT_CONFIRMED }, submitted: { state: 'unknown', message: NOT_CONFIRMED },
-  error: { state: 'failed', message: 'WhatsApp refused the message, before gbrain took over.' },
-  sent: { state: 'sent', message: null },
-  delivered: { state: 'sent', message: 'Sent and delivered, before gbrain took over.' },
-  read: { state: 'sent', message: 'Sent and read, before gbrain took over.' },
-};
-
-const GROUP_ENDS: typeof ENDS = {
-  creating: { state: 'unknown', message: 'The program before gbrain began to create this group. Look in WhatsApp before you try again.' },
-  created: { state: 'sent', message: null },
-};
-
-/** What the other program sent and which groups it created, by the ID it used for each. */
-export function readSent(path: string): Earlier[] {
-  const text = (value: unknown): value is string => typeof value === 'string';
-  return Object.entries(JSON.parse(readFileSync(path, 'utf8')) as Record<string, Sent>).map(([id, row]) => {
-    const base = { id, wireId: row.id ?? null, at: Date.parse(row.at) };
-    if (!Number.isNaN(base.at)) {
-      if (text(row.text) && text(row.jid) && Object.hasOwn(ENDS, row.state)) return { ...base, chat: row.jid, text: row.text, members: null, ...ENDS[row.state]! };
-      if (row.text === undefined && Object.hasOwn(GROUP_ENDS, row.state) && text(row.name) && Array.isArray(row.members) && row.members.every(text) && (text(row.jid) || row.state === 'creating')) {
-        return { ...base, chat: text(row.jid) ? row.jid : NEW_GROUP, text: row.name, members: row.members, ...GROUP_ENDS[row.state]! };
-      }
-    }
-    throw new Error(`The record of sent messages has an entry gbrain can't read ("${id}"), so nothing was moved.`);
-  });
-}
-
 /**
- * Copies a login with the record of what was sent through it, compares every record, and only then turns collecting on.
- * The folder is only read.
+ * Copies a login, compares every record, and only then turns collecting on. The folder is only read.
  */
-export async function moveLogin(folder: string, root: string | undefined, key: Uint8Array, baileys: BaileysFolder, sent: readonly Earlier[] = []): Promise<{ records: number }> {
+export async function moveLogin(folder: string, root: string | undefined, key: Uint8Array, baileys: BaileysFolder): Promise<{ records: number }> {
   const files = readdirSync(folder).filter(name => name.endsWith('.json'));
   if (!files.includes('creds.json')) throw new Error('The folder holds no WhatsApp login.');
   const lock = holdLock(messagesDir('whatsapp', root), 'collector');
@@ -77,7 +45,6 @@ export async function moveLogin(folder: string, root: string | undefined, key: U
       const moved = new Map([...login.records()].map(r => [`${r.type}/${r.id}`, text(r.value)]));
       if (!isDeepStrictEqual(moved, wanted)) throw new Error('The copy of the login is not the same as the original, so nothing was moved.');
       linkedTo(queue, state.creds.me!.id);
-      new Outbox(queue).takeOver(sent);
     });
     return { records: records.length };
   } finally { queue.close(); lock.close(); }
@@ -89,27 +56,57 @@ type Line = { kind: 'name'; jid: string; name: string } | { kind: 'lid'; lid: st
 const plain = (id: string | null | undefined): string => (id ?? '').replace(/[:_]\d+(?=@)/, '');
 const wire = { jidNormalizedUser: plain, toNumber: Number, normalizeMessageContent: (m: unknown) => m } as unknown as BaileysRead;
 
+/** The lines of the files, one after the other; `damaged` gets the place of each that nobody can read. */
+async function* linesOf(paths: readonly string[], damaged: Set<string>): AsyncGenerator<Line> {
+  for (const path of paths) {
+    const lines = new JsonLines();
+    let n = 0;
+    for await (const chunk of Bun.file(path).stream()) {
+      for (const line of lines.push(chunk)) {
+        n++;
+        let row: Line;
+        try { row = JSON.parse(line) as Line; } catch { damaged.add(`${path}:${n}`); continue; }
+        yield row;
+      }
+    }
+    if (lines.pendingBytes) damaged.add(`${path}:${n + 1}`);
+  }
+}
+
+export interface ComparedDay { day: string; theirs: number; ours: number; onlyTheirs: number; onlyOurs: number }
+
+/**
+ * Compares what another program wrote down with what is in the queue, by WhatsApp's own ID of each message and only
+ * counting: per UTC day from `since` on, how many messages each has and how many only one of them has. Changes nothing.
+ * An edit, a deletion or a reaction is a message of its own here; `onlyOurs` counts those too.
+ */
+export async function compareRaw(paths: readonly string[], queue: MessageQueue, since: string): Promise<{ days: ComparedDay[]; damaged: string[] }> {
+  const damaged = new Set<string>();
+  const theirs = new Map<string, string>();
+  for await (const line of linesOf(paths, damaged)) if (!line.kind) theirs.set(line.id, new Date(line.ts * 1000).toISOString());
+  const ours = new Map<string, string>();
+  for (const { key, sent_at } of queue.db.query<{ key: string; sent_at: string }, []>('SELECT key,sent_at FROM messages').iterate()) ours.set((JSON.parse(key) as string[])[2]!, sent_at);
+  const days = new Map<string, ComparedDay>();
+  const count = (all: ReadonlyMap<string, string>, others: ReadonlyMap<string, string>, has: 'theirs' | 'ours', only: 'onlyTheirs' | 'onlyOurs') => {
+    for (const [id, at] of all) {
+      if (at < since) continue;
+      const day = days.get(at.slice(0, 10)) ?? { day: at.slice(0, 10), theirs: 0, ours: 0, onlyTheirs: 0, onlyOurs: 0 };
+      days.set(day.day, day);
+      day[has]++;
+      if (!others.has(id)) day[only]++;
+    }
+  };
+  count(theirs, ours, 'theirs', 'onlyTheirs');
+  count(ours, theirs, 'ours', 'onlyOurs');
+  return { days: [...days.values()].sort((a, b) => (a.day < b.day ? -1 : 1)), damaged: [...damaged] };
+}
+
 /** Puts the messages of the files into the queue; running it again adds nothing twice. `damaged` names the lines nobody can read. */
 export async function importRaw(paths: readonly string[], queue: MessageQueue): Promise<{ lines: number; added: number; damaged: string[] }> {
   const damaged = new Set<string>();
   const directory = makeDirectory(queue);
-  const read = async function* (): AsyncGenerator<Line> {
-    for (const path of paths) {
-      const lines = new JsonLines();
-      let n = 0;
-      for await (const chunk of Bun.file(path).stream()) {
-        for (const line of lines.push(chunk)) {
-          n++;
-          let row: Line;
-          try { row = JSON.parse(line) as Line; } catch { damaged.add(`${path}:${n}`); continue; }
-          yield row;
-        }
-      }
-      if (lines.pendingBytes) damaged.add(`${path}:${n + 1}`);
-    }
-  };
   // Who is who first, so that no chat is split between two IDs.
-  for await (const line of read()) {
+  for await (const line of linesOf(paths, damaged)) {
     if (line.kind === 'name' && line.name) directory.rename(plain(line.jid), line.name, true);
     if (line.kind === 'lid') directory.same(plain(line.lid), plain(line.pn));
     if (!line.kind) for (const pair of [[line.jid, line.alt], [line.who, line.whoAlt]]) samePeople(plain(pair[0]), plain(pair[1]), directory);
@@ -119,7 +116,7 @@ export async function importRaw(paths: readonly string[], queue: MessageQueue): 
   }
   let lines = 0;
   let added = 0;
-  for await (const line of read()) {
+  for await (const line of linesOf(paths, damaged)) {
     if (line.kind) continue;
     lines++;
     const messages = await toMessages({ key: { id: line.id, remoteJid: line.jid, remoteJidAlt: line.alt, fromMe: line.fromMe, participant: line.who, participantAlt: line.whoAlt },

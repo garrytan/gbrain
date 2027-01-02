@@ -54,7 +54,6 @@ import { relowerClaimedRows, runTrustBackfill } from '../src/core/trust/backfill
 import { CHRONICLE_CAPTURED_VIA } from '../src/core/trust/channel.ts';
 import { liftClaimedSources, recordSourceClaims } from '../src/core/trust/claim.ts';
 import { WRITE_GATE_SCAN_BASELINE_KEY } from '../src/core/write-gate-schema.ts';
-import { WRITE_MAP } from '../src/shadow/write-map.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { durableGitRepo, gitAsync } from './helpers/git-publication.ts';
 import { managedBrain, settleManagedGitEffects, type ManagedBrain } from './helpers/managed-brain.ts';
@@ -911,12 +910,7 @@ for (const backend of testBackends()) {
       }
     }, 120_000);
 
-    test('trust backfill/relower on renamed untrusted depth and shadow WRITE_MAP.updateSlug', async () => {
-      // 1. Shadow WRITE_MAP.updateSlug covers chronicle_page_state and derived_generations
-      expect(WRITE_MAP.updateSlug.tables).toEqual(expect.arrayContaining(['chronicle_page_state', 'derived_generations']));
-      const planTargets = WRITE_MAP.updateSlug.plan?.(['meetings/old', 'meetings/new', { sourceId: 'default' }]) ?? [];
-      expect(planTargets.map(t => t.relation)).toEqual(expect.arrayContaining(['chronicle_page_state', 'derived_generations']));
-
+    test('trust backfill/relower on renamed untrusted depth', async () => {
       const { engine, close } = await openClassicBrain(backend);
       try {
         // 2. Trust backfill + --relower cap Life Chronicle events at their renamed untrusted depth page (even after decoy reuse!)

@@ -183,6 +183,68 @@ keeps one connection warm and lets the rest close
 (`test/postgres-driver-idle-lifo.test.ts`,
 `test/e2e/postgres-driver-idle-lifo-postgres.test.ts`).
 
+A busy pool shares its connections between statements and claims (`sql.begin`,
+`sql.reserve`), and routes around a slow statement (#12122, #12134). Stock
+postgres.js pipelines each new statement behind the busy connections in turn,
+while a claim waits for a connection with nothing in flight. Under steady reads
+over a real network no connection ever empties, so a transaction never starts,
+and a statement running for seconds keeps collecting its full share of new ones.
+With the patch:
+
+- Statements and claims leave the pool's queue in order of arrival, as in stock. A
+  statement is pipelined past a waiting claim only behind a busy connection.
+- Each waiting claim moves one connection from `busy` to `draining`, where it takes
+  nothing new, answers what it has and reaches `onopen` like any other. It is the
+  connection with the fewest statements waiting that has not stalled. Being in that
+  queue is the only record, so a cancelled claim or a closed connection leaves
+  nothing to clear. `sql.pool.full` counts these connections too.
+- A new statement goes behind the connection with the fewest waiting, and not one
+  that has stalled: its current statement has run for 250 ms more than the pool's
+  quickest answer, which stands for the network round trip. Statements already sent
+  stay where they are.
+- A held connection's owner may be waiting on a statement from the pool. So while
+  one is held, the last connection taking statements is not drained, and a
+  statement goes to a draining or a stalled connection when no other is left.
+
+Limits: with only one connection left that is neither held nor stalled, a claim
+waits for as long as statements keep arriving. A pool of one connection
+keeps stock's routing, because its user may have opened a transaction with a plain
+`BEGIN`; a claim there waits for a gap. A pool with `max_pipeline: 0` never has a
+connection in `busy`, so none of this applies to it
+(`test/postgres-driver-pool-fairness.test.ts`,
+`test/e2e/postgres-driver-pool-fairness-postgres.test.ts`).
+
+A server that can't be reached ends its statements within a known time (#13838,
+#6801). Stock postgres.js gives every statement a dial of its own, each with the
+full `connect_timeout` behind a pause that grows to 20 s, so one call of several
+statements hung for minutes. With the patch:
+
+- A failed dial starts an outage for that address, which all pools of the process
+  share. One dial at a time then looks for the server and the statements wait for
+  it. For the first 2 s they stay through refused dials, so a quick restart is
+  ridden out. After that they get the dial's error, or wait 2 s at most. None of
+  them was sent. The first dial that gets through ends the outage, and the others
+  who waited then get a dial each. Whoever waits always has a dial or a timer.
+- A pool whose own first dial hasn't failed always dials for itself.
+- The pause between dials grows to 1 s, not 20.
+- `silence_timeout` (seconds, off by default; GBrain uses 5): when a statement has
+  been answered with nothing for that long, the driver asks whether the server
+  answers a new connection at all. Two misses in a row, about 13 s in total, give
+  the connection up as `CONNECTION_STUCK` with `reason: 'unreachable'`. A slow
+  statement on a server that answers keeps running, and so does one whose
+  operation declared a longer `statement_timeout`.
+- Something that accepts connections and closes each one is dialed three times,
+  not without an end.
+- `end({ timeout })` doesn't wait for a server that is out of reach.
+- `Postgres.onquery` lets a caller learn whether a statement it issued was ever
+  sent, which decides between "nothing was saved" and "it isn't known"
+  (`src/core/call-reach.ts`).
+- Every error the driver raises, or gets from its sockets, carries the symbol
+  `gbrain.ofDatabase`, so that GBrain can tell a lost database from a lost model
+  or service by where the error came from and not by its words.
+
+(`test/outage-calls-end-13838.test.ts`)
+
 ## Reproduce and update
 
 Run `bash vendor/update-postgres.sh --check` to download the pinned upstream
@@ -219,7 +281,7 @@ For post-quantum transport and authentication hardening (GST-5004), the patch al
 With a disposable test-shaped database, run:
 
 ```sh
-GBRAIN_TEST_ALLOW_DATABASE_URL=1 GBRAIN_TEST_PACKAGE_SMOKE=1 \
+GBRAIN_TEST_ALLOW_DATABASE_URL=1 \
   DATABASE_URL="$DISPOSABLE_TEST_DATABASE_URL" \
   bun test test/e2e/postgres-driver-install.test.ts
 ```

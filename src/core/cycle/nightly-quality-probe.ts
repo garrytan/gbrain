@@ -24,6 +24,7 @@
  * handles missing-provider cases).
  */
 
+import { switchWord } from '../config-switches.ts';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -140,7 +141,7 @@ export function resolveProbeEnabled(
   dbVal: string | null | undefined,
   fileVal: unknown,
 ): boolean {
-  if (dbVal != null) return dbVal === 'true';
+  if (dbVal != null) return switchWord('autopilot.nightly_quality_probe.enabled', dbVal) === true;
   return fileVal === true;
 }
 

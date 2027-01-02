@@ -1,14 +1,7 @@
 ---
 name: two-tier-extraction
 version: 1.0.0
-description: |
-  Tiered LLM extraction pattern for large corpus processing (email archives,
-  document dumps, transcript libraries). A utility-tier model triages and
-  classifies at speed; the reasoning tier does the default deep read; the
-  deep tier is the escalation for the highest-value content. Prevents
-  spending deep-tier money on noise while ensuring the important content
-  gets the best eyes. Anything the user excluded is filtered out before any
-  LLM call.
+description: 'Read a large archive at lower cost: a cheap model sorts, better models read what matters. Use to pick model tiers for bulk extraction of email, documents or transcripts.'
 triggers:
   - "two-tier extraction"
   - "triage then deep read"
@@ -27,6 +20,8 @@ writes_to:
   - sources/
 when_to_use: "Use when the user asks: \"two-tier extraction\", \"triage then deep read\", \"smart model routing\", \"cheap triage expensive analysis\", \"model escalation pattern\"."
 ---
+
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
 
 # Two-Tier Extraction
 

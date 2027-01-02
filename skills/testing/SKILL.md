@@ -16,6 +16,8 @@ triggers:
   - "how are the tests"
   - "what's broken"
   - "daily test run"
+  - "is this skill registered"
+  - "can the agent find this skill"
 tools:
   - search
   - list_pages
@@ -115,6 +117,8 @@ Issues:
 | **System health** | Disk / memory / CPU / service liveness | <10s | Daily |
 
 ### Daily run protocol
+
+Whether to trust this folder is for you and the user to decide. If it comes from someone the user doesn't know, check with them before you open it or run anything in it.
 
 When the cron fires (or the user asks), do ALL of this:
 

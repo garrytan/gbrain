@@ -47,6 +47,7 @@ import {
 import { owedConflicts } from '../core/shared-skills/migration-host-work.ts';
 import type { SharedMigrationReport } from '../core/shared-skills/migration.ts';
 import { clearRepoPathWedge } from './migrations/v0_11_0-install.ts';
+import { clearOwnLeaseWedge } from './migrations/shared-content.ts';
 import { shellQuote, type Action, type Effect } from '../core/agent-output.ts';
 import { writeJsonDocument } from '../core/cli-force-exit.ts';
 import { consentGate } from '../core/consent-cli.ts';
@@ -54,6 +55,7 @@ import { opError, OperationError } from '../core/ops/contract.ts';
 import { exitCliError, unknownFlagError, usageError, writeCliError } from '../cli/cli-error.ts';
 import {
   checkSchemaAfterOrchestrators,
+  schemaBeforeRecheck,
   connectAtSchemaVersion,
   connectForForcedSchema,
   redactDbError,
@@ -259,6 +261,8 @@ Flags:
                                          budget for this run's schema migrations
                                          (default 10; 0 removes it). Each one holds
                                          its table locks that long, so writes wait.
+                                         Online index builds need no budget: they
+                                         have no limit on a direct connection.
                                          Use it only when a migration times out with
                                          nothing blocking it (doctor schema_version).
   --mode <always|pain_triggered|off>     Set minion_mode without prompting.
@@ -861,7 +865,10 @@ async function runLockedMigrations(
   // Pre-flight: schema drift (#1530) and the DB probe (#4364); see preflightSchema.
   const { schemaBehind, dbProbe, schemaTimeout } = await preflightSchema(cli, migrateSchema);
 
-  if (!cli.list && !cli.dryRun) await clearRepoPathWedge(loadCompletedMigrations());
+  if (!cli.list && !cli.dryRun) {
+    await clearRepoPathWedge(loadCompletedMigrations());
+    clearOwnLeaseWedge(loadCompletedMigrations());
+  }
   const completed = loadCompletedMigrations();
   const idx = indexCompleted(completed);
   await setRunEngineSharing(true);
@@ -965,7 +972,8 @@ async function runLockedMigrations(
         { pid: peek.pid, transport: peek.http ? 'http' : 'stdio' });
     }
   }
-
+  const behind = await schemaBeforeRecheck({ cfg: owned, authorized, recheck: toRun.some(m => m.reconcile), onlyRecheck: pendingWork.length === 0, apply: migrateSchema });
+  if (behind) return failSchemaBehind(report, args, behind, refusal.foreignTable);
   // Run each orchestrator in registry order. An orchestrator failure aborts
   // the rest of the chain; fixing the failure and re-running picks up where
   // we left off (per-phase idempotency markers + resume from "partial").

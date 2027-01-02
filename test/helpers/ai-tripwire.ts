@@ -7,7 +7,12 @@
  * bypasses it; it records the request and then fails it, so nothing leaves the
  * machine. Tests assert on the records, never on a thrown error, because
  * best-effort catch blocks on write paths would swallow the throw.
+ *
+ * The Anthropic SDK keeps the `fetch` it finds when it first loads, so it loads
+ * here, before any wrapper is in place. Otherwise a test that loads it later
+ * leaves the wrapper in the SDK for every following file of the process.
  */
+import '@anthropic-ai/sdk';
 import { observeAIInvocations, type AIInvocationEvent } from '../../src/core/ai/invocation-guard.ts';
 
 export const EMBEDDING_KINDS = new Set(['embedding', 'multimodal']);

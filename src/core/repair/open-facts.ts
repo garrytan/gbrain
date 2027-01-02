@@ -20,11 +20,14 @@
  * `preview_changed`. Every write locks the holding, provenance and entity pages FOR SHARE and rechecks each fact under
  * its row lock, so a page flipped private meanwhile keeps its fact private. Database-only rows change in place (a managed
  * brain: the OPEN_FACTS_INTENT maintenance request; otherwise a maintenance transaction). A fenced row is opened by the
- * label-only door with its cell set to world (strikeFenceRow): on a managed brain the publication names the rows
+ * label-only door with its cell set to world (setFactRowVisibility): on a managed brain the publication names the rows
  * (`open_facts`) and its projection runs under withOpenFacts, so fence-guard moves each row to world in place with its id
  * and tier; elsewhere the page import does not re-project the fence, so the row is opened in place in the same
  * transaction, before a file in the source's checkout is written, and a row the locked recheck keeps private rolls the
  * whole page write back (`revision_conflict`). Anything not opened is reported `fact_left_private` with its reason and next step, never as applied.
+ * A transcript lane's fact that its page's table states is opened there too, since the next save of the page would close it
+ * again (#14900), and one page's rows go in writes of FENCE_GROUP_MAX, so each stays inside a publication's statement time
+ * and other saves get in between (#11880).
  *
  * Every write is recorded ahead in the CLI's ledger (an `intent` line, then a `committed` line naming the facts it
  * changed). `--undo <ledger>` previews the facts the ledger opened that are still world and unchanged (skipping one
@@ -34,7 +37,8 @@
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
-import { strikeFenceRow } from '../facts/forget.ts';
+import { factsStatedIn, setFactRowVisibility } from '../facts/fence-in-place.ts';
+import { fenceRefKey, pageFenceRowKeys } from '../generations/fence-evidence.ts';
 import { opError, OperationError, type OperationContext } from '../ops/contract.ts';
 import { trustedCliRequired } from '../ops/op-fix.ts';
 import { factOnMemberPageSql, factPageReasons, factProvenanceSlugSql, unpagedFactSql } from '../facts/private-fact-pages.ts';
@@ -53,7 +57,7 @@ import { filesInCheckout, importAtRevision, labelFileRefusal, writeLabelFile } f
 import { PLAN_STATEMENT_MS } from './visibility.ts';
 import { afterCursor, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairPlan, type RepairPlanOptions, type RepairScope } from './core.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
-import { rethrowCapabilityMissing } from '../rust-engine/errors.ts';
+import { rethrowCapabilityMissing } from '../engine-capability-errors.ts';
 
 export const OPEN_FACTS_INTENT = 'managed_maintenance_open_fact_visibility';
 /** Facts one preview lists and one `--apply --expect` opens (`--limit` sets it, up to OPEN_FACTS_WINDOW_MAX). */
@@ -62,6 +66,8 @@ export const OPEN_FACTS_WINDOW_MAX = 10_000;
 export const OPEN_FACTS_DEFAULT_CLASSES: readonly string[] = ['fenced', 'unfenced'];
 /** Ids one database-only write carries. */
 const GROUP_MAX = 500;
+/** Rows of a page's facts table one write opens or closes: each is moved twice, vector index included, within a publication's 5 s per statement. */
+export const FENCE_GROUP_MAX = 100;
 /** The slug a database-only write of facts with no holding page is admitted under. */
 const UNPAGED_SLUG = 'memory/unattributed';
 const bounded = { timeoutMs: PLAN_STATEMENT_MS };
@@ -75,7 +81,7 @@ export interface OpenFactsLedger { path: string; lines: unknown[]; unreadable: n
 export interface OpenFactsRequest { createdBefore?: string; ids?: number[]; idsFile?: string; classes: string[]; undo?: string; ledger: OpenFactsLedger }
 
 interface Selection { source_id: string; created_before: string | null; classes: string[]; ids: number[] | null; ids_file: string | null; after: number; undo: string | null }
-interface FactRef { id: number; row_num: number | null; fact: string; holder: string | null }
+interface FactRef { id: number; row_num: number | null; fact: string; source: string | null; entity_slug: string | null; holder: string | null }
 /** One write: the facts of one page's fence (`fence`), or database-only facts held on one slug. */
 interface Group { mode: 'open' | 'close'; source_id: string; slug: string; fence: boolean; cls: string; facts: FactRef[]; selection: Selection; upper: number | null }
 interface OpenItem extends RepairItem { group: Group; hash: string; ledger: OpenFactsLedger; brain_id: string }
@@ -112,14 +118,14 @@ const BASE = (f: string) => `${f}.source_id = $1 AND ${f}.visibility = 'private'
 /** One keyset window of eligible facts: ids in (after, upper], the selected classes, every exclusion in the statement. */
 export async function planWindow(engine: BrainEngine, sel: Selection, limit: number, upper: number | null): Promise<PlannedRow[]> {
   requireLegacyPart5Sql(engine, 'listOpenFactsWindow');
-  const rows = await engine.executeRaw<{ id: number; row_num: number | null; fact: string; source_markdown_slug: string | null; cls: string }>(
-    `SELECT f.id, f.row_num, f.fact, f.source_markdown_slug, ${openFactClassSql('f')} AS cls
+  const rows = await engine.executeRaw<{ id: number; row_num: number | null; fact: string; source: string | null; entity_slug: string | null; source_markdown_slug: string | null; cls: string }>(
+    `SELECT f.id, f.row_num, f.fact, f.source, f.entity_slug, f.source_markdown_slug, ${openFactClassSql('f')} AS cls
     FROM facts f WHERE ${BASE('f')} AND f.id > $4 AND ($5::bigint IS NULL OR f.id <= $5::bigint)
       AND ${openFactClassSql('f')} = ANY($6::text[]) AND ${openFactsReasonSql('f')} IS NULL
     ORDER BY f.id LIMIT $7`, [sel.source_id, sel.created_before, sel.ids, sel.after, upper, sel.classes, limit], bounded);
   return rows.map(row => {
     const rowNum = row.row_num === null ? null : Number(row.row_num);
-    return { id: Number(row.id), row_num: rowNum, fact: row.fact, holder: row.source_markdown_slug, cls: row.cls, fence: row.cls === 'fenced' };
+    return { id: Number(row.id), row_num: rowNum, fact: row.fact, source: row.source, entity_slug: row.entity_slug, holder: row.source_markdown_slug, cls: row.cls, fence: row.cls === 'fenced' };
   });
 }
 
@@ -144,20 +150,42 @@ export async function countReasons(engine: BrainEngine, sel: Selection): Promise
   return { eligible, excluded };
 }
 
-/** Rows as writes: one per page fence, one per holding slug of database-only rows (at most GROUP_MAX ids each). */
+/**
+ * Sets `fence` on the numbered lane facts whose page's facts table states them at the visibility this run changes and can be
+ * edited; any other lane fact is changed in the database. Decided in the preview and approved with it, so a resumed run,
+ * which reads tables its first part changed, makes the writes that were left and no others. Returns the preview's warning
+ * about tables that state such a fact and cannot be edited.
+ */
+async function markFactsInTables(engine: BrainEngine, mode: Group['mode'], sourceId: string, rows: PlannedRow[]): Promise<string[]> {
+  const lane = rows.filter(row => !row.fence && row.row_num !== null && row.holder !== null);
+  const [from, to] = mode === 'open' ? ['private', 'world'] as const : ['world', 'private'] as const;
+  const kept: string[] = [];
+  for (const slug of new Set(lane.map(row => row.holder!))) {
+    const page = (await engine.readPageSnapshot(slug, { sourceId }))?.page;
+    if (!page) continue;
+    const held = lane.filter(row => row.holder === slug);
+    if (!isSegmentedPage(page)) for (const body of [page.compiled_truth, page.timeline]) for (const row of factsStatedIn(body ?? '', held, from, { slug })) row.fence = true;
+    const stated = await pageFenceRowKeys(engine, page, slug, sourceId);
+    if (held.some(row => !row.fence && stated.has(fenceRefKey({ ...row, visibility: from })))) kept.push(slug);
+  }
+  return kept.length ? [`The facts table of ${kept.slice(0, 5).join(', ')}${kept.length > 5 ? ` and ${kept.length - 5} more page(s)` : ''} cannot be edited here (it does not parse, or the page is stored in segments), `
+    + `so its facts are set to ${to} in the database only and the page's next save can set them back to ${from}. Set their visibility cells to ${to} by hand.`] : [];
+}
+
+/** Rows as writes: per page fence (FENCE_GROUP_MAX rows each) or holding slug of database-only rows (GROUP_MAX ids each), and class. */
 function groupRows(mode: Group['mode'], sel: Selection, rows: PlannedRow[], upper: number | null): Group[] {
   const groups: Group[] = [];
   const open = new Map<string, Group>();
   for (const row of rows) {
     const slug = row.holder ?? UNPAGED_SLUG;
-    const key = `${row.fence ? 'fence' : 'db'}\0${slug}\0${row.fence ? '' : row.cls}`;
+    const key = `${row.fence ? 'fence' : 'db'}\0${slug}\0${row.cls}`;
     let group = open.get(key);
-    if (!group || (!row.fence && group.facts.length >= GROUP_MAX)) {
+    if (!group || group.facts.length >= (row.fence ? FENCE_GROUP_MAX : GROUP_MAX)) {
       group = { mode, source_id: sel.source_id, slug, fence: row.fence, cls: row.cls, facts: [], selection: sel, upper };
       open.set(key, group);
       groups.push(group);
     }
-    group.facts.push({ id: row.id, row_num: row.row_num, fact: row.fact, holder: row.holder });
+    group.facts.push({ id: row.id, row_num: row.row_num, fact: row.fact, source: row.source, entity_slug: row.entity_slug, holder: row.holder });
   }
   return groups;
 }
@@ -241,8 +269,8 @@ function ledgerOpened(ledger: OpenFactsLedger, brainId: string, sourceId: string
 /** --undo: the opened facts still world and unchanged, grouped as writes, and the count of each one skipped by reason. */
 async function planUndo(engine: BrainEngine, scope: RepairScope, sel: Selection, ledger: OpenFactsLedger) {
   const opened = ledgerOpened(ledger, scope.brain_id, sel.source_id);
-  const rows = opened.size ? await engine.executeRaw<{ id: number; row_num: number | null; fact: string; visibility: string; source_markdown_slug: string | null;
-    expired: boolean; superseded: boolean; fact_md5: string; cls: string; accepted_at: string | null }>(`SELECT f.id, f.row_num, f.fact, f.visibility, f.source_markdown_slug, f.expired_at IS NOT NULL AS expired,
+  const rows = opened.size ? await engine.executeRaw<{ id: number; row_num: number | null; fact: string; source: string | null; entity_slug: string | null; visibility: string; source_markdown_slug: string | null;
+    expired: boolean; superseded: boolean; fact_md5: string; cls: string; accepted_at: string | null }>(`SELECT f.id, f.row_num, f.fact, f.source, f.entity_slug, f.visibility, f.source_markdown_slug, f.expired_at IS NOT NULL AS expired,
       f.superseded_by IS NOT NULL AS superseded, md5(f.fact) AS fact_md5, ${openFactClassSql('f')} AS cls,
       (SELECT max(tp.decided_at) FROM trust_proposals tp WHERE tp.status = 'accepted'
         AND ((tp.target_table = 'facts' AND tp.target_id = f.id) OR (tp.related_table = 'facts' AND tp.related_id = f.id)))::text AS accepted_at
@@ -258,9 +286,10 @@ async function planUndo(engine: BrainEngine, scope: RepairScope, sel: Selection,
       : intent && intent.visibility_before !== 'private' ? 'world_before_run'
       : intent && row.accepted_at !== null && Date.parse(row.accepted_at) >= Date.parse(intent.at) ? 'widened_by_proposal' : null;
     if (reason) { skipped[reason] = (skipped[reason] ?? 0) + 1; continue; }
-    keep.push({ id: Number(row.id), row_num: rowNum, fact: row.fact, holder: row.source_markdown_slug, cls: row.cls, fence: row.cls === 'fenced' });
+    keep.push({ id: Number(row.id), row_num: rowNum, fact: row.fact, source: row.source, entity_slug: row.entity_slug, holder: row.source_markdown_slug, cls: row.cls, fence: row.cls === 'fenced' });
   }
-  return { groups: groupRows('close', sel, keep, null), skipped: Object.fromEntries(Object.entries(skipped).filter(([, n]) => n > 0)) };
+  const warnings = await markFactsInTables(engine, 'close', sel.source_id, keep);
+  return { warnings, groups: groupRows('close', sel, keep, null), skipped: Object.fromEntries(Object.entries(skipped).filter(([, n]) => n > 0)) };
 }
 
 const listingOf = (groups: Group[]) => groups.flatMap(group => group.facts.map(fact => ({ item: `${group.source_id}:${group.slug}`, class: group.cls, detail: factLabel(group, fact) })));
@@ -289,17 +318,18 @@ export const openFactsRepair: RepairHandler = {
       return { items: toItems(approved.items, opts.expect).filter(item => afterCursor(item.cursor, after)), preview_hash: opts.expect, residuals: {} };
     }
     if (sel.undo) {
-      const { groups, skipped } = await planUndo(engine, scope, sel, request.ledger);
+      const { groups, skipped, warnings } = await planUndo(engine, scope, sel, request.ledger);
       const hash = previewHash(hashParts(scope, sel, groups, null));
       if (groups.length) await saveApprovedSet<Group>(engine, { command: 'open-facts', hash }, groups);
       return { items: toItems(groups, hash), preview_hash: hash, residuals: {},
-        warnings: ['Re-privating restores the label only: anything a remote caller read while these facts were world stays read.',
+        warnings: ['Re-privating restores the label only: anything a remote caller read while these facts were world stays read.', ...warnings,
           ...(request.ledger.unreadable ? [`${request.ledger.unreadable} ledger line(s) could not be read and are not planned.`] : [])],
         listing: listingOf(groups), details: { mode: 'undo', ledger: request.ledger.path, skipped, listed: groups.reduce((n, g) => n + g.facts.length, 0) } };
     }
     const size = Math.min(Math.max(1, opts?.limit ?? OPEN_FACTS_WINDOW), OPEN_FACTS_WINDOW_MAX);
     const window = await planWindow(engine, sel, size, null);
     const upper = window.length >= size ? window[window.length - 1]!.id : null;
+    const tables = await markFactsInTables(engine, 'open', sel.source_id, window);
     const groups = groupRows('open', sel, window, upper);
     const hash = previewHash(hashParts(scope, sel, groups, upper));
     if (groups.length) await saveApprovedSet<Group>(engine, { command: 'open-facts', hash }, groups);
@@ -315,6 +345,7 @@ export const openFactsRepair: RepairHandler = {
           + `Each opened fact is recorded in ${request.ledger.path}; undo with: gbrain repair open-facts --source ${sel.source_id} --undo ${request.ledger.path}`,
         'A fact someone saved private on purpose before the cut looks the same as a legacy one and is opened with them. Read the samples and the listing, '
           + 'and when some must stay private, list the ids to open in a file (one per line) and pass --ids-file <file>.',
+        ...tables,
         ...(next ? [`This preview lists one window of ${window.length} fact(s); more may follow it. Apply this window (or decide not to), then preview the next one: ${next}`] : []),
         ...(counts ? [] : [`The counts by reason did not finish within the ${PLAN_STATEMENT_MS} ms statement bound and are not listed; the window is.`]),
         ...(notNamed.length ? [`${notNamed.map(([cls, n]) => `${n} ${cls}`).join(', ')} fact(s) are not in this preview: they come from no page the brain can judge, or from a class not named. `
@@ -468,9 +499,8 @@ async function applyFence(ctx: OperationContext, item: OpenItem): Promise<Repair
   const struck: FactRef[] = [];
   for (const fact of group.facts) {
     for (const key of ['compiled_truth', 'timeline'] as const) {
-      let hit = false;
-      const next = strikeFenceRow(sections[key] ?? snapshot.page[key] ?? '', fact.row_num!, row => row.claim === fact.fact && row.visibility === from ? (hit = true, { ...row, visibility: to }) : row);
-      if (next === null || !hit) continue;
+      const next = setFactRowVisibility(sections[key] ?? snapshot.page[key] ?? '', fact.row_num!, row => row.visibility === from ? to : null, { slug: group.slug, fact });
+      if (next === null) continue;
       sections[key] = next;
       struck.push(fact);
       break;

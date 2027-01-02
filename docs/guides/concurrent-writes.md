@@ -227,9 +227,14 @@ another model call. Not every legacy maintenance writer runs on the managed path
 
 ### Lint repairs waiting on a managed brain
 
-The maintenance cycle's lint phase repairs fixable page problems (an LLM
-preamble, a wrapping code fence, a missing `created` date) through the
-coordinator, the same guarded write `put_page` uses. Lint reads each page's
+The maintenance cycle's lint phase unwraps a page that is wrapped whole in a
+Markdown code fence, through the coordinator, the same guarded write `put_page`
+uses. It names every note it changed in `details.changed` and on stderr
+(`[lint] changed <file>`). A first line that opens like an assistant's reply
+("Of course. Here is the page.") is only reported: the phase leaves it as
+written, because it may be the note's own text, and lists the note in
+`details.first_lines_left` (up to 50). Remove that line yourself if it is one.
+Lint reads each page's
 revision before the file bytes it repairs, checks those bytes against that
 revision with the coordinator's own comparison (formatting differences do not
 count), and submits against it. A file that disagrees with its database copy is
@@ -253,6 +258,7 @@ own `fix` and a link to this section:
 ```json
 {
   "issues": 4, "fixed": 2, "fix_pending": 1, "lint_fix": true, "write_path": "coordinator",
+  "changed": ["notes/meeting-example.md", "notes/plan-example.md"],
   "pending": [{
     "file": "people/alice-example.md", "rule": "managed-write-pending", "fixable": false,
     "code": "managed_write_pending", "reason": "file_database_drift",
@@ -380,7 +386,9 @@ For a `queued` receipt with `deferred.refresh_id`, poll the original request.
 When the linked refresh can be read, `deferred.refresh_state` shows its phase
 (`draining`, `fenced`, `merged`, `syncing`, `recovery_required`, `completed`,
 or `aborted`) and `deferred.refresh_released` says whether that barrier has
-lifted.
+lifted. It lifts as soon as the merge is recorded: `syncing` with
+`refresh_released: true` means the write no longer waits for the refresh, which
+is still importing other files.
 `deferred.refresh_resumed: true` means a resume attempt was recorded, even
 if the phase stayed `syncing`. It does not guarantee success. An
 unreleased refresh can report `blocked` / `writer_busy` even after two minutes.
@@ -436,7 +444,8 @@ serializes startup and remains held until the listener has actually closed.
 
 Admission retries confirmed database lock/serialization aborts for up to five
 seconds using the same UUID. Standalone journal admission limits each database
-lock wait to 100ms and backs off after rollback releases the connection. This
+lock wait to 100ms (1s on Postgres when the write itself is over 128KB, which is
+stored before it waits) and backs off after rollback releases the connection. This
 allows admission to retain its place behind short counter transactions rather
 than repeatedly abandoning the lock queue. Confirmed
 lock-contention aborts use 5–25ms retry jitter; other retryable aborts retain
@@ -446,6 +455,11 @@ Persistent contention returns a storage error with that UUID and no fabricated
 queued receipt. Keep the ID for the next attempt. Admission inside a caller-owned
 transaction retains that transaction's lock policy; its caller is responsible for
 retrying the whole transaction after a confirmed abort.
+
+Every write in a brain changes one counter row. A publication locks it last, after
+the page, its facts and its file are written, so storing or opening the facts of a
+large page doesn't make other writes wait. Cancelling a write whose publication is
+running waits up to 30 seconds for the outcome, then returns the write as it stands.
 
 ## Frozen memory verbs
 
@@ -508,7 +522,10 @@ punctuation and whitespace into token boundaries. The database shortlists
 candidate pages and chunks that contain every token, and discovery streams the
 shortlist in batches of 128 and verifies each row exactly. A subject-scoped withdrawal reads
 only that entity's page plus the provenance of that entity's matching facts;
-a subjectless (`*`) withdrawal shortlists across the source. Recorded
+a subjectless (`*`) withdrawal shortlists across the source. It reads only the
+pages that hold a facts fence (`idx_pages_facts_fence`) and, in a source of more
+than 20,000 chunks, only the chunks that hold a table row or open like the claim
+(`idx_content_chunks_claim_key`). Recorded
 provenance uses the fact fingerprint index.
 
 The limits are 256 affected pages in a target manifest no larger than 1 MiB, a
@@ -536,8 +553,10 @@ When the claim itself is carried by more than 256 pages, the refusal names the
 matched count and up to 20 matched pages. Reduce the matched set, then retry:
 forget the entity-scoped copies of the fact first (each withdrawal changes only
 its own entity's pages), or edit the claim out of pages that should not carry
-it. Time-budget refusals on a common claim need host-operator investigation,
-not an unchanged retry, source deletion or a forced cursor reset. There is no
+it. A refusal that names a time limit leaves the fact active: retry when the
+database is less busy. Do not save the text on another page to forget it there:
+people who cannot read it now could read it on that page. Never delete the source or
+force a cursor reset. There is no
 override that trades away complete discovery.
 
 Queued legacy `source_scan` effects upgrade through the same discovery, keyed
@@ -726,8 +745,12 @@ gbrain sources writer git-durability <source> --enable \
   --admin-intent writer_git_durability --expected-state <reviewed-admin-state> --json
 ```
 
-The preview lists the skipped Git effects; enabling re-queues them, one per
-file, so the pages written while durability was off get committed and pushed.
+The setting belongs to the checkout, so it covers every source in it. The
+preview lists the skipped Git effects of all of them (`catch_up.sources`);
+enabling re-queues them, one per file, so the pages written while durability was
+off get committed and pushed. A write that changed several pages is re-queued as
+one. Where the setting is already on, each owner process looks once for effects
+an earlier release left out and re-queues them itself.
 
 CLI and stdio registrations are durable, separate principals. The CLI lane is
 trusted local administration; stdio remains an untrusted memory caller.

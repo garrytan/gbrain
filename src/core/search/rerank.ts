@@ -8,6 +8,7 @@ import { truncateUtf8 } from '../text-safe.ts';
 import { warnOncePerProcess } from '../utils.ts';
 import { formatChunkHeader } from './chunk-header.ts';
 import { formatSupersessionHeader } from './supersession-chain.ts';
+import { rerankOnce } from './rerank-parts.ts';
 import { parseQueryCalendarDate } from './temporal-date-boost.ts';
 
 /** #4648: the two audited success-shaped pass-through causes. */
@@ -167,13 +168,13 @@ export async function applyReranker(
   let rerankMeta: RerankMeta | undefined;
   try {
     const rerankerFn = opts.rerankerFn ?? gatewayRerank;
-    reranked = await rerankerFn({
+    reranked = await rerankOnce({
       query,
       documents,
       timeoutMs: opts.timeoutMs,
       ...(opts.model ? { model: opts.model } : {}),
       onMeta: (m) => { rerankMeta = m; },
-    });
+    }, rerankerFn);
   } catch (err) {
     const reason = classifyRerankFailure(err);
     if (reason === 'no_key') {
@@ -260,7 +261,7 @@ export async function applyReranker(
   const seen = new Set<number>();
   const reorderedHead: SearchResult[] = [];
   for (const r of ordered) {
-    if (r.index >= 0 && r.index < head.length && !seen.has(r.index)) {
+    if (Number.isInteger(r.index) && r.index >= 0 && r.index < head.length && !seen.has(r.index)) {
       seen.add(r.index);
       const item = head[r.index]!;
       // Stamp the reranker score onto the result so downstream callers

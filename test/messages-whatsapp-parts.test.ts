@@ -5,14 +5,14 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
-import { chatOf } from '../src/commands/messages.ts';
-import { Outbox, TAKE_WITHIN_MS } from '../src/core/messages/outbox.ts';
 import { ensurePackages, type PackageSet } from '../src/core/messages/packages.ts';
 import { MessageQueue } from '../src/core/messages/queue.ts';
 import { refuseFrame, type Frame } from '../src/core/messages/whatsapp/gate.ts';
-import { linkedTo, openWith, sealWith, WhatsAppLogin, type BaileysLogin } from '../src/core/messages/whatsapp/login.ts';
-import { importRaw, readSent } from '../src/core/messages/whatsapp/move.ts';
-import { contentOf, type BaileysRead } from '../src/core/messages/whatsapp/read.ts';
+import { openWith, sealWith, WhatsAppLogin, type BaileysLogin } from '../src/core/messages/whatsapp/login.ts';
+import { compareRaw, importRaw } from '../src/core/messages/whatsapp/move.ts';
+import { makeDirectory } from '../src/core/messages/whatsapp/directory.ts';
+import { messageLines } from '../src/core/messages/page.ts';
+import { contentOf, readArrival, toMessages, type BaileysRead } from '../src/core/messages/whatsapp/read.ts';
 
 describe('what may be sent to WhatsApp', () => {
   const own = ['15550009999:7@s.whatsapp.net', '900000000009999:7@lid'];
@@ -29,41 +29,18 @@ describe('what may be sent to WhatsApp', () => {
       ['iq', { type: 'set', xmlns: 'w:g2' }], ['iq', { type: 'get', xmlns: 'w:mex' }], ['iq', { type: 'set' }], ['iq', { type: 'set', xmlns: 'toString' }],
       ['iq', { type: 'set', xmlns: 'w:sync:app:state' }, [{ tag: 'sync', attrs: {}, content: [{ tag: 'collection', attrs: {}, content: [{ tag: 'patch', attrs: {} }] }] }]],
       ['iq', { type: 'set', xmlns: 'md' }, [{ tag: 'other', attrs: {} }]], ['something-new', {}],
+      // Another device of the owner, the whole account, or all devices at once.
+      ...[{}, { jid: '15550009999:8@s.whatsapp.net' }, { jid: '15550009999@s.whatsapp.net' }, { all: 'true' }, { jid: own[0], all: 'true' }].map((attrs): [string, Frame['attrs'], unknown] => ['iq', { type: 'set', xmlns: 'md' }, [{ tag: 'remove-companion-device', attrs }]]),
+      ['iq', { type: 'set', xmlns: 'md' }, [{ tag: 'remove-companion-device', attrs: { jid: own[0] } }, { tag: 'remove-companion-device', attrs: { jid: '15550009999:8@s.whatsapp.net' } }]],
     ];
     for (const [tag, attrs, content] of refused) expect([tag, attrs, sent(tag, attrs, content)]).toEqual([tag, attrs, false]);
-  });
-
-  test('creating exactly the group he asked for, and no other request about groups', () => {
-    const [dana, eve] = ['15550001111@s.whatsapp.net', '15550002222@s.whatsapp.net'];
-    const person = (jid: string, over = {}) => ({ tag: 'participant', attrs: { jid }, ...over });
-    const frame = (parts: unknown, attrs: Frame['attrs'] = {}) => ({ tag: 'iq', attrs: { type: 'set', xmlns: 'w:g2', to: '@g.us', id: '1', ...attrs }, content: parts });
-    const create = (people: unknown, subject = 'Trip', tag = 'create') => ({ tag, attrs: { subject, key: 'k' }, content: people });
-    const passes = (f: Frame, wanted: { name: string; members: string[] } | null = { name: 'Trip', members: [dana, eve] }) => refuseFrame(f, own, () => false, wanted) === null;
-    const right = [person(dana), person(eve)];
-    expect(passes(frame([create(right)]))).toBe(true);
-    expect(passes(frame([create(right)]), null)).toBe(false);
-    for (const wrong of [frame([create([person(dana)])]), frame([create([person(dana), person(dana)])]), frame([create([...right, person('15550003333@s.whatsapp.net')])]), frame([create(right, 'Other')]), frame([create(right), create(right)]),
-      frame([create(right), { tag: 'leave', attrs: {} }]), frame([create(right, 'Trip', 'subject')]), frame([create(right)], { to: '120363000000000001@g.us' }), frame([create([person(dana), { ...person(eve), tag: 'add' }])]),
-      frame([create([person(dana), person(eve, { content: [{ tag: 'x', attrs: {} }] })])]), frame(undefined)]) expect([JSON.stringify(wrong), passes(wrong as Frame)]).toEqual([JSON.stringify(wrong), false]);
-  });
-
-  test('a message of the owner’s, by its ID and only to whom he sends it, and no other', () => {
-    const dana = '15550001111@s.whatsapp.net';
-    const mine = (frame: Frame) => refuseFrame(frame, own, (id, to) => id === '3EB0MINE' && to === dana) === null;
-    const to = (attrs: Frame['attrs']) => mine({ tag: 'message', attrs: { id: '3EB0MINE', type: 'text', ...attrs } });
-    // The second is a copy for the owner's own phone.
-    expect([to({ to: dana }), to({ to: '15550009999:0@s.whatsapp.net', recipient: dana })]).toEqual([true, true]);
-    expect([to({ to: '15550002222@s.whatsapp.net' }), to({ to: '15550002222@s.whatsapp.net', recipient: dana }), to({ to: '15550009999:0@s.whatsapp.net', recipient: '15550002222@s.whatsapp.net' }), to({ to: '15550009999:0@s.whatsapp.net' }), to({})]).toEqual([false, false, false, false, false]);
-    expect(mine({ tag: 'message', attrs: { id: '3EB0MINE', to: '15550001111@s.whatsapp.net', type: 'text' } })).toBe(true);
-    for (const attrs of [{ id: '3EB0OTHER', to: '15550001111@s.whatsapp.net' }, { to: '15550001111@s.whatsapp.net' }]) expect(mine({ tag: 'message', attrs })).toBe(false);
-    expect(mine({ tag: 'chatstate', attrs: { id: '3EB0MINE' } })).toBe(false);
   });
 
   test('what a linked device needs to receive', () => {
     const allowed: Array<[string, Frame['attrs'], unknown?]> = [
       ['ack', { class: 'message' }], ['receipt', {}], ['receipt', { type: 'inactive' }], ['receipt', { type: 'retry' }], ['presence', { type: 'unavailable' }],
       ['message', { to: '15550009999@s.whatsapp.net', category: 'peer' }], ['iq', { type: 'get', xmlns: 'w:p' }], ['iq', { type: 'set', xmlns: 'encrypt' }], ['iq', { type: 'result' }],
-      ['iq', { type: 'set', xmlns: 'md' }, [{ tag: 'remove-companion-device', attrs: {} }]], ['iq', { type: 'set', xmlns: 'w:sync:app:state' }, [{ tag: 'sync', attrs: {} }]], ['ib', {}],
+      ['iq', { type: 'set', xmlns: 'md' }, [{ tag: 'remove-companion-device', attrs: { jid: own[0], reason: 'user_initiated' } }]], ['iq', { type: 'set', xmlns: 'w:sync:app:state' }, [{ tag: 'sync', attrs: {} }]], ['ib', {}],
     ];
     for (const [tag, attrs, content] of allowed) expect([tag, attrs, sent(tag, attrs, content)]).toEqual([tag, attrs, true]);
   });
@@ -167,7 +144,7 @@ describe('what arrived and can’t be read', () => {
     const queue = new MessageQueue('whatsapp', ':memory:');
     for (const raw of ['a', 'bad', 'c']) queue.arrive(raw, null, 1_700_000_000_000);
     let broken = true;
-    const read = ({ raw }: { raw: string }) => { if (raw === 'bad' && broken) throw new Error('no network'); return [{ key: raw, chat: 'x', chatName: null, group: false, sentAt: '2026-12-20T18:00:00Z', direction: 'in' as const, sender: 'x', senderName: null, text: raw, attachments: [] }]; };
+    const read = ({ raw }: { raw: string }) => { if (raw === 'bad' && broken) throw new Error('no network'); return [{ key: raw, chat: 'x', chatName: null, group: false, sentAt: '2026-12-20T18:00:00Z', direction: 'in' as const, sender: 'x', senderName: null, senderSaved: false, text: raw, attachments: [] }]; };
     expect(await queue.readArrivals(read)).toEqual({ added: 2, unread: 1 });
     expect(queue.unsavedCount()).toBe(3);
     expect(queue.saveProblem()).toMatchObject({ code: 'unread_arrival', since: 1_700_000_000_000 });
@@ -176,6 +153,28 @@ describe('what arrived and can’t be read', () => {
     expect(await queue.readArrivals(read, { retry: true })).toEqual({ added: 1, unread: 0 });
     expect(queue.saveProblem()).toBeNull();
   });
+
+  test('a part of the history that could not be fetched is called that, without the address that opens it', async () => {
+    const queue = new MessageQueue('whatsapp', ':memory:');
+    const own = { protocolMessage: { historySyncNotification: {} } };
+    const baileys = { proto: { Message: { decode: () => own } }, unwrapDeviceSentMessage: (m: unknown) => m, cleanMessage: () => {}, normalizeMessageContent: (m: unknown) => m,
+      downloadAndProcessHistorySyncNotification: async () => { throw new Error('Failed to fetch stream from https://media.example/v/part.enc?hash=abc'); } } as unknown as BaileysRead;
+    queue.arrive(JSON.stringify({ me: { id: '15550009999@s.whatsapp.net' }, wire: { key: { fromMe: true, id: 'H', remoteJid: '15550009999@s.whatsapp.net' } } }), new Uint8Array());
+    expect(await queue.readArrivals(arrival => readArrival(arrival, makeDirectory(queue), baileys))).toEqual({ added: 0, unread: 1 });
+    expect(queue.saveProblem()!.message).toBe('Part of the chats from before the link could not be fetched (Failed to fetch stream from media.example). It is kept and tried again.');
+    expect(queue.unsavedCount()).toBe(1);
+  });
+
+  test('a collector that can’t start says why, also when gbrain itself is started for it', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'collector-start-'));
+    try {
+      const child = Bun.spawn([process.execPath, '--no-env-file', join(import.meta.dir, '..', 'src', 'cli.ts')], { env: { PATH: process.env.PATH!, GBRAIN_HOME: root, GBRAIN_INTERNAL_MESSAGE_COLLECTOR: '1' }, stdin: 'pipe', stdout: 'pipe', stderr: 'ignore' });
+      child.stdin.write(`${JSON.stringify({ connection: 'whatsapp', root, brain: 'another', key: null })}\n`);
+      await child.stdin.flush();
+      expect(JSON.parse((await new Response(child.stdout).text()).trim())).toEqual({ type: 'failed', message: 'The messages here belong to another brain now.' });
+      expect(await child.exited).toBe(1);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }, 30_000);
 });
 
 function archive(files: Record<string, string>, type = '0'): Uint8Array {
@@ -223,8 +222,15 @@ describe('the download of the client', () => {
   }));
 });
 
+/** A time as pages write it, in UTC. */
+function wallClockOf(seconds: number): string {
+  const iso = new Date(seconds * 1000).toISOString();
+  const hour = Number(iso.slice(11, 13));
+  return `${iso.slice(0, 10)} ${hour % 12 || 12}:${iso.slice(14, 16)} ${hour < 12 ? 'AM' : 'PM'}`;
+}
+
 describe('what a message says', () => {
-  const lib = { normalizeMessageContent: (m: any) => m } as unknown as BaileysRead;
+  const lib = { normalizeMessageContent: (m: any) => m, toNumber: (n: any) => Number(n ?? 0), jidNormalizedUser: (id: string) => (id ?? '').replace(/:\d+@/, '@') } as unknown as BaileysRead;
   const says = (message: Record<string, any>) => contentOf(message, lib);
   test('each kind has words, an unknown one is named, and only housekeeping has none', () => {
     expect(says({ conversation: 'hi' })).toEqual({ text: 'hi', attachments: [] });
@@ -237,6 +243,34 @@ describe('what a message says', () => {
     expect(says({ protocolMessage: {} })).toBeNull();
     expect(says({ messageContextInfo: {}, senderKeyDistributionMessage: {} })).toBeNull();
     expect(says({ messageContextInfo: {}, conversation: 'hi' })).toEqual({ text: 'hi', attachments: [] });
+  });
+
+  test('an event has its date, and a cancelled one says so', () => {
+    expect(says({ eventMessage: { name: 'Lunch', startTime: 1798050600, endTime: 1798054200, description: 'Bring soup', location: { name: 'The garden' }, joinLink: 'https://example.com/call' } })!.text)
+      .toBe(`Event: Lunch\nWhen: 2026-12-23 ${new Date(1798050600_000).toISOString().slice(11, 16)} UTC to 2026-12-23 ${new Date(1798054200_000).toISOString().slice(11, 16)} UTC\nBring soup\nThe garden\nhttps://example.com/call`);
+    expect(says({ eventMessage: { name: 'Lunch', isCanceled: true } })!.text).toBe('Cancelled event: Lunch');
+  });
+
+  test('a reply and a reaction say whose message of when they are about', async () => {
+    const queue = new MessageQueue('whatsapp', ':memory:');
+    const directory = makeDirectory(queue);
+    const [lunch, dana, eve, me] = ['120363000000000001@g.us', '15550001111@s.whatsapp.net', '15550002222@s.whatsapp.net', ['15550009999:7@s.whatsapp.net', '']] as const;
+    directory.rename(dana, 'Dana Example', true);
+    const at = (n: number) => 1798050000 + n * 60;
+    const got = async (id: string, n: number, who: string | null, message: Record<string, unknown>) => {
+      const read = await toMessages({ key: { id, remoteJid: lunch, fromMe: !who, participant: who }, messageTimestamp: at(n), message }, directory, lib, 0, me);
+      queue.receive(read);
+      return messageLines(read[0]!, 'UTC', undefined, key => queue.sentAt(key)).replace(/^.*?\): /, '');
+    };
+    const clock = (n: number) => wallClockOf(at(n));
+    await got('Q1', 0, dana, { conversation: 'Shall we sign?' });
+    await got('Q2', 1, eve, { conversation: 'Shall I sell the bike?' });
+    await got('A1', 2, null, { extendedTextMessage: { text: 'No', contextInfo: { stanzaId: 'Q1', participant: dana, quotedMessage: { conversation: 'Shall we sign?' } } } });
+    expect(await got('A2', 3, null, { reactionMessage: { text: '👍', key: { id: 'Q2', remoteJid: lunch, participant: eve, fromMe: false } } })).toBe(`_(to the message of Unknown ·2222, ${clock(1)})_ reacted with 👍`);
+    expect(await got('A3', 4, dana, { extendedTextMessage: { text: 'Why?', contextInfo: { stanzaId: 'A1', participant: '15550009999@s.whatsapp.net' } } })).toBe(`_(to the message of Me, ${clock(2)})_ Why?`);
+    expect(await got('A4', 5, eve, { extendedTextMessage: { text: 'Yes', contextInfo: { stanzaId: 'LONG-AGO', participant: dana } } })).toBe('_(to an earlier message of Dana Example)_ Yes');
+    expect(await got('A5', 6, eve, { conversation: 'plain' })).toBe('plain');
+    queue.close();
   });
 
   test('spaces and blank lines stay as they were written', () => {
@@ -282,8 +316,8 @@ describe('taking over the messages another program wrote down', () => {
       const dana = '15550001111@s.whatsapp.net';
       const eve = '15550002222@s.whatsapp.net';
       expect(queue.waiting(100).map(({ message: m }) => [m.chat, m.chatName, m.direction, m.sender, m.senderName, m.text])).toEqual([
-        [dana, 'Dana Example', 'in', dana, 'Dana Example', 'See you\u2028at 3\n\n  bring the key '], [dana, 'Dana Example', 'in', dana, 'Dana Example', 'text A2'], [dana, 'Dana Example', 'out', null, null, 'text A3'],
-        [lunch, 'Lunch', 'in', eve, 'Eve', 'text G1'], [lunch, 'Lunch', 'in', dana, 'Dana Example', 'text G2'], [lunch, 'Lunch', 'out', null, null, 'text G3']]);
+        [lunch, 'Lunch', 'in', eve, 'Eve', 'text G1'], [lunch, 'Lunch', 'in', dana, 'Dana Example', 'text G2'], [lunch, 'Lunch', 'out', null, null, 'text G3'],
+        [dana, 'Dana Example', 'in', dana, 'Dana Example', 'See you\u2028at 3\n\n  bring the key '], [dana, 'Dana Example', 'in', dana, 'Dana Example', 'text A2'], [dana, 'Dana Example', 'out', null, null, 'text A3']]);
       expect(queue.waiting(1)[0]!.message.sentAt).toBe(new Date(1798050000_000).toISOString());
     } finally { queue.close(); rmSync(dir, { recursive: true, force: true }); }
   });
@@ -298,6 +332,22 @@ describe('taking over the messages another program wrote down', () => {
     } finally { queue.close(); rmSync(dir, { recursive: true, force: true }); }
   });
 
+  test('two devices side by side are compared by day, and nothing is changed', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'raw-messages-'));
+    const queue = new MessageQueue('whatsapp', ':memory:');
+    try {
+      const day = 86_400;
+      // The same message under the hidden ID there and under the number here, one only here, and a group that is held.
+      await importRaw([write(dir, 'ours.jsonl', [row('A1'), row('A2', { ts: 1798050000 + day }), row('B1', { ts: 1798050000 + day }), row('Q1', { jid: quiet, who: '15550002222@s.whatsapp.net' })])], queue);
+      const before = queue.db.query('SELECT * FROM messages').all();
+      const theirs = write(dir, 'theirs.jsonl', [row('A0', { ts: 1798050000 - 30 * day }), row('A1', { jid: '900000000001111@lid' }), row('A1', { jid: '900000000001111@lid' }), row('A2', { ts: 1798050000 + day }), row('C1', { ts: 1798050000 + day }), row('Q1', { jid: quiet, who: '15550002222@s.whatsapp.net' })]);
+      expect(await compareRaw([theirs], queue, new Date((1798050000 - day) * 1000).toISOString())).toEqual({ damaged: [], days: [
+        { day: '2026-12-23', theirs: 2, ours: 2, onlyTheirs: 0, onlyOurs: 0 }, { day: '2026-12-24', theirs: 2, ours: 2, onlyTheirs: 1, onlyOurs: 1 }] });
+      expect(queue.db.query('SELECT * FROM messages').all()).toEqual(before);
+      expect(queue.aliasesOf('15550001111@s.whatsapp.net')).toEqual([]);
+    } finally { queue.close(); rmSync(dir, { recursive: true, force: true }); }
+  });
+
   test('a damaged or unfinished line is named and keeps nothing else out', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'raw-messages-'));
     const queue = new MessageQueue('whatsapp', ':memory:');
@@ -306,120 +356,5 @@ describe('taking over the messages another program wrote down', () => {
       writeFileSync(path, `${JSON.stringify(row('A1'))}\n{"id":"A2"\n${JSON.stringify(row('A3'))}\n{"id":"A4","jid"`);
       expect(await importRaw([path], queue)).toEqual({ lines: 2, added: 2, damaged: [`${path}:2`, `${path}:4`] });
     } finally { queue.close(); rmSync(dir, { recursive: true, force: true }); }
-  });
-});
-
-describe('the outbox', () => {
-  test('an ID sends once, a cut-off send stays unknown, and an old one is not taken any more', () => {
-    const queue = new MessageQueue('whatsapp', ':memory:');
-    try {
-      const outbox = new Outbox(queue);
-      outbox.add('a', 'chat', 'one', 1000);
-      expect(outbox.add('a', 'chat', 'one', 5000).at).toBe(1000);
-      expect(() => outbox.add('a', 'chat', 'two')).toThrow('another message');
-      expect(() => outbox.add('a', 'other', 'one')).toThrow('another message');
-      expect(outbox.leftAs(outbox.get('a')!.wireId)).toBeNull();
-      expect(outbox.take(1001)!.id).toBe('a');
-      expect(outbox.take(1002)).toBeNull();
-      expect(outbox.withdraw('a', 'late')).toBe(false);
-      outbox.cutOff();
-      expect(outbox.get('a')!.state).toBe('unknown');
-      expect(outbox.take(1003)).toBeNull();
-      outbox.add('b', 'chat', 'late', 1000);
-      expect(outbox.take(1000 + TAKE_WITHIN_MS)).toBeNull();
-      outbox.add('c', 'chat', 'taken back', 9e9);
-      expect(outbox.withdraw('c', 'no connection')).toBe(true);
-      expect(outbox.take(9e9 + 1)).toBeNull();
-    } finally { queue.close(); }
-  });
-
-  test('an ID that went out says so when its person is asked for by the number instead of the hidden ID', () => {
-    const queue = new MessageQueue('whatsapp', ':memory:');
-    try {
-      const outbox = new Outbox(queue);
-      outbox.add('a', '900000000001111@lid', 'one');
-      outbox.settle(outbox.take()!.id, 'sent', null);
-      expect(() => outbox.add('a', '15550001111@s.whatsapp.net', 'one')).toThrow('another message');
-      queue.link('900000000001111@lid', '15550001111@s.whatsapp.net');
-      expect(outbox.add('a', '15550001111@s.whatsapp.net', 'one')).toMatchObject({ state: 'sent' });
-      expect(() => outbox.add('a', '15550002222@s.whatsapp.net', 'one')).toThrow('another message');
-    } finally { queue.close(); }
-  });
-
-  test('a clock that is set back lets nothing go out late', () => {
-    const queue = new MessageQueue('whatsapp', ':memory:');
-    try {
-      const outbox = new Outbox(queue);
-      outbox.add('a', 'chat', 'Are you still there?', 1_800_000_000_000);
-      expect(outbox.take(1_800_000_000_000 - 5 * 60_000)).toBeNull();
-      expect(outbox.get('a')).toMatchObject({ state: 'failed' });
-      expect(outbox.take(1_800_000_000_001)).toBeNull();
-    } finally { queue.close(); }
-  });
-
-  test('once the other phone has the message, nothing makes it unknown again', () => {
-    const queue = new MessageQueue('whatsapp', ':memory:');
-    try {
-      const outbox = new Outbox(queue);
-      const { wireId } = outbox.add('a', 'chat', 'one');
-      outbox.take();
-      outbox.receipt('a', false, 5000);
-      outbox.settle('a', 'unknown', 'no answer');
-      expect(outbox.get('a')).toMatchObject({ state: 'sent', deliveredAt: 5000, message: null });
-      expect(outbox.leftAs(wireId)!.to).toBe('chat');
-      outbox.goesTo('a', 'real chat');
-      expect(outbox.leftAs(wireId)!.to).toBe('real chat');
-    } finally { queue.close(); }
-  });
-
-  test('what another program sent keeps its ID, and one without a confirmation stays unknown', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'sent-'));
-    const queue = new MessageQueue('whatsapp', ':memory:');
-    const record = (rows: Record<string, unknown>) => { const path = join(dir, 'sent.json'); writeFileSync(path, JSON.stringify(rows)); return readSent(path); };
-    const row = (state: string, over: Record<string, unknown> = {}) => ({ jid: 'chat', text: `text ${state}`, at: '2026-12-23T18:00:00.000Z', state, id: `3EB0${state}`, ...over });
-    try {
-      const outbox = new Outbox(queue);
-      const states = ['sending', 'submitted', 'error', 'sent', 'delivered', 'read'];
-      outbox.takeOver(record({ ...Object.fromEntries(states.map(state => [state, row(state, state === 'sending' ? { id: undefined } : {})])), made: { name: 'Lunch', members: ['b', 'a'], at: '2026-12-23T18:00:00.000Z', state: 'created', jid: 'g' }, begun: { name: 'Trip', members: ['a'], at: '2026-12-23T18:00:00.000Z', state: 'creating' } }));
-      expect(states.map(id => outbox.get(id)!.state)).toEqual(['unknown', 'unknown', 'failed', 'sent', 'sent', 'sent']);
-      expect(outbox.addGroup('made', 'Lunch', ['a', 'b'])).toMatchObject({ state: 'sent', to: 'g', message: null });
-      expect(outbox.addGroup('begun', 'Trip', ['a'])).toMatchObject({ state: 'unknown' });
-      expect(() => outbox.addGroup('begun', 'Trip', ['a', 'b'])).toThrow('another message or group');
-      expect(outbox.take(0)).toBeNull();
-      expect(outbox.add('read', 'chat', 'text read')).toMatchObject({ state: 'sent', wireId: '3EB0read', to: 'chat', at: Date.parse('2026-12-23T18:00:00.000Z') });
-      expect(() => outbox.add('read', 'chat', 'other text')).toThrow('another message');
-      expect(outbox.leftAs('3EB0submitted')!.id).toBe('submitted');
-      for (const bad of [row('new-state'), row('toString'), row('sent', { text: 1 }), row('sent', { at: 'yesterday' }), row('sent', { jid: undefined }), row('sent', { text: undefined, name: 'Lunch' }), row('created', { text: undefined, name: 'Lunch', members: ['a'], jid: undefined }), row('creating', { text: undefined, name: 'Lunch' })]) expect(() => record({ bad })).toThrow('"bad"');
-    } finally { queue.close(); rmSync(dir, { recursive: true, force: true }); }
-  });
-
-  test('a queue from before groups could be created keeps its messages and takes groups', () => {
-    const queue = new MessageQueue('whatsapp', ':memory:');
-    try {
-      queue.db.exec(`CREATE TABLE outbox (id TEXT PRIMARY KEY, chat TEXT NOT NULL, text TEXT NOT NULL, state TEXT NOT NULL, message TEXT, wire_id TEXT NOT NULL UNIQUE, at INTEGER NOT NULL, sent_to TEXT, delivered_at INTEGER, read_at INTEGER);
-        INSERT INTO outbox VALUES ('a','chat','one','sent',NULL,'3EB0A',5,'chat',6,NULL)`);
-      const outbox = new Outbox(queue);
-      expect(outbox.get('a')).toEqual({ id: 'a', chat: 'chat', to: 'chat', text: 'one', members: null, state: 'sent', message: null, wireId: '3EB0A', at: 5, deliveredAt: 6, readAt: null });
-      expect(new Outbox(queue).addGroup('g', 'Trip', ['b', 'a', 'b'])).toMatchObject({ members: ['a', 'b'], state: 'waiting' });
-      outbox.take();
-      expect(outbox.leftAs(outbox.get('g')!.wireId)).toBeNull();
-    } finally { queue.close(); }
-  });
-
-  test('nothing asked for under one link goes out under the next', () => {
-    const queue = new MessageQueue('whatsapp', ':memory:');
-    try {
-      const outbox = new Outbox(queue);
-      outbox.add('a', 'chat', 'one');
-      linkedTo(queue, '15550009999@s.whatsapp.net');
-      expect(outbox.take()).toBeNull();
-      expect(outbox.get('a')).toMatchObject({ state: 'failed' });
-    } finally { queue.close(); }
-  });
-
-  test('a recipient is a phone number with its country code or a chat ID, nothing else', () => {
-    expect(['+1 (555) 000-1111', '0015550001111', '15550001111@s.whatsapp.net'].map(chatOf)).toEqual(Array(3).fill('15550001111@s.whatsapp.net'));
-    expect(chatOf('120363000000000001@g.us')).toBe('120363000000000001@g.us');
-    for (const to of ['', 'Dana', '555', '0555 0001111', 'status@broadcast', '1@newsletter', '15550001111@example.com', '15550001111:3@s.whatsapp.net']) expect([to, chatOf(to)]).toEqual([to, null]);
   });
 });

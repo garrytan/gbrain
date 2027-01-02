@@ -5,9 +5,11 @@
 import { isThinClient } from '../core/config.ts';
 import { tryLoadConfig } from './safe-config.ts';
 import { resolveBrainId } from '../core/brain-resolver.ts';
+import { loadMounts } from '../core/brain-registry.ts';
 import { getCliOptions } from '../core/cli-options.ts';
 import { resolveSourceIdEngineFree } from '../core/source-resolver.ts';
-import { installCliRouting, recordedSource, routingFlagsFor, type FixRouting } from '../core/fix-routing.ts';
+import { cliRouting, installCliRouting, recordedBrain, recordedSource, routingFlagsFor, type FixRouting } from '../core/fix-routing.ts';
+export { noteResolvedBrain } from '../core/fix-routing.ts';
 
 /**
  * Install the pin for this invocation. `serve` installs nothing: its fixes are rendered per request by
@@ -21,8 +23,9 @@ export function installCliRoutingFor(currentCommand: () => string | undefined, a
 
 /**
  * A1: the routing every CLI-surface fix in this invocation pins
- * (src/core/fix-routing.ts). Brain: the id connectEngine resolves (flag →
- * GBRAIN_BRAIN_ID → .gbrain-mount → mount path → host). Source: the first
+ * (src/core/fix-routing.ts). Brain: the one this invocation opened or asked, else
+ * the id connectEngine resolves (flag → GBRAIN_BRAIN_ID → .gbrain-mount → mount
+ * path → host). Source: the first
  * source the invocation resolved through the ambient chain, else the
  * engine-free tiers for a command that routes `--source`. A thin client pins
  * nothing: it has no local mounts (`--brain` is refused there) and its remote
@@ -51,6 +54,13 @@ export function cliRoutingProvider(currentCommand: () => string | undefined, arg
     }
     if (base.thin) return undefined;
     const source = recordedSource() ?? base.source;
-    return { ...(base.brain ? { brain: base.brain } : {}), ...(source ? { source } : {}) };
+    const brain = recordedBrain() ?? base.brain;
+    return { ...(brain ? { brain } : {}), ...(source ? { source } : {}) };
   };
+}
+
+/** The brain this invocation ran on, when this machine has more than one; a result that changed data names it. */
+export function chosenBrain(): string | undefined {
+  const brain = cliRouting()?.brain;
+  try { return loadMounts().length > 0 ? brain : undefined; } catch { return brain; } // silent-read-ok: an unreadable mount list names the brain anyway
 }

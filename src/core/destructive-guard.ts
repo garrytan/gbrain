@@ -1,5 +1,6 @@
 import { assertUnmanagedCanonicalWriter } from './persistence/maintenance.ts';
 import { managedPersistenceEnabled } from './persistence/ownership.ts';
+import { countKeptPages } from './persistence/kept-pages.ts';
 /**
  * Destructive operation guard — v0.26.5
  *
@@ -9,7 +10,7 @@ import { managedPersistenceEnabled } from './persistence/ownership.ts';
  * Three layers:
  *   1. Impact preview — always shown before destructive actions
  *   2. Confirmation gate — requires --confirm-destructive or interactive "type source name"
- *   3. Soft-delete with TTL — sources are tombstoned for 72h before permanent deletion
+ *   3. Soft-delete — an archived source stays stored until somebody purges it
  *
  * Design principle: the blast radius should be visible BEFORE you pull the trigger,
  * and recoverable AFTER you pull it (within a grace period).
@@ -19,6 +20,8 @@ import type { BrainEngine } from './engine.ts';
 import { SOURCE_CONFIG_OBJECT_SQL } from './source-config-sql.ts';
 import { rmSync, lstatSync, realpathSync } from 'node:fs';
 import { resolve as resolvePath } from 'node:path';
+import { loadAllSources } from './sources-load.ts';
+import { formatBackup } from './backup-still-on.ts';
 import { isPathContained } from './path-confine.ts';
 import { defaultCloneDir } from './sources-ops.ts';
 import { gbrainPath } from './config.ts';
@@ -61,6 +64,8 @@ export interface DestructiveImpact {
    * read it as `?? 0`.
    */
   factCount?: number;
+  /** Copies of deleted pages the nightly cleanup kept (persistence/kept-pages.ts): they go with the source, and are often the only text left of it. Read as `?? 0`. */
+  keptCount?: number;
   episodeEnrollmentCount?: number;
   episodeEnrollments?: SourceEpisodeEnrollment[];
   /** Human-readable summary line */
@@ -261,12 +266,14 @@ export async function assessDestructiveImpact(
   const episodeEnrollments = await inspectSourceEpisodeEnrollments(engine, sourceId);
   const episodeEnrollmentCount = episodeEnrollments.length;
 
+  const keptCount = await countKeptPages(engine, sourceId);
   const parts: string[] = [];
   if (pageCount > 0) parts.push(`${pageCount.toLocaleString()} pages`);
   if (chunkCount > 0) parts.push(`${chunkCount.toLocaleString()} chunks`);
   if (embeddingCount > 0) parts.push(`${embeddingCount.toLocaleString()} embeddings`);
   if (fileCount > 0) parts.push(`${fileCount.toLocaleString()} files`);
   if (factCount > 0) parts.push(`${factCount.toLocaleString()} facts`);
+  if (keptCount > 0) parts.push(`${keptCount.toLocaleString()} kept copies of deleted pages`);
   if (episodeEnrollmentCount > 0) parts.push(`${episodeEnrollmentCount.toLocaleString()} episode enrollment(s)`);
 
   const summary = parts.length > 0
@@ -280,6 +287,7 @@ export async function assessDestructiveImpact(
     chunkCount,
     embeddingCount,
     fileCount,
+    keptCount,
     factCount,
     oauthClientCount,
     episodeEnrollmentCount,
@@ -308,13 +316,13 @@ export function checkDestructiveConfirmation(
   // No data = no risk. Facts gate exactly like pages (cathedral-6): a
   // fact-only source (revoked agent workspace) is data at stake, not empty.
   if (impact.pageCount === 0 && impact.chunkCount === 0 && impact.fileCount === 0
-    && (impact.factCount ?? 0) === 0 && (impact.episodeEnrollmentCount ?? 0) === 0) {
+    && (impact.factCount ?? 0) === 0 && (impact.keptCount ?? 0) === 0 && (impact.episodeEnrollmentCount ?? 0) === 0) {
     return null;
   }
 
   if (opts.confirmDestructive) return null;
 
-  if (opts.yes && impact.pageCount === 0 && (impact.factCount ?? 0) === 0 && (impact.episodeEnrollmentCount ?? 0) === 0) return null;
+  if (opts.yes && impact.pageCount === 0 && (impact.factCount ?? 0) === 0 && (impact.keptCount ?? 0) === 0 && (impact.episodeEnrollmentCount ?? 0) === 0) return null;
 
   return (
     `\n${impact.summary}\n\n` +
@@ -326,11 +334,11 @@ export function checkDestructiveConfirmation(
 // ── Soft Delete ─────────────────────────────────────────────
 
 /**
- * Soft-delete a source: mark `archived = true` with a 72h TTL. Pages remain
+ * Soft-delete a source: mark `archived = true` with a 72h `archive_expires_at`. Pages remain
  * in DB; the source is hidden from search via `buildVisibilityClause` and
  * federation is disabled via the existing `config.federated` JSONB key. After
- * TTL expires, the autopilot purge phase or manual `gbrain sources purge`
- * permanently removes the row (cascade delete to pages + chunks).
+ * that time a manual `gbrain sources purge` or a submitted `purge` job permanently removes
+ * the row (cascade delete to pages + chunks); nothing removes it on its own.
  *
  * v0.26.5: archive state moved from `config` JSONB keys to real columns
  * (`archived`, `archived_at`, `archive_expires_at`). Migration v34 backfills
@@ -467,7 +475,7 @@ export interface PurgeExpiredResult {
  *
  * v0.26.5 used a single set-based DELETE; gbrain#4115 showed one FK-blocked
  * source (a revoked-but-retained oauth_client under v64's ON DELETE RESTRICT)
- * aborted the whole statement, wedging the nightly purge forever. The sweep is
+ * aborted the whole statement, wedging the purge forever. The sweep is
  * now per-source: each DELETE re-checks the expiry predicate (no
  * select-then-delete race with a concurrent restore), ONLY the FK-restriction
  * error class (SQLSTATE 23503) is treated as blocked-and-reported.
@@ -488,7 +496,7 @@ async function unverifiedArchives(engine: BrainEngine): Promise<PurgeExpiredResu
 
 export async function purgeExpiredSources(
   engine: BrainEngine,
-  opts?: { dryRun?: boolean },
+  opts?: { dryRun?: boolean; keepStorage?: boolean },
 ): Promise<PurgeExpiredResult> {
   if(await managedPersistenceEnabled(engine)){
     const {runManagedSourceLifecycle}=await import('./persistence/source-lifecycle.ts');
@@ -496,7 +504,7 @@ export async function purgeExpiredSources(
     const result:PurgeExpiredResult={purged:[],blocked:await unverifiedArchives(engine)};
     if (opts?.dryRun) return { purged: candidates.map(c => c.id), blocked: result.blocked };
     for(const source of candidates){
-      try{const receipt=await runManagedSourceLifecycle(engine,{operation:'purge',sourceId:source.id,expectedIncarnation:source.incarnation,confirmDestructive:true,expiredOnly:true});if(!receipt.noop)result.purged.push(source.id);}
+      try{const receipt=await runManagedSourceLifecycle(engine,{operation:'purge',sourceId:source.id,expectedIncarnation:source.incarnation,confirmDestructive:true,expiredOnly:true,...(opts?.keepStorage?{keepStorage:true}:{})});if(!receipt.noop)result.purged.push(source.id);}
       catch(error){
         const opErr = error instanceof OperationError && ['source_pages_remain', 'source_referenced', 'episodes_busy', 'migrations_pending'].includes(error.code) ? error : null;
         result.blocked.push({
@@ -524,13 +532,14 @@ export async function purgeExpiredSources(
         engine,
         { sourceId: id, operation: 'expired_purge', holder: 'unmanaged:expired-purge', expiredArchiveOnly: true },
         (claim) => import('./owned-folder/remove.ts').then(({ removeOwnedFolderThen }) =>
-          removeOwnedFolderThen(engine, id, { existingClaim: claim }, (activeClaim) => deleteSourceRow(engine, id, { expiredArchiveOnly: true, claim: activeClaim }))),
+          removeOwnedFolderThen(engine, id, { keep: opts?.keepStorage, existingClaim: claim }, (activeClaim) => deleteSourceRow(engine, id, { expiredArchiveOnly: true, claim: activeClaim, keepStorage: opts?.keepStorage }))),
         () => false,
       );
       if (deleted) {
         purged.push(id);
         const { teardownDeletedSourceDurability } = await import('./brain-repo-durability.ts');
-        await teardownDeletedSourceDurability(id, candidate.local_path);
+        const backup = await teardownDeletedSourceDurability(id, candidate.local_path, undefined, await loadAllSources(engine, { includeArchived: true }));
+        if (backup) console.error(`[gbrain] Source "${id}" was purged. ${formatBackup(backup)}`);
         // github-kind mirrors are gbrain-owned only when created at the
         // default clone location. Never recursively delete an altered or
         // symlinked path outside the managed clone root.
@@ -538,7 +547,7 @@ export async function purgeExpiredSources(
           const cfg = (typeof candidate.config === 'string'
             ? JSON.parse(candidate.config)
             : (candidate.config ?? {})) as Record<string, unknown>;
-          if (cfg.kind === 'github' && cfg.gh_managed === true && candidate.local_path) {
+          if (!opts?.keepStorage && cfg.kind === 'github' && cfg.gh_managed === true && candidate.local_path) {
             // STRICT containment: isPathContained accepts child === parent, so
             // a corrupt row whose local_path IS the clone root would rm -rf
             // every mirror. Require a real subtree AND pin the gh_managed
@@ -641,16 +650,13 @@ export function formatImpact(impact: DestructiveImpact): string {
 }
 
 export function formatSoftDelete(sd: SoftDeletedSource): string {
-  const hours = Math.round((sd.expiresAt.getTime() - Date.now()) / (1000 * 60 * 60));
   return [
     ``,
     `Source "${sd.id}" archived (soft-deleted).`,
-    `  ${sd.pageCount.toLocaleString()} pages preserved for ${SOFT_DELETE_TTL_HOURS}h.`,
-    `  Expires: ${sd.expiresAt.toISOString()} (~${hours}h from now)`,
-    `  Removed from search. Data intact.`,
+    `  ${sd.pageCount.toLocaleString()} pages removed from search. Their text stays stored until someone deletes the source for good.`,
     ``,
     `  Restore:  gbrain sources restore ${sd.id}`,
-    `  Purge now: gbrain sources purge ${sd.id} --confirm-destructive`,
+    `  Delete for good: gbrain sources purge ${sd.id} --confirm-destructive`,
     ``,
   ].join('\n');
 }

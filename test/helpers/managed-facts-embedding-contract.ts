@@ -17,6 +17,7 @@ import { serializePageToMarkdown } from '../../src/core/markdown.ts';
 import { upsertFactRow } from '../../src/core/facts-fence.ts';
 import { withEnv } from './with-env.ts';
 import { testWaitMs } from './wait-for.ts';
+import { drainEffects } from './label-repair.ts';
 import { __setMaintenanceWriteWaitForTests } from '../../src/core/persistence/maintenance-wait.ts';
 
 const hostModel = 'openai:text-embedding-3-large';
@@ -143,6 +144,7 @@ export async function exerciseManagedEmbedding(engine: BrainEngine, scenario: Ca
           expect(embeddings).toEqual(['text-embedding-3-small']);
           const [retained] = await engine.executeRaw<{ signature: unknown }>("SELECT intent->'embedding' AS signature FROM persistence_requests WHERE source_id=$1 AND slug=$2", [sourceId, slug]);
           expect(retained.signature).toEqual({ model: selectedModel, dimensions: 1536 });
+          await drainEffects(engine, sourceId);
           await engine.setConfig('embedding_model', hostModel);
           expect(await run()).toEqual(result);
           expect(generations).toBe(1);

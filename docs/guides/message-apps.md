@@ -1,11 +1,13 @@
 # WhatsApp in your brain
 
 Link your WhatsApp once, and gbrain saves your conversations as pages: one page per chat and day. It runs inside
-`gbrain serve --http` on a server that is always on, as a linked device like WhatsApp Web. Signal and iMessage follow.
+`gbrain serve --http` on a server that is always on, as a linked device like WhatsApp Web. It only reads: gbrain sends
+no messages, read receipts, reactions or "typing".
 
-**Say to your agent:** *"Send Alice Example on WhatsApp: I'm running ten minutes late"* — *"Did my WhatsApp message to
-Alice arrive?"* — *"Create a WhatsApp group called Bike trip with Alice and Charlie."* These run `gbrain messages send`,
-`show` and `group`. *"What did Alice write about the lease?"* searches the saved pages.
+WhatsApp doesn't offer this officially. It can end the link, or block an account for a time or for good.
+
+**Say to your agent:** *"What did Alice write about the lease?"* or *"What did we agree on in the Bike trip group last
+week?"* It finds the saved pages with its usual search.
 
 ## Link it
 
@@ -13,8 +15,9 @@ Your setup page starts the link and shows a QR code or a code to type on your ph
 devices). The admin endpoints below do the same. The first link downloads the WhatsApp client, about 50 packages from
 npm, each checked against a checksum in gbrain's source code. Nothing is downloaded before you link.
 
-From then on every message is saved: who wrote it, when, and in which chat. Photos and other files are named, not
-stored. An edit or a deletion adds a line, and the first text stays.
+From then on every message is saved: who wrote it, when, in which chat, and which message it answers. Photos and other
+files are named, not stored. An edit or a deletion adds a line, and the first text stays. A name you haven't saved in
+your phone comes with the last four digits of its number, because anyone can call himself anything.
 
 **Groups:** a group's messages are saved once you have written in it, including what was said before. To save every group:
 
@@ -22,73 +25,85 @@ stored. An edit or a deletion adds a line, and the first text stays.
 gbrain config set messages.whatsapp.groups all
 ```
 
-**Where the pages go:** into a source of their own, `whatsapp`. To use another one:
-`gbrain config set messages.whatsapp.source <source id>`.
-
-## What gbrain sends
-
-gbrain sends nothing by itself: no read receipts, reactions, "typing" or automatic answers. One command sends one text:
+**Beside another program that saves WhatsApp already:** both can be linked at once. Set this before you link, and gbrain
+collects everything without writing pages:
 
 ```bash
-gbrain messages send whatsapp --to +15550001111 --text-file message.txt --id approval-17 --json
-gbrain messages show whatsapp --id approval-17 --json
+gbrain config set messages.whatsapp.pages_from later
 ```
 
-- **You approve what your agent writes.** It shows you the exact text and who gets it, and sends only once you have approved
-  exactly that; for a group, the exact name and people. Text you wrote yourself, word for word, needs no extra step. The
-  command's help tells every agent so. gbrain itself can't tell whether you were asked: whoever can run commands on the
-  server can send.
-- The text goes out exactly as it is in the file.
-- The same `--id` never sends twice; it returns what became of the first message.
-- Only the person or group you name gets it, also when a phone asks for a message again. If WhatsApp knows the number under
-  another one, nothing is sent and the result names it.
-- Exit code 0: sent. 1: not sent. 3: it may have been sent, so look at the chat before you send it again.
-- `show` also says when the message was delivered and read.
-- The command works only on the server itself. No MCP tool and no web address can send.
+Once the other program has stopped writing pages, give the time of its last message, such as `2027-01-09T18:00:00Z`. What
+arrives from then on goes onto pages. What arrived before, the phone's history included, stays in the queue: agents don't find them, `kept_back` and
+`gbrain doctor` count them, and nothing deletes them. `gbrain config unset messages.whatsapp.pages_from` puts all of them on
+pages. `bun scripts/move-whatsapp.ts --compare <folder of .jsonl files>` counts per day what only one of the two has.
 
-`gbrain messages group` creates one group with the people you name, and writes nothing in it:
+**Where the pages go:** into a source of their own, `whatsapp`, which gbrain makes with the first message. Only you and
+your own agents read it until you share the source. `gbrain sources` lists, renames, shares and archives it like any other.
+While it is archived, new messages wait on disk.
 
-```bash
-gbrain messages group whatsapp --name "Bike trip" --member +15550001111 --member +15550002222 --id approval-18 --json
-```
-
-- `chat` in the result is the group's chat ID, for `send --to`.
-- The same `--id` never creates a second group. If WhatsApp doesn't confirm it, the result stays `unknown` (exit code 3):
-  look in WhatsApp before you try again under a new ID.
-- If one of the numbers has no WhatsApp account, or WhatsApp answers with another number, no group is created. If WhatsApp doesn't let somebody be added, the group
-  exists without them and `message` names them.
+**Two numbers:** link the second one under a name, such as `whatsapp:work`. It gets a link, a source (`whatsapp-work`) and a
+state of its own. A new phone number is linked the same way; the pages of the old one stay.
 
 ## One brain per machine
 
 The messages belong to the brain that was running when you linked. A server with another brain, such as
 `gbrain --brain <name> serve --http`, leaves them alone and shows `other_brain`. To save them in that brain from then on, run
 the command in that server's log (`gbrain config set messages.brain <id>`) there. You need it too after starting over with
-a new, empty brain. The brain's ID is in `queue.sqlite`, so a restored copy still belongs to it.
+a new, empty brain. If the first brain's server goes on running, give that brain another ID (`gbrain config set messages.brain <any other word>`), or
+both take the messages. The brain's ID is in `queue.sqlite`, so a restored copy still belongs to it.
+
+**On the Rust engine** gbrain doesn't collect WhatsApp yet. `gbrain engine move`, `gbrain serve`, `gbrain sync` and
+`gbrain doctor` say so. `gbrain engine back` starts it again.
 
 ## When something stops
 
-`GET /admin/api/v1/message-connections` shows each app as `working`, `failing`, `needs_you` or `off`, with a reason.
-gbrain retries everything it can by itself. `needs_you` means the link has to be made again: turn the app off, then link it.
+`GET /admin/api/v1/message-connections` shows each linked number as `working`, `failing`, `needs_you` or `off`, with a
+reason, and `gbrain doctor` warns (`chat_apps`). gbrain retries everything it can by itself. `needs_you` means that only you
+can fix it, mostly by linking the phone again.
+
+**gbrain never reconnects in a loop.** Each time WhatsApp ends the connection soon, the pause before the next try doubles, up
+to 15 minutes. After 12 in a row gbrain stops, shows `turned_away`, and looks once a day. Restarting the server doesn't
+start the count over. `POST /admin/api/v1/message-connections/whatsapp/on` tries again at once. Messages wait at WhatsApp
+meanwhile. When WhatsApp has ended the link or blocked the account, gbrain doesn't try again at all (`logged_out`) and
+waits until you link the phone again.
 
 No message is confirmed to WhatsApp before it is on this machine's disk, and it stays there for 30 days after its page
-was saved. Queue and login are in one file, `~/.gbrain/messages/whatsapp/queue.sqlite`. The login in it is encrypted; its
-key is in the [credential vault](credential-vault.md). A message that WhatsApp never makes readable for this device leaves a
-line in its chat after 24 hours.
+was saved. Queue and login are in one file, `~/.gbrain/messages/whatsapp/queue.sqlite` (`whatsapp-work` for a second number).
+The login in it is encrypted; its key is in the [credential vault](credential-vault.md). A message that WhatsApp never makes
+readable for this device leaves a line in its chat after 24 hours.
 
-**Backups:** keep `queue.sqlite` in them, because messages of groups you haven't written in are nowhere else. Copy it with
-`sqlite3 queue.sqlite ".backup <target>"`, and leave out `credentials.json`, which holds the key. After a restore, what
-arrived in those groups since the copy is missing. gbrain notices that, and `possible_gap` in the list of apps says from when
-to when for 30 days.
+**If you delete a day's page,** it stays deleted, and what arrives later that day goes onto a page of its own. You can still
+restore the first one.
+
+**Backups:** `gbrain backup create` names `queue.sqlite` and leaves it out. Keep a copy from the same moment with the backup,
+because messages of groups you haven't written in are nowhere else:
+
+```bash
+sqlite3 ~/.gbrain/messages/whatsapp/queue.sqlite ".backup whatsapp-copy.sqlite"
+```
+
+To put it back, stop gbrain, and then:
+
+```bash
+mkdir -p ~/.gbrain/messages/whatsapp
+sqlite3 ~/.gbrain/messages/whatsapp/queue.sqlite ".restore whatsapp-copy.sqlite"
+```
+
+Link the phone again afterwards: a login from a copy is out of date, and WhatsApp may refuse it. What arrived in those groups
+since the copy is missing. gbrain notices that, and `possible_gap` says from when to when for 30 days.
+
+**Moving to another server:** turn WhatsApp off, take `~/.gbrain/messages` along, and link it there.
 
 **Turning it off** ends the link at WhatsApp and deletes the login. Your saved pages stay.
 
 ## Endpoints
 
-All need an admin session; the POSTs also need the CSRF token and an `Idempotency-Key`.
+All need an admin session; the POSTs also need the CSRF token and an `Idempotency-Key`. For a second number, write
+`whatsapp:<name>` in place of `whatsapp`.
 
 | Call | What it does |
 |---|---|
-| `GET /admin/api/v1/message-connections` | The state of every app |
+| `GET /admin/api/v1/message-connections` | The state of every app and number |
 | `POST /admin/api/v1/message-connections/whatsapp/pairing` | Starts a link: `{"method":"qr"}` or `{"method":"phone_code","phone":"15550001111"}` |
 | `GET /admin/api/v1/message-connections/whatsapp/pairing` | The open link with its code |
 | `POST /admin/api/v1/message-connections/whatsapp/pairing/cancel` | Ends the open link: `{"id":"…"}` |
@@ -96,6 +111,5 @@ All need an admin session; the POSTs also need the CSRF token and an `Idempotenc
 
 ## Moving from another Baileys program
 
-`scripts/move-whatsapp.ts` takes over the login of another program, the messages it wrote down and its record of what it
-sent and which groups it created (`--sent`), without a new link. An ID that program used doesn't send or create again.
-Stop that program for good first: two programs on one login lose messages.
+`scripts/move-whatsapp.ts` takes over the login of another program (`--login`) and the messages it wrote down (`--raw`),
+without a new link. Stop that program for good first: two programs on one login lose messages.

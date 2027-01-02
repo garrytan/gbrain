@@ -12,7 +12,7 @@ SLUG=$(gbrain capture "..." --quiet)
 
 Page writes return durable receipts. Replacements require the revision you read or explicit `force`; keep the request UUID when retrying. Accepted work can remain queued while its owner is unavailable, and uncertain publication has an explicit recovery state. Embedding completion is separate from canonical commitment. A source without a configured repository can hold DB-only pages, which need a database backup alongside withdrawal and receipt records. See [concurrent writes](concurrent-writes.md) and the [persistence boundary](../architecture/system-of-record.md#page-write-persistence-boundary). Default slug `inbox/YYYY-MM-DD-<hash8>` so captures cluster in a predictable triage location. On thin-client installs the verb routes through MCP to the server.
 
-`gbrain capture --file` and single-file `gbrain import <file>` convert `.docx`, `.xlsx`, `.pptx`, `.csv`, `.tsv`, and `.svg` offline into bounded Markdown while keeping original files untouched (`gbrain import` defaults to `<stem>-<ext>`, accepts `--slug <slug>`, and refuses `slug_conflict` rather than overwriting an unrelated page; directory imports opt in with `gbrain import <dir> --convert-documents`). Importing a document again updates its note only while nobody has edited it; an edited note is kept, and a changed document is then reported as not imported. Conversion and image-decoding limits (`ingestion.zip_max_ratio`, `ingestion.max_image_pixels`) are in [limits per entry point](memory-boundaries.md#large-page-limits).
+`gbrain capture --file` and single-file `gbrain import <file>` convert `.docx`, `.xlsx`, `.pptx`, `.csv`, `.tsv`, and `.svg` offline into bounded Markdown while keeping original files untouched (`gbrain import` defaults to `<stem>-<ext>`, accepts `--slug <slug>`, and refuses `slug_conflict` rather than overwriting an unrelated page; directory imports opt in with `gbrain import <dir> --convert-documents`). Importing a document again updates its note only while nobody has edited it; an edited note is kept, and a changed document is then reported as not imported. Conversion and image-decoding limits (`ingestion.zip_max_ratio`, `ingestion.max_image_pixels`) are in [limits per entry point](memory-boundaries.md#large-page-limits). Excel dates, times and percentages are written as `2026-03-17`, `14:30` and `25%`; a note whose source could not be converted in full carries `truncated: true` and a reason. Two folders can hold files with the same path: importing the second keeps the first folder's notes, reports `slug_conflict` for each such file and names both; rename the refused file, import the folder into a source of its own (`--source <id>`), or let it win with `--fresh`. RTF files are not converted: `capture` and `append` refuse them instead of saving their source, so save the document as `.docx` first.
 
 **Say to your agent:** *"Remember this: ..."* — *"Save this thought to my brain"* — *"Capture this."* And to fill an empty brain from your existing life: *"Fill my brain"* (the cold-start skill walks your email, calendar, contacts, and archives one consented step at a time).
 
@@ -86,7 +86,7 @@ assignments (quoted values may contain punctuation), and typed passwords
 after a credential label (see [Credential redaction](#credential-redaction)) become `<REDACTED:…>` placeholders (preview with
 `--dry-run`; no pattern set is complete, so if a secret still lands see
 ["If a secret reached the brain"](../../SECURITY.md#if-a-secret-reached-the-brain):
-rotate it, then `gbrain delete <slug> --purge`). Embedding is off by default
+rotate it, then run the command `gbrain delete <slug> --purge --dry-run` prints). Embedding is off by default
 for bulk backfills, and re-runs are free — unchanged sessions skip on content hash:
 
 ```bash
@@ -97,6 +97,16 @@ gbrain transcripts ingest --max-bytes 4gb <store>          # oversized store; om
 gbrain transcripts ingest --all --include-guardian         # also import Codex guardian_review rollouts
 gbrain transcripts status                    # found vs imported, per harness
 ```
+
+Importing a chat again adds what is new. It keeps the turns already on its page, also when the tool has shortened the
+chat file since, and the notes and dated entries someone added to the page ([which turns stay](conversation-archive.md#when-a-tool-shortens-its-chat-file)).
+
+`--since last` starts from the newest turn the previous clean run saw, or from the time that run started if that is
+earlier, so a turn written while it was reading is picked up by the next run. A session resumed into a new file (Claude
+Code, Codex) gets its own page beside the page of the session it continues, and a Gemini CLI session resumed from a
+legacy `.json` is read from that file and the `.jsonl` beside it together, whichever of the two you name. Releases before these rules could overwrite one page with the
+other file's text; `gbrain transcripts ingest <file>` on that session's files rewrites its page, if you still have
+them.
 
 Codex `guardian_review` approval rollouts are skipped by default across discovery, `transcripts ingest`, `transcripts status`, `transcripts recover codex`, and `transcripts archive` without tripping format-drift checks or stalling `--since last` watermarks (non-guardian Codex subagents stay included); pass `--include-guardian` or run `gbrain config set transcripts.codex.include_guardian true` to opt in. Imported transcript pages also do not populate `wanted_links` (run `gbrain extract --stale` on existing brains to prune older transcript-origin wanted rows without modifying transcript pages).
 
@@ -206,8 +216,8 @@ never the text. The doctor check `transcript_secret_exposure` reads the
 audit's cached summary (it never scans pages itself) and says when no audit
 has run or what the last one found and how long ago. Review, edit and
 removal are separate steps: `gbrain get <slug>`, then `gbrain put <slug> <
-edited.md` to remove the credential, or `gbrain delete <slug> --purge` after
-asking the user. Rotate any real credential that reached a page (see
+edited.md` to remove the credential, or the command `gbrain delete <slug> --purge --dry-run`
+prints, after asking the user. Rotate any real credential that reached a page (see
 ["If a secret reached the brain"](../../SECURITY.md#if-a-secret-reached-the-brain)),
 then re-run the audit.
 
@@ -217,7 +227,7 @@ Or connect the account and skip the manual export entirely. `gbrain connectors`
 syncs your ChatGPT and Claude conversation history live, using your own browser
 session cookie — incrementally (a durable per-provider watermark, plus a
 trailing-window gap-heal), through the same redaction + idempotency pipeline, and
-optionally on a schedule. Credentials stay on your machine (`~/.gbrain/connectors/*.json`,
+optionally on a schedule. Credentials stay on your machine (`~/.gbrain/connectors/*.json`, or encrypted once you set that up,
 0600) and are sent only to the provider's own host:
 
 ```bash
@@ -235,6 +245,11 @@ as an MCP connector *inside* ChatGPT/Claude/Perplexity so those assistants can
 search your brain. `gbrain connectors` goes the other way: it pulls your
 conversation history *from* those accounts *into* the brain.)
 
-Third-party skillpacks can ship custom ingestion sources (Granola, Linear,
-voice, OCR) against the versioned `IngestionSource` contract at
-`gbrain/ingestion`. See [`docs/skillpack-anatomy.md`](../skillpack-anatomy.md).
+The versioned `IngestionSource` contract at `gbrain/ingestion` (and
+`gbrain/ingestion/test-harness`) defines a pluggable source interface, but stock
+GBrain does **not** wire a production runner (an ingest command or daemon,
+autopilot skillpack-source loader, or `ingestion_health` doctor check) yet —
+the loader and daemon are library/test-only primitives today. For custom feeds
+in production, run an external scheduler (cron/launchd) that writes via
+`gbrain import`, `gbrain capture`, `gbrain sync`, or MCP `put_page`. See
+[`docs/skillpack-anatomy.md`](../skillpack-anatomy.md).

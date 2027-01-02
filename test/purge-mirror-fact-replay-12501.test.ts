@@ -43,6 +43,7 @@ import {
   withFileBeliefBrain,
   type BeliefBrain,
 } from './helpers/belief-ledger.ts';
+import { withoutOriginal } from './helpers/purge-restored.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -730,8 +731,8 @@ describe('issue #12501: fact-purge replay chunks & request intent redaction (PGL
           [SOURCE, targetSlug, SECRET_CLAIM],
         );
         expect(aliceRow).toBeDefined();
-        const dry = await purgeOp.handler(b.ctx, { id: Number(aliceRow!.id), dry_run: true }) as { confirm_token: string };
-        await purgeOp.handler(b.ctx, { id: Number(aliceRow!.id), confirm: dry.confirm_token, reason: 'purge alice claim' });
+        const dry = await purgeOp.handler(b.ctx, { id: Number(aliceRow!.id), dry_run: true }) as { confirm_token: string; expected_revision: string };
+        await purgeOp.handler(b.ctx, { id: Number(aliceRow!.id), confirm: dry.confirm_token, expected_revision: dry.expected_revision, reason: 'purge alice claim' });
       });
 
       const into = join(fb.home, 'restored-unbacked-holding');
@@ -803,7 +804,7 @@ describe('issue #12501: fact-purge replay chunks & request intent redaction (PGL
 
       const into = join(fb.home, 'restored-uncovered-retry');
       // Restore first with no mirror? No: simulate an uncovered brain by removing coverage events after extracting, or using replayPurges directly on a PGLite clone without coverage!
-      await restorePgliteBackup({ archive, into, purgeMirror: join(fb.home, 'nonexistent-mirror.jsonl') });
+      await withoutOriginal(fb.home, () => restorePgliteBackup({ archive, into, purgeMirror: join(fb.home, 'nonexistent-mirror.jsonl') }));
       const opened = await openFileBeliefBrain(join(into, '.gbrain', 'brain.pglite'), SOURCE, join(into, 'content'));
       try {
         // Turn this restored brain into an uncovered (default) brain with no coverage stream.
@@ -940,7 +941,7 @@ describe('issue #12501: fact-purge replay chunks & request intent redaction (PGL
 
       // Restore first with no mirror, delete the facts/takes row from the restored clone so replay has claims.length === 0 (partial), then replay from mirror.
       const into = join(fb.home, 'restored-partial-hash-stores');
-      await restorePgliteBackup({ archive, into, purgeMirror: join(fb.home, 'nonexistent-mirror.jsonl') });
+      await withoutOriginal(fb.home, () => restorePgliteBackup({ archive, into, purgeMirror: join(fb.home, 'nonexistent-mirror.jsonl') }));
       const opened = await openFileBeliefBrain(join(into, '.gbrain', 'brain.pglite'), SOURCE, join(into, 'content'));
       try {
         await opened.brain.engine.executeRaw('DELETE FROM facts WHERE source_id = $1 AND gbrain_fact_fingerprint(fact) = $2', [SOURCE, factHash]);
@@ -1042,6 +1043,7 @@ describe('issue #12501: fact-purge replay chunks & request intent redaction (PGL
       let entityHash = '';
       let bareHash = '';
       let bareContentHash = '';
+      let secretId = 0, bareId = 0, takeId = 0, pageIds: Record<string, number> = {};
       let incarnation = '';
       await fb.open(async b => {
         await b.put(entitySlug, beliefPage({ prose: 'Alice Example is an engineer.', takes: [SECRET_CLAIM, KEPT_CLAIM] }));
@@ -1068,13 +1070,18 @@ describe('issue #12501: fact-purge replay chunks & request intent redaction (PGL
         entityHash = eh!.fp;
         bareHash = bh!.fp;
         bareContentHash = bp!.content_hash;
+        const factId = async (claim: string) => Number((await b.engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE source_id = $1 AND fact = $2', [SOURCE, claim]))[0]!.id);
+        secretId = await factId(SECRET_CLAIM);
+        bareId = await factId(bareClaim);
+        pageIds = Object.fromEntries((await b.engine.executeRaw<{ id: number; slug: string }>('SELECT id, slug FROM pages WHERE source_id = $1', [SOURCE])).map(p => [p.slug, Number(p.id)]));
+        takeId = Number((await b.engine.executeRaw<{ id: number }>('SELECT k.id FROM takes k JOIN pages p ON p.id = k.page_id WHERE p.source_id = $1 AND k.claim = $2', [SOURCE, SECRET_CLAIM]))[0]!.id);
       });
 
       const archive = join(fb.home, 'multi-subject-and-unbacked-census.gbrain-backup');
       await createPgliteBackup({ root: fb.home, output: archive });
 
       const into = join(fb.home, 'restored-multi-subject');
-      await restorePgliteBackup({ archive, into, purgeMirror: join(fb.home, 'nonexistent-mirror.jsonl') });
+      await withoutOriginal(fb.home, () => restorePgliteBackup({ archive, into, purgeMirror: join(fb.home, 'nonexistent-mirror.jsonl') }));
       const opened = await openFileBeliefBrain(join(into, '.gbrain', 'brain.pglite'), SOURCE, join(into, 'content'));
       try {
         const reqMulti = randomUUID();
@@ -1089,10 +1096,10 @@ describe('issue #12501: fact-purge replay chunks & request intent redaction (PGL
             kind: 'intent' as const, request: reqMulti, request_id: reqMulti, source_id: SOURCE, source_incarnation: incarnation,
             scope: 'fact' as const, recorded_at: t1, purge_epoch: 1,
             facts: [
-              { fact_hash: entityHash, visibility: 'world', subject: holdingSlug },
-              { fact_hash: entityHash, visibility: 'world', subject: entitySlug },
+              { fact_hash: entityHash, visibility: 'world', subject: holdingSlug, page_id: pageIds[holdingSlug]! },
+              { fact_hash: entityHash, visibility: 'world', subject: entitySlug, page_id: pageIds[entitySlug]! },
             ],
-            takes: [entityHash], lifetimes: [],
+            takes: [entityHash], lifetimes: [], fact_ids: [secretId], take_ids: [takeId],
           },
           { kind: 'committed' as const, request: reqMulti, recorded_at: t1 },
           // 2. Page purge deleting bareSlug (flips holding-page fact from backed -> unbacked mid-restore!)
@@ -1107,12 +1114,12 @@ describe('issue #12501: fact-purge replay chunks & request intent redaction (PGL
             kind: 'intent' as const, request: reqFactAfterPage, request_id: reqFactAfterPage, source_id: SOURCE, source_incarnation: incarnation,
             scope: 'fact' as const, recorded_at: t3, purge_epoch: 3,
             facts: [{ fact_hash: bareHash, visibility: 'world', subject: entitySlug }],
-            takes: [], lifetimes: [],
+            takes: [], lifetimes: [], fact_ids: [bareId],
           },
           { kind: 'committed' as const, request: reqFactAfterPage, recorded_at: t3 },
         ];
 
-        const replayed = await replayPurges(opened.brain.engine, { lines: syntheticLines, archivedAt: new Date(0).toISOString(), apply: true });
+        const replayed = await replayPurges(opened.brain.engine, { lines: syntheticLines, archivedAt: new Date().toISOString(), apply: true });
         const takeSubjects = (await opened.brain.engine.executeRaw<{ subject: string }>(
           'SELECT subject FROM take_purges WHERE source_id = $1 AND request_id = $2::uuid ORDER BY subject',
           [SOURCE, reqMulti],

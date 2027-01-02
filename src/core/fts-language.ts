@@ -37,36 +37,50 @@ const DEFAULT_LANGUAGE = 'english';
  */
 export const FTS_REINDEX_MARKER_KEY = 'fts.reindex_in_progress';
 
+/** Checkpoint names of the reindex (`backfill.<name>.last_id`), one per backfilled table. */
+export const FTS_REINDEX_CHECKPOINT = { pages: 'fts_pages', content_chunks: 'fts_content_chunks' } as const;
+
 let cachedLanguage: string | null = null;
+
+/** The configuration the process's brain is stamped with (fts-language-stamp.ts), or null when none was read. */
+let brainLanguage: string | null = null;
+
+/** The language `pinFtsLanguage` fixed for the rest of the process, or null. */
+let pinnedLanguage: string | null = null;
 
 /**
  * Returns the configured Postgres text search configuration name.
  *
  * Resolution order:
+ *   0. the language pinned by an index copy (`pinFtsLanguage`, engine graduation)
  *   1. process.env.GBRAIN_FTS_LANGUAGE (if set and valid)
- *   2. 'english' (default — preserves existing behavior)
+ *   2. the configuration the connected brain's keyword index was built with
+ *      (`adoptBrainFtsLanguage`, fts-language-stamp.ts)
+ *   3. 'english' (a new brain, or no brain read yet)
  *
  * The return value is safe to interpolate directly into SQL because it
  * passes the VALID_CONFIG_NAME guard. If validation fails, falls back to
- * the default and emits a one-time warning.
+ * the brain's language, then the default, and emits a one-time warning.
  *
- * Cached on first call; reset with `resetFtsLanguageCache()` (test only).
+ * Cached until a brain's language is adopted; reset with `resetFtsLanguageCache()` (test only).
  */
 export function getFtsLanguage(): string {
+  if (pinnedLanguage !== null) return pinnedLanguage;
   if (cachedLanguage !== null) return cachedLanguage;
 
   const raw = process.env.GBRAIN_FTS_LANGUAGE?.trim();
+  const fallback = brainLanguage ?? DEFAULT_LANGUAGE;
   if (!raw) {
-    cachedLanguage = DEFAULT_LANGUAGE;
+    cachedLanguage = fallback;
     return cachedLanguage;
   }
 
   if (!VALID_CONFIG_NAME.test(raw)) {
     console.warn(
       `[gbrain] Invalid GBRAIN_FTS_LANGUAGE='${raw}' — must match /^[a-z][a-z0-9_]*$/. ` +
-      `Falling back to '${DEFAULT_LANGUAGE}'.`
+      `Falling back to '${fallback}'.`
     );
-    cachedLanguage = DEFAULT_LANGUAGE;
+    cachedLanguage = fallback;
     return cachedLanguage;
   }
 
@@ -78,6 +92,27 @@ export function getFtsLanguage(): string {
  * Resets the cached language. Tests only — don't use in production code.
  */
 export function resetFtsLanguageCache(): void {
+  cachedLanguage = null;
+  brainLanguage = null;
+  pinnedLanguage = null;
+}
+
+/**
+ * Fixes the language for the rest of the process, over the variable and over any brain opened later. For a process that
+ * copies a finished keyword index into another database: what it builds there has to match the vectors it copies.
+ */
+export function pinFtsLanguage(lang: string): void {
+  if (VALID_CONFIG_NAME.test(lang)) pinnedLanguage = lang;
+}
+
+export function ftsLanguageIsPinned(): boolean {
+  return pinnedLanguage !== null;
+}
+
+/** Makes `lang` the language of a process that sets no valid GBRAIN_FTS_LANGUAGE; an invalid name is ignored. */
+export function setBrainFtsLanguage(lang: string): void {
+  if (!VALID_CONFIG_NAME.test(lang) || lang === brainLanguage) return;
+  brainLanguage = lang;
   cachedLanguage = null;
 }
 
@@ -129,13 +164,32 @@ export function headStemsSql(lang: string = getFtsLanguage()): string {
  * keyword arm both build it here.
  */
 export function factsFtsDocument(alias: string | null, lang: string = getFtsLanguage()): string {
+  const { base, leafHead } = factsFtsParts(alias, lang);
+  return factsFtsJoin(base, leafHead);
+}
+
+/**
+ * `factsFtsDocument` as a subquery that parses each text once: the expression above names the fact's vector twice and the
+ * slug's three times, and Postgres parses every one. For a document read per matching row (its words counted, its rank);
+ * a WHERE keeps the expression, which is what the index matches (#12304).
+ */
+export function factsFtsDocumentOnce(alias: string, lang: string = getFtsLanguage()): string {
+  const { base, leafHead } = factsFtsParts(alias, lang);
+  return `(SELECT ${factsFtsJoin('v.base', 'v.leaf')} FROM (SELECT ${base} AS base, ${leafHead} AS leaf OFFSET 0) v)`;
+}
+
+function factsFtsParts(alias: string | null, lang: string): { base: string; leafHead: string } {
   const col = (c: string) => alias ? `${alias}.${c}` : c;
   const vector = (text: string) => `to_tsvector('${lang}'::regconfig, ${text})`;
   const slug = col('entity_slug');
-  const base = vector(`${col('fact')} || ' ' || replace(COALESCE(${slug}, ''), '-', ' ')`);
-  const leafHead = vector(`substring(${slug} from '/([^/-]+)(?:-[^/]*)?$')`);
-  return `(${base} || CASE WHEN length(${leafHead}) = 1 THEN ts_delete(${leafHead}, tsvector_to_array(${base})) ELSE ''::tsvector END)`;
+  return {
+    base: vector(`${col('fact')} || ' ' || replace(COALESCE(${slug}, ''), '-', ' ')`),
+    leafHead: vector(`substring(${slug} from '/([^/-]+)(?:-[^/]*)?$')`),
+  };
 }
+
+const factsFtsJoin = (base: string, leafHead: string) =>
+  `(${base} || CASE WHEN length(${leafHead}) = 1 THEN ts_delete(${leafHead}, tsvector_to_array(${base})) ELSE ''::tsvector END)`;
 
 /** The facts keyword GIN index over active facts under `lang`, named `name` (facts/fts-index.ts builds and swaps it). */
 export function factsFtsIndexSql(name: string, lang: string): string {

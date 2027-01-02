@@ -236,17 +236,17 @@ describe('workflow shard-weight caching and required check preservation', () => 
 
   test('test.yml, e2e.yml, and persistence-validation.yml freeze shard weights per run and save only on master', () => {
     const testWf = readWf('test.yml');
-    expect(testWf.jobs.changes!.steps!.some(s => s.uses?.startsWith('actions/upload-artifact@') && s.with?.name === 'shard-weights')).toBe(true);
-    expect(testWf.jobs.test!.steps!.some(s => s.uses?.startsWith('actions/download-artifact@') && s.with?.name === 'shard-weights')).toBe(true);
-    expect(testWf.jobs['serial-tests']!.steps!.some(s => s.uses?.startsWith('actions/download-artifact@') && s.with?.name === 'shard-weights')).toBe(true);
-    expect(testWf.jobs['enumeration-census-tests']!.steps!.some(s => s.uses?.startsWith('actions/download-artifact@') && s.with?.name === 'shard-weights')).toBe(true);
+    expect(testWf.jobs.changes!.steps!.some(s => s.uses?.startsWith('./.github/actions/upload-artifact') && s.with?.name === 'shard-weights')).toBe(true);
+    expect(testWf.jobs.test!.steps!.some(s => s.uses?.startsWith('./.github/actions/download-artifact') && s.with?.name === 'shard-weights')).toBe(true);
+    expect(testWf.jobs['serial-tests']!.steps!.some(s => s.uses?.startsWith('./.github/actions/download-artifact') && s.with?.name === 'shard-weights')).toBe(true);
+    expect(testWf.jobs['enumeration-census-tests']!.steps!.some(s => s.uses?.startsWith('./.github/actions/download-artifact') && s.with?.name === 'shard-weights')).toBe(true);
     expect(testWf.jobs['serial-tests']!.steps!.filter(s => s.name === 'Upload serial timings')).toHaveLength(1);
     expect(testWf.jobs['save-shard-weights']!['continue-on-error']).toBe(true);
     expect(testWf.jobs['save-shard-weights']!.if).toContain("github.ref == 'refs/heads/master'");
     expect(testWf.jobs['save-shard-weights']!.if).toContain('!cancelled()');
 
     const e2eWf = readWf('e2e.yml');
-    expect(e2eWf.jobs['prepare-e2e']!.steps!.some(s => s.uses?.startsWith('actions/upload-artifact@') && s.with?.name === 'shard-weights')).toBe(true);
+    expect(e2eWf.jobs['prepare-e2e']!.steps!.some(s => s.uses?.startsWith('./.github/actions/upload-artifact') && s.with?.name === 'shard-weights')).toBe(true);
     expect(e2eWf.jobs['save-shard-weights']!['continue-on-error']).toBe(true);
     expect(e2eWf.jobs['save-shard-weights']!.if).toContain("github.ref == 'refs/heads/master'");
     expect(e2eWf.jobs['save-shard-weights']!.if).toContain('!cancelled()');

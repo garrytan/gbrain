@@ -26,6 +26,7 @@
  */
 
 import { createHash } from 'crypto';
+import express from 'express';
 import { hasAnyWorkScope, hasScope, isWorkOnly, operationScopesAllowed, workIsolatedScopes } from '../core/scope.ts';
 import { createSkillResources } from './skill-resources.ts';
 import { CAPABILITIES_URI } from './capabilities.ts';
@@ -58,6 +59,8 @@ import { episodeRemoteRefusalError } from '../core/ops/episodes.ts';
 import { loadServeConfigs } from './serve-config.ts';
 import { buildDefaultLimiters, type RateLimiter } from './rate-limit.ts';
 import { sqlQueryForEngine } from '../core/sql-query.ts';
+import { logMcpRequest } from '../core/engine-sql/telemetry.ts';
+import { asCaller, currentCaller, forwardedAddress, requestCaller, resolveTrustProxy, type TrustsProxy } from '../core/request-caller.ts';
 import { degradedLastError, isEngineDegraded } from '../core/degraded-marker.ts';
 import { classifyPgAccessError } from '../core/pg-access-classify.ts';
 import { redactConnectionInfo } from '../core/audit/redact-connection-info.ts';
@@ -176,21 +179,6 @@ async function readBodyWithCap(req: Request, cap: number): Promise<string | null
     offset += c.byteLength;
   }
   return new TextDecoder().decode(merged);
-}
-
-/** Resolve client IP. Honors X-Forwarded-For only when GBRAIN_HTTP_TRUST_PROXY=1. */
-function resolveClientIp(req: Request, server: { requestIP: (r: Request) => { address: string } | null }): string {
-  if (process.env.GBRAIN_HTTP_TRUST_PROXY === '1') {
-    const xff = req.headers.get('x-forwarded-for');
-    if (xff) {
-      const first = xff.split(',')[0]?.trim();
-      if (first) return first;
-    }
-    const xRealIp = req.headers.get('x-real-ip');
-    if (xRealIp) return xRealIp.trim();
-  }
-  const sock = server.requestIP(req);
-  return sock?.address || 'unknown';
 }
 
 /** The 401 body for a refused bearer token; GBRA-218 names a member binding that cannot read. */
@@ -356,14 +344,13 @@ export async function startHttpTransport(opts: HttpTransportOptions) {
   }
 
   function logRequest(tokenName: string | null, operation: string, status: string, latencyMs: number) {
-    sql`INSERT INTO mcp_request_log (token_name, operation, latency_ms, status)
-        VALUES (${tokenName}, ${operation}, ${latencyMs}, ${status})`
+    logMcpRequest(engine, { token_name: tokenName, agent_name: null, operation, latency_ms: latencyMs, status })
       .catch(() => { /* best-effort */ });
   }
 
-  const server = Bun.serve({
-    port,
-    async fetch(req, server) {
+  const trustsProxy = express().set('trust proxy', resolveTrustProxy(process.env.GBRAIN_HTTP_TRUST_PROXY)).get('trust proxy fn') as TrustsProxy;
+  const routes = {
+    async fetch(req: Request) {
       const startedMs = Date.now();
       const url = new URL(req.url);
       const path = url.pathname;
@@ -410,7 +397,7 @@ export async function startHttpTransport(opts: HttpTransportOptions) {
         return Response.json({ error: 'method_not_allowed' }, { status: 405, headers: corsHeaders(origin) });
       }
 
-      const ip = resolveClientIp(req, server);
+      const ip = currentCaller()?.address ?? 'unknown';
 
       // Pre-auth IP rate limit. Fires BEFORE the DB lookup so we actually limit brute-force load.
       const ipCheck = limiters.ip.check(ip);
@@ -442,6 +429,7 @@ export async function startHttpTransport(opts: HttpTransportOptions) {
         return Response.json(authFailureBody(auth.code), { status: 401, headers: corsHeaders(origin) });
       }
 
+      currentCaller()!.tokenId = auth.tokenId;
       // Post-auth token-id rate limit. Limits runaway authed clients.
       const tokCheck = limiters.token.check(auth.tokenId!);
       if (!tokCheck.allowed) {
@@ -613,6 +601,13 @@ export async function startHttpTransport(opts: HttpTransportOptions) {
         { error: 'unknown_method', message: `Unknown method: ${method}` },
         { status: 400, headers: corsHeaders(origin) },
       );
+    },
+  };
+  const server = Bun.serve({
+    port,
+    fetch(req, server) {
+      const address = forwardedAddress(server.requestIP(req)?.address, req.headers.get('x-forwarded-for'), trustsProxy);
+      return asCaller(requestCaller(address, req.headers.get('user-agent')), () => routes.fetch(req));
     },
   });
 

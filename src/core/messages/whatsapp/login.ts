@@ -8,7 +8,6 @@
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
-import { Outbox } from '../outbox.ts';
 import type { MessageQueue } from '../queue.ts';
 import { turnOn } from '../status.ts';
 
@@ -198,11 +197,17 @@ export const accountOf = (id: string): string => id.split(/[:@]/)[0]!;
 
 /** Turns collecting on for the account that has just been linked, or whose login has just been moved here. */
 export function linkedTo(queue: MessageQueue, id: string): void {
-  const outbox = new Outbox(queue);
   queue.tx(() => {
-    outbox.withdrawAll('WhatsApp was linked again before this was sent, so nothing was sent.');
     turnOn(queue, `…${accountOf(id).slice(-4)}`);
     queue.set('account', accountOf(id));
     queue.set('unreadable', null);
   });
 }
+
+/** How often WhatsApp was reached without a connection that held, and when last; on disk, so that a new process goes on counting. */
+export const attempts = {
+  of: (queue: MessageQueue): { n: number; last: number } => JSON.parse(queue.get('attempts') ?? '{"n":0,"last":0}') as { n: number; last: number },
+  set: (queue: MessageQueue, n: number): void => queue.set('attempts', n ? JSON.stringify({ n, last: Date.now() }) : null),
+};
+/** The owner wants it tried again now. */
+export const tryAgain = (queue: MessageQueue): void => attempts.set(queue, 0);

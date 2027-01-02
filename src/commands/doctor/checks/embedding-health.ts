@@ -13,7 +13,7 @@ import { checkEmbeddingEnvOverride, checkEmbeddingMigrationState } from './searc
 import type { GBrainConfig } from '../../../core/config.ts';
 import { DEFAULT_EMBEDDING_MODEL } from '../../../core/ai/defaults.ts';
 import { providerKeyShadows, providerKeySource } from '../../../core/ai/provider-env.ts';
-import { savedKeyReason, savedKeyStatuses } from '../../../core/ai/saved-provider-keys.ts';
+import { ALL_SAVED_KEY_PROVIDERS, savedKeyReason, savedKeyStatuses, SAVED_KEY_PROVIDERS } from '../../../core/ai/saved-provider-keys.ts';
 import { credentialEnvName, keyShadowWarning } from '../../../core/ai/key-warnings.ts';
 import { getRecipe } from '../../../core/ai/recipes/index.ts';
 import type { Check } from '../../doctor.ts';
@@ -24,7 +24,7 @@ import type { Action } from '../../../core/agent-output.ts';
 import { embeddingProviderIsFree } from '../../../core/embed-consent.ts';
 import { providerDeclineRecord } from '../../../core/setup/local-receipts.ts';
 import { providerConsentFix } from './provider-consent.ts';
-import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
+import { connectedEngine, entryChecks, type DoctorContext, type DoctorEntry } from '../context.ts';
 
 /** The opt-in live probe: one ~9-token embedding request. Asking for it is the approval, so it carries no consent. */
 export function embeddingProbeFix(model: string): Action {
@@ -485,7 +485,7 @@ export const embeddingColumnRegistryEntry: DoctorEntry = {
 async function runEmbeddingEnvOverride(ctx: DoctorContext): Promise<Check[]> {
   const { progress } = ctx;
   const engine = connectedEngine(ctx);
-  const checks: Check[] = [];
+  const checks: Check[] = entryChecks(ctx);
 
   progress.heartbeat('embedding_env_override');
   checks.push(await checkEmbeddingEnvOverride(engine));
@@ -534,10 +534,10 @@ export function embeddingKeySource(fileCfg: GBrainConfig | null, env: Record<str
 
 /** Names each saved provider key GBrain spends with and how to stop it, and warns about one that is saved but not used. */
 function withSavedKeys(check: Pick<Check, 'status' | 'message' | 'details'>): typeof check {
-  const saved = savedKeyStatuses().filter(s => s.state !== 'none');
+  const saved = savedKeyStatuses(ALL_SAVED_KEY_PROVIDERS).filter(s => s.state !== 'none');
   if (!saved.length) return check;
   const lines = saved.map(s => s.state === 'usable'
-    ? `The saved ${s.name} key (${s.id}) is on, background jobs included, unless ${s.env} or config.json supplies one; stop it with \`gbrain creds use ${s.provider} off\`.`
+    ? `The saved ${s.name} key (${s.id}) is on, ${s.first ? `background jobs included, and goes before ${s.env} and config.json` : SAVED_KEY_PROVIDERS.some(p => p.provider === s.provider) ? `background jobs included, unless ${s.env} or config.json supplies one` : `unless ${s.env} is set${s.provider === 'github' ? ', for the GitHub sources you allowed it for' : ''}`}; stop it with \`gbrain creds use ${s.provider} off\`.`
     : savedKeyReason(s));
   const unused = saved.some(s => s.state === 'waiting' || s.state === 'expired' || s.state === 'unreadable');
   return { ...check, status: unused && check.status === 'ok' ? 'warn' : check.status, message: `${check.message} ${lines.join(' ')}`,

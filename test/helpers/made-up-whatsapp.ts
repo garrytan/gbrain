@@ -72,18 +72,6 @@ export class Phone {
     return [{ tag: 'registration', attrs: {}, content: big(registrationId, 4) }, { tag: 'type', attrs: {}, content: Buffer.from([5]) }, { tag: 'identity', attrs: {}, content: signedIdentityKey.public },
       { tag: 'skey', attrs: {}, content: [{ tag: 'id', attrs: {}, content: big(signedPreKey.keyId, 3) }, { tag: 'value', attrs: {}, content: signedPreKey.keyPair.public }, { tag: 'signature', attrs: {}, content: signedPreKey.signature }] }];
   }
-  /** The messages this phone could read, as they were written. */
-  readonly inbox: Any[] = [];
-  async receive(from: MadeUpDevice, group: string | null, parts: Node[]) {
-    for (const { tag, attrs, content } of parts) {
-      if (tag !== 'enc') continue;
-      const plain = attrs.type === 'skmsg' ? await this.repository.decryptGroupMessage({ group, authorJid: from.jid, msg: content }) : await this.repository.decryptMessage({ jid: from.jid, type: attrs.type, ciphertext: content });
-      const message = this.b.proto.Message.decode(this.b.unpadRandomMax16(plain));
-      if (message.senderKeyDistributionMessage) await this.repository.processSenderKeyDistributionMessage({ item: message.senderKeyDistributionMessage, authorJid: from.jid });
-      const said = this.b.extractMessageContent(message.deviceSentMessage?.message ?? message);
-      if (said?.extendedTextMessage || said?.conversation) this.inbox.push(said.extendedTextMessage?.text ?? said.conversation);
-    }
-  }
 
   /** `withKey`: false when the device has had this phone's key for the group already. */
   async sealForGroup(to: MadeUpDevice, group: string, message: Any, withKey = true): Promise<Node[]> {
@@ -103,6 +91,8 @@ export class Phone {
 export class MadeUpDevice {
   jid = '';
   registrationId = 0;
+  /** What the phone's list of linked devices shows beside the browser. */
+  os = '';
   identity = Buffer.alloc(0);
   noiseKey = Buffer.alloc(0);
   signed: Any = null;
@@ -124,16 +114,17 @@ export class MadeUpWhatsApp {
   /** Messages the server still holds: sent again at every new connection until the client says it has them. */
   readonly held = new Map<string, Node>();
   readonly groups = new Map<string, { subject: string; people: Array<{ lid: string; pn: string }> }>();
-  /** Answers a request to create a group; null leaves it without an answer. */
-  createGroup: (name: string, people: string[]) => Node[] | null = (name, people) => this.newGroup(name, people);
-  /** Numbers it answers for with another one. */
-  readonly knownAs = new Map<string, string>();
   linkedJid: string | null = null;
   connections = 0;
   /** Called for each stanza before it is answered. */
   onFrame: (node: Node) => void | Promise<void> = () => {};
   /** Refuses new logins with this reason, as after the owner removed the device. */
   refuseLogin: string | null = null;
+  /** Ends every connection right after it is open, without a word or with the code for a restart. */
+  hangUp: 'silent' | '515' | null = null;
+  /** What something in front of WhatsApp, such as a proxy, answers instead of letting the connection through. */
+  proxySays: number | null = null;
+  turnedBack = 0;
   /** The oldest version of the web client it still takes. */
   oldestRevision = 0;
   private server: ReturnType<typeof Bun.serve> | null = null;
@@ -167,7 +158,7 @@ export class MadeUpWhatsApp {
     const hub = this;
     this.server = Bun.serve<{ take(data: Uint8Array): void; gone(): void }, never>({
       port, hostname: '127.0.0.1',
-      fetch(req, server) { return server.upgrade(req, { data: null as never }) ? undefined : new Response('no', { status: 400 }); },
+      fetch(req, server) { if (hub.proxySays) { hub.turnedBack++; return new Response('no', { status: hub.proxySays }); } return server.upgrade(req, { data: null as never }) ? undefined : new Response('no', { status: 400 }); },
       websocket: {
         open(ws) { ws.data = hub.accept(data => { ws.send(data); }, () => ws.close()); },
         message(ws, data) { ws.data.take(typeof data === 'string' ? Buffer.from(data) : data); },
@@ -263,7 +254,8 @@ export class MadeUpWhatsApp {
   refCount = 3;
 
   private register(payload: Any, noiseKey: Buffer) {
-    const { eIdent, eRegid } = payload.devicePairingData;
+    const { eIdent, eRegid, deviceProps } = payload.devicePairingData;
+    this.device.os = this.b.proto.DeviceProps.decode(deviceProps).os;
     this.device.identity = Buffer.from(eIdent);
     this.device.registrationId = number(eRegid);
     this.device.noiseKey = Buffer.from(noiseKey);
@@ -326,6 +318,9 @@ export class MadeUpWhatsApp {
   private login(connection: { node(node: Node): void; close(): void }) {
     if (this.refuseLogin || !this.linkedJid) { connection.node({ tag: 'failure', attrs: { reason: this.refuseLogin ?? '401', location: 'made-up' } }); setTimeout(() => connection.close(), 20); return; }
     connection.node({ tag: 'success', attrs: { t: now(), props: '1', companion_enc_static: 'x', lid: this.lid, display_name: 'Owner' } });
+    if (!this.hangUp) return;
+    if (this.hangUp === '515') connection.node({ tag: 'stream:error', attrs: { code: '515' } });
+    setTimeout(() => connection.close(), 30);
   }
 
   /** Whether the senders' phones are there to send a message again that this device could not decrypt. */
@@ -346,24 +341,8 @@ export class MadeUpWhatsApp {
 
   people: Phone[] = [];
   private person = (jid: string) => this.people.find(p => [p.pn, p.lid].some(id => id.split('@')[0] === jid.split(/[:@]/)[0] && id.endsWith(jid.split('@')[1]!)));
-  /** How the server answers a message the client sends: it takes it, refuses it with an error, or the connection is gone. */
-  answersMessage: 'take' | 'refuse' | 'cut' = 'take';
-  private async takeMessage(node: Node, connection: { node(node: Node): void; close(): void }) {
-    if (node.attrs.category === 'peer') return;
-    if (this.answersMessage === 'cut') { connection.close(); return; }
-    if (this.answersMessage === 'refuse') { connection.node({ tag: 'ack', attrs: { class: 'message', id: node.attrs.id!, from: node.attrs.to!, error: '463', t: now() } }); return; }
-    const parts = node.content as Node[];
-    const group = node.attrs.to!.endsWith('@g.us') ? node.attrs.to! : null;
-    const own = parts.filter(p => p.tag === 'enc');
-    for (const to of (child(node, 'participants')?.content ?? []) as Node[]) await this.person(to.attrs.jid!)!.receive(this.device, group, to.content as Node[]);
-    // A copy for one phone that asked for it again.
-    if (!group && own.length) await this.person(node.attrs.to!)!.receive(this.device, null, own);
-    if (group) for (const p of this.groups.get(group)!.people as Phone[]) await p.receive(this.device, group, own);
-    connection.node({ tag: 'ack', attrs: { class: 'message', id: node.attrs.id!, from: node.attrs.to!, t: now() } });
-  }
 
   private answer(node: Node, connection: { node(node: Node): void; close(): void }) {
-    if (node.tag === 'message') { this.takeMessage(node, connection).catch(error => { console.error('made-up WhatsApp could not read a message:', error); connection.close(); }); return; }
     if (node.tag === 'receipt' && node.attrs.type === 'retry') { void this.sendAgain(node); return; }
     if ((node.tag === 'ack' && node.attrs.class === 'message') || (node.tag === 'receipt' && node.attrs.type !== 'retry')) { this.held.delete(node.attrs.id!); return; }
     if (node.tag !== 'iq' || node.attrs.type === 'result') return;
@@ -387,11 +366,6 @@ export class MadeUpWhatsApp {
         for (const held of this.held.values()) connection.node({ ...held, attrs: { ...held.attrs, offline: '1' } });
         connection.node({ tag: 'ib', attrs: { from: 's.whatsapp.net' }, content: [{ tag: 'offline', attrs: { count: String(this.held.size) } }] });
         return;
-      case 'w:g2 set': {
-        const answer = this.createGroup(first!.attrs.subject!, (first!.content as Node[]).map(p => p.attrs.jid!));
-        if (answer) reply(answer);
-        return;
-      }
       case 'w:g2 get': {
         const group = this.groups.get(node.attrs.to!);
         reply(group ? [{ tag: 'group', attrs: { id: node.attrs.to!.split('@')[0]!, subject: group.subject, creation: now(), s_t: now(), addressing_mode: 'lid' }, content: group.people.map(p => ({ tag: 'participant', attrs: { jid: p.lid, phone_number: p.pn } })) }] : [{ tag: 'error', attrs: { code: '404', text: 'item-not-found' } }]);
@@ -404,7 +378,7 @@ export class MadeUpWhatsApp {
           const phone = child(user, 'contact')?.content;
           const jid = user.attrs.jid ?? `${Buffer.from(phone as Uint8Array ?? '').toString().replace(/\D/g, '')}@s.whatsapp.net`;
           const who = this.person(jid);
-          return [{ tag: 'user', attrs: { jid: this.knownAs.get(jid) ?? jid }, content: asked.flatMap((tag): Node[] => tag === 'contact' ? [{ tag, attrs: { type: who ? 'in' : 'out' } }] : !who ? []
+          return [{ tag: 'user', attrs: { jid: jid }, content: asked.flatMap((tag): Node[] => tag === 'contact' ? [{ tag, attrs: { type: who ? 'in' : 'out' } }] : !who ? []
             : tag === 'lid' ? [{ tag, attrs: { val: who.lid } }]
             : tag === 'devices' ? [{ tag, attrs: {}, content: [{ tag: 'device-list', attrs: {}, content: [{ tag: 'device', attrs: { id: '0' } }] }] }] : []) }];
         });
@@ -422,14 +396,6 @@ export class MadeUpWhatsApp {
       case 'w:sync:app:state set': reply([{ tag: 'sync', attrs: {}, content: [] }]); return;
       default: reply();
     }
-  }
-
-  /** Creates a group as WhatsApp does; whoever is in `kept` can't be added. */
-  newGroup(name: string, people: string[], kept: readonly string[] = []): Node[] {
-    const id = `12036399900000000${this.groups.size}`;
-    const members = [this.owner, ...people.map(jid => this.person(jid)!)];
-    this.groups.set(`${id}@g.us`, { subject: name, people: members.filter(p => !kept.includes(p.pn)) });
-    return [{ tag: 'group', attrs: { id, subject: name, creation: now(), s_t: now(), addressing_mode: 'lid' }, content: members.map(p => ({ tag: 'participant', attrs: { jid: p.lid, phone_number: p.pn, ...(kept.includes(p.pn) ? { error: '403' } : {}) } })) }];
   }
 
   /** Puts a message on the server; it goes out now when the client is there. */

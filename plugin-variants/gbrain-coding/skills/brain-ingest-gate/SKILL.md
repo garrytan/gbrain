@@ -17,6 +17,9 @@ triggers:
   - "check for duplicates before writing"
   - "dedup before saving"
   - "raw copy to brain"
+  - "do I already have this note"
+  - "looks like a note I already have"
+  - "is this a duplicate note"
 mutating: true
 writes_pages: true
 writes_to:
@@ -30,6 +33,8 @@ writes_to:
 brain_first: true
 when_to_use: "Use when the user asks: \"move this to brain\", \"migrate to brain\", \"copy these files into the brain\", \"is this already in the brain\", \"check for duplicates before writing\"."
 ---
+
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
 
 # Brain Ingest Gate — Resolve and Dedup Before Anything Enters the Brain
 

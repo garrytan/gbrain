@@ -11,6 +11,7 @@
  * pages from the database (#4419).
  */
 
+import { switchWord } from '../config-switches.ts';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, basename, dirname, sep } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -190,14 +191,6 @@ export function isDreamOutput(content: string, bypass = false): boolean {
   if (bypass) return false;
   return DREAM_OUTPUT_MARKER_RE.test(content);
 }
-
-/**
- * Sensitivity categories dream excludes from transcript ingestion by default.
- * The single source for this vocabulary: `dream.synthesize.exclude_patterns`
- * overrides it at runtime, and test/frontmatter-inference.test.ts asserts no
- * shipped DIRECTORY_RULE binds a path to one of these.
- */
-export const DEFAULT_EXCLUDE_PATTERNS: readonly string[] = ['medical', 'therapy'];
 
 /** One compiled exclude pattern plus the configured string it came from. */
 interface CompiledExclude {
@@ -656,13 +649,13 @@ export async function discoverConversationPages(
   return out;
 }
 
-/** dream.synthesize.conversation_pages: on by default with a corpus dir, `true` opts in without one, `false` off. */
-async function conversationPagesSetting(engine: Pick<BrainEngine, 'getConfig'>): Promise<string | undefined> {
-  return (await engine.getConfig('dream.synthesize.conversation_pages'))?.trim().toLowerCase() || undefined;
+/** dream.synthesize.conversation_pages: on by default with a corpus dir (undefined), `true` opts in without one, `false` off. */
+async function conversationPagesSetting(engine: Pick<BrainEngine, 'getConfig'>): Promise<boolean | undefined> {
+  return switchWord('dream.synthesize.conversation_pages', await engine.getConfig('dream.synthesize.conversation_pages'));
 }
 
 export async function conversationPagesOptedIn(engine: Pick<BrainEngine, 'getConfig'>): Promise<boolean> {
-  return (await conversationPagesSetting(engine)) === 'true';
+  return (await conversationPagesSetting(engine)) === true;
 }
 
 /**
@@ -678,7 +671,7 @@ export async function withConversationPages(
 ): Promise<DiscoveredTranscript[]> {
   if (opts.inputFile) return corpus;
   const setting = await conversationPagesSetting(engine);
-  if (setting === 'false' || (setting !== 'true' && !config.corpusDir)) return corpus;
+  if (!(setting ?? !!config.corpusDir)) return corpus;
   const pages = await discoverConversationPages(engine, {
     sourceId: opts.sourceId ?? 'default', minChars: config.minChars, excludePatterns: config.excludePatterns,
     date: opts.date, from: opts.from, to: opts.to, sinceMs: opts.sinceMs, bypassGuard: opts.bypassDreamGuard,
@@ -695,7 +688,7 @@ export async function withConversationPages(
  * nothing to say (no pages, or the operator set conversation_pages=false).
  */
 export async function conversationPagesNotConsumed(engine: BrainEngine, sourceId: string): Promise<PhaseResult | null> {
-  if (await conversationPagesSetting(engine)) return null;
+  if ((await conversationPagesSetting(engine)) !== undefined) return null;
   const n = await countConversationPages(engine, sourceId);
   if (n === 0) return null;
   const fix = 'gbrain config set dream.synthesize.conversation_pages true';

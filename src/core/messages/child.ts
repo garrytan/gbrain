@@ -10,17 +10,20 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { splitJsonLines } from './json-lines.ts';
 import { ensurePackages } from './packages.ts';
+import { appOf, type Connection } from './types.ts';
 import { holdLock, messagesDir, openQueue, type MessageQueue } from './queue.ts';
 import type { Baileys, CollectorEvent, WhatsAppOptions } from './whatsapp/collector.ts';
 
 export interface CollectorStart {
-  app: 'whatsapp';
+  connection: Connection;
   root: string;
   /** The brain the messages belong to, as the server read it from its file. */
   brain: string;
   /** Base64, 32 bytes. Null when the app isn't linked any more: what it left is read, and nothing is connected. */
   key: string | null;
   pair?: WhatsAppOptions['pair'];
+  /** The accounts linked here under another name: linking one of them again would show its messages twice. */
+  others?: readonly string[];
 }
 export type CollectorMessage = CollectorEvent | { type: 'unlinked'; told: boolean } | { type: 'failed'; message: string };
 
@@ -32,8 +35,8 @@ export const ENDED = 0;
 const send = (message: CollectorMessage): void => { try { writeSync(1, `${JSON.stringify(message)}\n`); } catch { /* the server has gone; the input's end stops us */ } };
 
 /** The queue the server meant. A folder put back in the meantime has another file at the same path, maybe another brain's. */
-export function ownQueue({ app, root, brain }: Pick<CollectorStart, 'app' | 'root' | 'brain'>): MessageQueue {
-  const queue = openQueue(app, root);
+export function ownQueue({ connection, root, brain }: Pick<CollectorStart, 'connection' | 'root' | 'brain'>): MessageQueue {
+  const queue = openQueue(connection, root);
   if (queue.get('brain') === brain) return queue;
   queue.close();
   throw new Error('The messages here belong to another brain now.');
@@ -50,19 +53,24 @@ export async function runCollector(test: Pick<WhatsAppOptions, 'connection' | 'w
   process.on('uncaughtException', abort);
   process.on('unhandledRejection', abort);
 
+  return runStarted(test, abort).catch(abort);
+}
+
+async function runStarted(test: Parameters<typeof collect>[4], abort: (error: unknown) => never): Promise<number> {
   const lines = splitJsonLines(Bun.stdin.stream());
   const first = await lines.next();
   if (first.done) throw new Error('The collector was started without its login key.');
   const start = JSON.parse(first.value) as CollectorStart;
   const queue = ownQueue(start);
   // Waits a little: the collector of a server that has just been restarted may still be stopping.
-  const lock = holdLock(messagesDir(start.app, start.root), 'collector', 10_000);
+  const lock = holdLock(messagesDir(start.connection, start.root), 'collector', 10_000);
   if (!lock) return ALREADY_RUNNING;
   // Closing it here also keeps it in use: a lock nothing refers to any more is garbage, and then nobody holds it.
   try { return await collect(start, queue, lines, abort, test); } finally { lock.close(); }
 }
 
 async function collect(start: CollectorStart, queue: MessageQueue, lines: AsyncIterable<string>, abort: (error: unknown) => never, test: Pick<WhatsAppOptions, 'connection' | 'waits' | 'newestVersion'>): Promise<number> {
+  if (appOf(start.connection) !== 'whatsapp') throw new Error('There is no collector for this app.');
   const { WHATSAPP_PACKAGES } = await import('./whatsapp/package-list.ts');
   const { collectWhatsApp } = await import('./whatsapp/collector.ts');
   const { makeDirectory } = await import('./whatsapp/directory.ts');
@@ -75,7 +83,7 @@ async function collect(start: CollectorStart, queue: MessageQueue, lines: AsyncI
     await queue.readArrivals(arrival => readArrival(arrival, makeDirectory(queue), baileys), { retry: true });
     return ENDED;
   }
-  const collector = collectWhatsApp({ queue, key: Buffer.from(start.key, 'base64'), baileys, pair: start.pair, emit: send, abort, ...test });
+  const collector = collectWhatsApp({ queue, key: Buffer.from(start.key, 'base64'), baileys, pair: start.pair, others: start.others, emit: send, abort, ...test });
   let unlinking: Promise<void> | null = null;
   void (async () => {
     for await (const line of lines) {

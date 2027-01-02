@@ -42,14 +42,14 @@ trailed a `grep` file agent, while a 40-turn interactive gbrain agent on `v0.60.
 non-inferior at 2.81x lower query cost per correct answer before one-time brain-build cost, though still trailing on
 event ordering and summarization; measured with paid
 embeddings, a reranker, opt-in fact extraction and `query`, `search`, `get_page` and `recall` listed; an install with
-`gbrain setup claude-code` starts without the first three and lists only `recall`)—so try `grep` on your own workload
+`gbrain setup claude-code` starts without the first three and lists only `get_page` (after `v0.60.885.0`) and `recall`)—so try `grep` on your own workload
 before you build anything.
 
 ## Facts with provenance
 
 **What it does.** Each fact the brain keeps records where it came from and when. A new fact supersedes an older one
-about the same entity when the caller names the fact it replaces, and can supersede it automatically when the two closely
-match under an embedding model gbrain has a calibrated match threshold for; otherwise near-duplicates can sit side by side. `gbrain forget` withdraws a fact from active memory. Pages from email, web pages
+about the same entity when the caller names the fact it replaces. Two facts of yours that only sound alike both stay; an
+agent's own guess can be replaced by a closely matching fact without being named. `gbrain forget` withdraws a fact from active memory. Pages from email, web pages
 and tool output carry trust labels, so a later session can tell an outside claim from what you said. Guides:
 [facts on entities](entity-scoped-facts.md), [memory boundaries](memory-boundaries.md).
 

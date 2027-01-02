@@ -33,13 +33,13 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
+import { writePageFile } from '../replace-file.ts';
 import type { BrainEngine } from '../engine.ts';
 import { execFileSync } from '../spawn.ts';
 import { gitChildEnv } from '../git-env.ts';
 import { gbrainPath } from '../config.ts';
-import { atomicWriteFileSync } from '../atomic-write.ts';
 import { createFrontmatterBackup, makeFrontmatterBackupRunId } from '../brain-writer.ts';
-import { parseFactsFence, renderFactsTable, replaceOrInsertFactsFence, type ParsedFact } from '../facts-fence.ts';
+import { factValues, parseFactsFence, renderFactsTable, replaceOrInsertFactsFence, type ParsedFact } from '../facts-fence.ts';
 import { fenceRewriteWarnings } from '../fence-shared.ts';
 import { extractFactsFromFenceText } from '../facts/extract-from-fence.ts';
 import { importFromContent } from '../import-file.ts';
@@ -87,7 +87,7 @@ export function proveFenceRowsOnly(head: string | null, work: string | null): Pr
   const before = parseFactsFence(head);
   const after = parseFactsFence(work);
   if (fenceRewriteWarnings(before).length || fenceRewriteWarnings(after).length) return { ok: false, class: 'unparsed_fence', reason: 'a facts fence does not parse cleanly' };
-  const prefix = before.facts.length < after.facts.length && before.facts.every((row, i) => JSON.stringify(row) === JSON.stringify(after.facts[i]));
+  const prefix = before.facts.length < after.facts.length && before.facts.every((row, i) => [row, factValues(row)].some(same => JSON.stringify(same) === JSON.stringify(after.facts[i])));
   if (!prefix || replaceOrInsertFactsFence(head, renderFactsTable(after.facts)) !== work) {
     return { ok: false, class: 'non_fence_edit', reason: 'the file differs from HEAD by more than appended fence rows' };
   }
@@ -200,7 +200,7 @@ async function restoreFile(engine: BrainEngine, file: ClonedFile, runId: string)
   const hold = headHold(head!, file.slug)
     ?? (await importFromContent(engine, file.slug, head!, { sourceId: file.source_id, sourcePath: file.path, sourceRoot: file.root, noEmbed: true, holdNoncanonicalPrivate: true })).refusal;
   assertSourceFilesystemActive();
-  atomicWriteFileSync(abs, head!);
+  writePageFile(abs, head!, file.work_sha256);
   const detail = { path: file.path, slug: file.slug, backup, rows_moved: moved, rows_inserted: inserted };
   return hold ? { applied: true, outcome: 'held', reason: hold.code, detail: { ...detail, message: hold.message } } : { applied: true, outcome: 'restored', detail };
 }

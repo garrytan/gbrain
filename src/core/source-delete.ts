@@ -1,7 +1,11 @@
 import type { BrainEngine } from './engine.ts';
 import { opError } from './ops/contract.ts';
 import { readFix } from './ops/op-fix.ts';
+import { dropKeptFromSource } from './persistence/kept-pages.ts';
+import { recordSourceFiles } from './persistence/stored-files.ts';
 import { scrubCapturedSource } from './persistence/capture-scrub.ts';
+import { keepFactReadersWithoutPages } from './facts/gone-page-readers.ts';
+import { dropSourceFromGrants } from './grants/removed-source.ts';
 import { rehomeNeedsRederiveSql } from './facts/purge-schema.ts';
 import { rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
 import { inspectSourceEpisodeEnrollments, partialSchemaError } from './engine-sql/episode-removal.ts';
@@ -52,36 +56,52 @@ const PAGES_CASCADE_SQL = `EXISTS (
  * pages is deleted only when the pages cascade (#7072), in the same statement;
  * otherwise nothing is deleted and `source_pages_remain` is thrown. #10924: the statement first moves a
  * `needs_rederive` mark filed under this source for a row another source owns to that source
- * (rehomeNeedsRederiveSql), so the delete's cascade never removes another source's mark. Returns whether a row
- * was deleted.
+ * (rehomeNeedsRederiveSql), so the delete's cascade never removes another source's mark. Every live key that names the
+ * source loses it in the same transaction (dropSourceFromGrants); stderr names each one. The source's stored files are
+ * recorded there too, and `removeOwnedFolderThen` settles them after the commit. Returns whether a row was deleted.
  */
 export async function deleteSourceRow(
-  engine: Pick<BrainEngine, 'executeRaw'>,
+  engine: Pick<BrainEngine, 'executeRaw' | 'transaction'>,
   id: string,
-  opts: { expiredArchiveOnly?: boolean; claim?: ActiveCleanupClaimRef | null } = {},
+  opts: { expiredArchiveOnly?: boolean; claim?: ActiveCleanupClaimRef | null; keepStorage?: boolean } = {},
 ): Promise<boolean> {
-  if (opts.claim) await assertSourceCleanupClaimInTx(engine, id, opts.claim);
   const expired = opts.expiredArchiveOnly
     ? `AND ${EXPIRED_ARCHIVE_SQL}`
     : '';
-  let rows: Array<{ id: string | null; stranded: number; ep_partial: boolean }>;
+  const kept = Symbol('source kept');
+  let grants: string[] = [];
   try {
-    rows = await engine.executeRaw<{ id: string | null; stranded: number; ep_partial: boolean }>(
-      `WITH rehomed AS (${rehomeNeedsRederiveSql('$1')}),
-       ep_partial AS (SELECT ((to_regclass('episode_enrollments') IS NOT NULL) <> (to_regclass('episode_source_cleanup_claims') IS NOT NULL)) AS partial),
-       stranded AS (SELECT count(*)::int AS n FROM pages WHERE source_id = $1 AND NOT ${PAGES_CASCADE_SQL}),
-       gone AS (DELETE FROM sources WHERE id = $1 ${expired} AND (SELECT n FROM stranded) = 0 AND NOT (SELECT partial FROM ep_partial) RETURNING id, incarnation),
-       unbound AS (DELETE FROM persistence_source_bindings b USING gone
-                    WHERE b.source_id = gone.id AND b.source_incarnation = gone.incarnation),
-       cursors AS (DELETE FROM op_checkpoints c USING gone
-                    WHERE c.op = 'managed-sync' AND c.completed_keys->0->>'sourceId' = gone.id),
-       ${removedSourceScrubCtes('EXISTS (SELECT 1 FROM gone)')}
-     SELECT id, 0 AS stranded, false AS ep_partial FROM gone
-     UNION ALL SELECT NULL, n, false FROM stranded WHERE n > 0 AND NOT (SELECT partial FROM ep_partial) AND EXISTS (SELECT 1 FROM sources WHERE id = $1 ${expired})
-     UNION ALL SELECT NULL, 0, true FROM ep_partial WHERE partial`,
-      [id],
-    );
+    // One transaction: the facts of a source that stays are left as they were.
+    await engine.transaction(async tx => {
+      if (opts.claim) await assertSourceCleanupClaimInTx(tx, id, opts.claim);
+      if ((await tx.executeRaw(`SELECT 1 FROM sources WHERE id = $1 ${expired} FOR UPDATE`, [id])).length) {
+        await keepFactReadersWithoutPages(tx, { leaving: id });
+        await recordSourceFiles(tx, id, opts.keepStorage);
+      }
+      const rows = await tx.executeRaw<{ id: string | null; stranded: number; ep_partial: boolean }>(
+        `WITH rehomed AS (${rehomeNeedsRederiveSql('$1')}),
+         ep_partial AS (SELECT ((to_regclass('episode_enrollments') IS NOT NULL) <> (to_regclass('episode_source_cleanup_claims') IS NOT NULL)) AS partial),
+         stranded AS (SELECT count(*)::int AS n FROM pages WHERE source_id = $1 AND NOT ${PAGES_CASCADE_SQL}),
+         gone AS (DELETE FROM sources WHERE id = $1 ${expired} AND (SELECT n FROM stranded) = 0 AND NOT (SELECT partial FROM ep_partial) RETURNING id, incarnation),
+         unbound AS (DELETE FROM persistence_source_bindings b USING gone
+                      WHERE b.source_id = gone.id AND b.source_incarnation = gone.incarnation),
+         cursors AS (DELETE FROM op_checkpoints c USING gone
+                      WHERE c.op = 'managed-sync' AND c.completed_keys->0->>'sourceId' = gone.id OR c.op = 'collector-state' AND c.completed_keys->0->>'source_id' = gone.id),
+         ${removedSourceScrubCtes('EXISTS (SELECT 1 FROM gone)')}
+       SELECT id, 0 AS stranded, false AS ep_partial FROM gone
+       UNION ALL SELECT NULL, n, false FROM stranded WHERE n > 0 AND NOT (SELECT partial FROM ep_partial) AND EXISTS (SELECT 1 FROM sources WHERE id = $1 ${expired})
+       UNION ALL SELECT NULL, 0, true FROM ep_partial WHERE partial`,
+        [id],
+      );
+      if (rows.some(row => row.ep_partial)) throw partialSchemaError(`source ${id}`);
+      const stranded = rows.find(row => row.id === null);
+      if (stranded) throw sourcePagesRemain(id, Number(stranded.stranded));
+      if (!rows.length) throw kept;
+      grants = await dropSourceFromGrants(tx, id);
+    });
+  // capability-refusal-ok: `kept` is this function's own signal; every refusal is rethrown on the next line
   } catch (err) {
+    if (err === kept) return false;
     rethrowCapabilityRefusal(err);
     if (isEpisodeEnrollmentFkViolation(err)) {
       const enrollments = await inspectSourceEpisodeEnrollments(engine, id).catch(() => []);
@@ -89,12 +109,10 @@ export async function deleteSourceRow(
     }
     throw err;
   }
-  if (rows.some(row => row.ep_partial)) throw partialSchemaError(`source ${id}`);
-  const stranded = rows.find(row => row.id === null);
-  if (stranded) throw sourcePagesRemain(id, Number(stranded.stranded));
-  if (!rows.length) return false;
   await scrubCapturedSource(engine, id); // the cascade's capture images hold the pages' bodies (shadow write capture)
   await engine.executeRaw(`WITH ${removedSourceScrubCtes('NOT EXISTS (SELECT 1 FROM sources WHERE id = $1)')} SELECT 1`, [id]);
+  await dropKeptFromSource(engine, id);
+  for (const line of grants) console.error(`[gbrain] ${line}`);
   return true;
 }
 
@@ -104,13 +122,14 @@ export async function deleteSourceRow(
  * context_volunteer_events rows, and each eval candidate's captured slugs that no other source the candidate covers
  * still has a page for (retrieval_weights and mention_gazetteer_entries cascade from sources). #9146: also the
  * source's core_edit_notices and write_gate_holds with the holds' receipts (take_proposals, open_loops, page_aliases,
- * slug_aliases and slug_rename_history cascade from sources). Every removal runs
+ * slug_aliases and slug_rename_history cascade from sources). #12599: also its pinned_questions and their
+ * question_evidence, which the standing_questions phase kept paying to answer. Every removal runs
  * them in the statement that deletes the sources row (gated on that delete), so the source and those rows go
  * together, then again in a later statement: that statement reads past a feedback write or eval capture that held one
  * of the source's page rows while the delete waited for it (a later one finds no page).
  */
 export function removedSourceScrubCtes(gate: string): string {
-  const deletes = ['retrieval_event_pages', 'retrieval_event_links', 'retrieval_feedback', 'context_volunteer_events', 'core_edit_notices']
+  const deletes = ['retrieval_event_pages', 'retrieval_event_links', 'retrieval_feedback', 'context_volunteer_events', 'core_edit_notices', 'pinned_questions', 'question_evidence']
     .map(table => `scrub_${table} AS (DELETE FROM ${table} WHERE source_id = $1 AND ${gate})`);
   const holds = [`scrub_write_gate_holds AS (DELETE FROM write_gate_holds WHERE source_id = $1 AND ${gate} RETURNING id::text AS id)`,
     `scrub_write_gate_receipts AS (DELETE FROM write_gate_receipts r USING scrub_write_gate_holds h WHERE r.target_table = 'write_gate_holds' AND r.target_id = h.id)`];

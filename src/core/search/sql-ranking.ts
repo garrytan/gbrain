@@ -371,6 +371,21 @@ export function buildOrFallbackWebsearchQuery(query: string): string | null {
   return tokens.length < 2 ? null : tokens.join(' OR ');
 }
 
+/** A query of at most this many words may mean its lower-case `or` as the search operator. */
+const OR_OPERATOR_MAX_WORDS = 4;
+
+/**
+ * The query with the `or` of a sentence left out. websearch reads any `or` as its operator, so "Which suppliers did Acme
+ * order materials or equipment from in May" asked for every page about equipment in May, ranked as full matches, and the
+ * any-word retry never ran. Only for callers that have that retry. A short query, an upper-case OR and a query with
+ * quotes or exclusions keep the operator.
+ */
+export function sentenceWebsearchQuery(query: string): string {
+  if (!/(^|\s)or(?=\s|$)/.test(query) || /(^|\s)OR(?=\s|$)/.test(query)) return query;
+  if (query.includes('"') || /(^|\s)-\S/.test(query) || orFallbackTokens(query).length <= OR_OPERATOR_MAX_WORDS) return query;
+  return query.replace(/(^|\s)or(?=\s|$)/g, '$1');
+}
+
 /**
  * The OR fallback's terms: word tokens without the literal OR/AND words, each
  * once (case-insensitive, first spelling kept). A repeated word adds no match
@@ -414,6 +429,7 @@ function nowExprToSql(now: NowExpr): string {
  * For each prefix in the decay map, emit one CASE branch:
  *   - halflifeDays = 0 (or coefficient = 0) → literal 0 (evergreen short-circuit)
  *   - halflifeDays > 0  → coefficient * halflife / (halflife + days_old)
+ *   - a date in the future counts as today (days_old 0), as in hybrid.ts
  *
  * Prefixes sorted longest-first so 'media/articles/' matches before 'media/'
  * (mirror of buildSourceFactorCase's ordering).
@@ -438,7 +454,7 @@ export function buildRecencyComponentSql(opts: {
   const { slugColumn, dateExpr, decayMap, fallback } = opts;
   const now = opts.now ?? { kind: 'now' };
   const nowSql = nowExprToSql(now);
-  const daysOldSql = `EXTRACT(EPOCH FROM (${nowSql} - ${dateExpr})) / 86400.0`;
+  const daysOldSql = `GREATEST(0.0, EXTRACT(EPOCH FROM (${nowSql} - ${dateExpr})) / 86400.0)`;
 
   const prefixes = Object.keys(decayMap).sort((a, b) => b.length - a.length);
   const branches: string[] = [];

@@ -15,7 +15,7 @@
  */
 
 import { existsSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 
 import { VERSION } from '../../version.ts';
 import type { BrainEngine } from '../engine.ts';
@@ -35,6 +35,7 @@ import {
   backupIntervalMs,
   isBackupStatusStale,
   loadBackupStatus,
+  recentFullBackup,
   saveBackupStatus,
   currentBackupEvidence,
   isVerifiedRecoverable,
@@ -47,6 +48,7 @@ import {
   type BackupAssetVerdict,
   type BackupComputedBy,
   type BackupStatus,
+  type FullBackupRecord,
 } from './status-file.ts';
 import { assessBackupRepository, BACKUP_REMOTE_PROBE_CAP, BACKUP_REMOTE_TIMEOUT_KEY, budgetAllowsProbe, resolveBackupRemoteTimeoutMs, type RemoteProbeBudget } from './repository.ts';
 
@@ -95,10 +97,25 @@ function connectorAsset(id: string, connectorDatabase: boolean): BackupAssetVerd
   };
 }
 
+/**
+ * The recent full archive of this brain, or null. The record belongs to the home, so a mounted brain never reads it, and
+ * to a PGLite database: a copy on Postgres keeps the brain's id, but no such archive holds what is saved there.
+ */
+async function coveringFullBackup(engine: BrainEngine, nowMs: number): Promise<FullBackupRecord | null> {
+  const record = engine.kind === 'pglite' && operatingOnHostBrain() ? recentFullBackup(nowMs) : null;
+  return record && record.brain_id === await engine.readPersistenceBrainId() ? record : null;
+}
+
+/** Content with no Git repository that a recent full archive holds: the archive is the fix doctor names for it. */
+function fullBackupAsset(id: string, full: FullBackupRecord): BackupAssetVerdict {
+  return { kind: 'db_content', id, state: 'info',
+    detail: `no git repo; the full backup of ${full.created_at.slice(0, 10)} (${basename(full.archive)}) holds its pages and facts. Keep a copy on another disk` };
+}
+
 /** A bound connector's root must be a canonical checkout, so it stays a repo verdict. */
-function notARepoAsset(row: SourceRow, authority: ConnectorAuthority | undefined): BackupAssetVerdict {
-  return authority === 'unmanaged'
-    ? connectorAsset(row.id, false)
+function notARepoAsset(row: SourceRow, authority: ConnectorAuthority | undefined, full: FullBackupRecord | null): BackupAssetVerdict {
+  return authority === 'unmanaged' ? connectorAsset(row.id, false)
+    : full ? fullBackupAsset(row.id, full)
     : { kind: 'source_repo', id: row.id, state: 'unknown', detail: 'not_a_git_repo', fix_argv: null };
 }
 
@@ -251,7 +268,9 @@ export async function computeBackupCoverage(
   // ── Source repos (deduped by git root) ────────────────────────────────────
   let sourceRootCount = 0;
   let degraded = false;
+  let full: FullBackupRecord | null = null;
   try {
+    full = opts.localGitProbes ? await coveringFullBackup(engine, now.getTime()) : null;
     const rows = await loadAllSources(engine);
     const authorities = await connectorAuthorities(
       engine,
@@ -292,7 +311,7 @@ export async function computeBackupCoverage(
         const memo = rootByPath.get(row.local_path)!;
         if (memo === null) {
           // Every source at a known non-repo path gets its own asset row.
-          pushAsset(assets, notARepoAsset(row, authorities.get(row.id)));
+          pushAsset(assets, notARepoAsset(row, authorities.get(row.id), full));
           continue;
         }
         root = memo;
@@ -308,7 +327,7 @@ export async function computeBackupCoverage(
           rootByPath.set(row.local_path, root);
         } catch {
           rootByPath.set(row.local_path, null);
-          pushAsset(assets, notARepoAsset(row, authorities.get(row.id)));
+          pushAsset(assets, notARepoAsset(row, authorities.get(row.id), full));
           continue;
         }
       }
@@ -433,6 +452,8 @@ export async function computeBackupCoverage(
           'add a source repo (gbrain sources add) and back up the database with pg_dump (gbrain export is not a backup)',
         fix_argv: ['gbrain', 'bootstrap', 'repo'],
       });
+    } else if (full) {
+      if (!assets.some(a => a.kind === 'db_content')) pushAsset(assets, fullBackupAsset('brain database', full));
     } else {
       pagesAtRisk = pageCount;
       pushAsset(assets, {

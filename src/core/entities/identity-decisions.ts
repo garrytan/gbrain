@@ -20,13 +20,16 @@
  * dedupe_decision_store_mismatch instead of writing a decision only the database would hold.
  */
 import { createHash } from 'node:crypto';
+import { pagePrint } from './duplicates.ts';
 import { isOwnerOnlySourceConfig } from '../access/owner-only.ts';
 import { withEngineScope } from '../engine-scope.ts';
 import { listEntityIdentities } from '../entity-identity.ts';
 import { DEFAULT_SOURCE_ID } from '../sync-failure-ledger.ts';
 import { isConnectorSourceKind } from '../persistence/connector-kinds.ts';
-import { closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { sha256 } from '../persistence/digest.ts';
+import { replaceFile, writePageFileDirect } from '../replace-file.ts';
 import { dump, JSON_SCHEMA } from 'js-yaml';
 import { loadBoundedYaml } from '../data-frontmatter.ts';
 import type { BrainEngine } from '../engine.ts';
@@ -260,7 +263,8 @@ export async function applyIdentityProjection(engine: BrainEngine, plan: Identit
 
 export interface DecisionCommitReceipt { outcome: string; commit: string | null; paths: string[]; note?: string }
 
-export interface BrainFile { path: string; text: string | null; create?: true }
+/** `read`: what the caller read in the file and made `text` from. */
+export interface BrainFile { path: string; text: string | null; create?: true; read?: string }
 
 /**
  * Writes files (text) and removes others (null) under the checkout's commit lock and commits them through the door; a
@@ -273,7 +277,7 @@ export async function commitBrainFiles(root: string, files: BrainFile[], message
     const lock = acquireCommitLock(checkoutRoot(root));
     const prior = process.env[COMMIT_LOCK_ENV];
     process.env[COMMIT_LOCK_ENV] = lock.lockPath;
-    const before = new Map<string, string | null>();
+    const before = new Map<string, Uint8Array | null>(); // the bytes as they were, to put back
     try {
       if (recheck) files = await recheck();
       if (!files.length) return null;
@@ -291,25 +295,34 @@ export async function commitBrainFiles(root: string, files: BrainFile[], message
           'Run the command again: it picks the next free name.');
       }
       for (const dir of new Set(files.map(f => dirname(f.path)))) mkdirSync(join(root, dir), { recursive: true });
-      for (const f of files) {
-        const abs = join(root, f.path);
-        before.set(abs, existsSync(abs) ? readFileSync(abs, 'utf8') : null);
-        if (f.text === null) { rmSync(abs, { force: true }); continue; }
-        const fd = openSync(abs, constants.O_WRONLY | constants.O_CREAT | (f.create ? constants.O_EXCL : constants.O_TRUNC) | constants.O_NOFOLLOW, 0o644);
-        try { writeSync(fd, f.text); } finally { closeSync(fd); }
-      }
       try {
-        const r = commitAndPush({ repo: root, cwd: root, paths: [...before.keys()], message });
+        for (const f of files) {
+          const abs = join(root, f.path);
+          before.set(abs, existsSync(abs) ? readFileSync(abs) : null);
+          const read = f.read ?? before.get(abs)!, seen = read === null ? null : sha256(read);
+          if (!f.create) { if (f.text === null) replaceFile(abs, null, seen); else writePageFileDirect(abs, f.text, seen); continue; }
+          try { writeFileSync(abs, f.text!, { flag: 'wx', mode: 0o644 }); } catch (e) {
+            before.delete(abs); // nothing to take back: another program's file, or the cut-off start of this one
+            if ((e as NodeJS.ErrnoException).code !== 'EEXIST') rmSync(abs, { force: true });
+            throw e;
+          }
+        }
+        const r = commitAndPush({ repo: root, cwd: root, paths: [...before.keys()], message, written: true });
         return { outcome: r.outcome, commit: r.committed ?? r.sha, paths: files.map(f => f.path),
           ...(r.outcome === 'committed_local' ? { note: 'Committed locally; this checkout has no remote or is managed, so nothing was pushed.' } : {}) };
       } catch (e) {
         const landed = committedAll(root, files);
         if (landed === null) throw e;
         if (landed && e instanceof OperationError && (e.code === 'push_unconfirmed' || e.code === 'push_credential_refused'
-          || e.code === 'publish_secret_found' || e.code === 'publish_scan_unreadable')) {
+          || e.code === 'publish_secret_found' || e.code === 'publish_scan_unreadable' || e.code === 'git_hook_refused' || e.code === 'upstream_rewritten')) {
           return { outcome: 'committed_not_pushed', commit: null, paths: files.map(f => f.path), note: `Committed locally; nothing was pushed. ${e.code}: ${e.message}` };
         }
-        if (!landed) for (const [abs, text] of before) if (text === null) rmSync(abs, { force: true }); else writeFileSync(abs, text);
+        if (!landed) for (const { path, text: wrote } of files) {
+          const abs = join(root, path), seen = wrote === null ? null : sha256(wrote);
+          if (!before.has(abs)) continue;
+          const text = before.get(abs)!;
+          try { if (text === null) replaceFile(abs, null, seen); else writePageFileDirect(abs, text, seen); } catch { /* silent-read-ok: the others are still taken back, and the first failure is the one to report */ }
+        }
         throw e;
       }
     } finally {
@@ -698,7 +711,8 @@ export function decidedSets(read: IdentityDecisionsRead): { apart: IdentityMembe
   const idOf = new Map(decisions.filter(d => d.verdict === 'different').map(d => [apartNow(d), d.decision_id]));
   return {
     apart: [...idOf.keys()], idOf, heldIds: new Set(read.decisions.flatMap(d => [d.group_id, d.entity_id]).filter((id): id is string => !!id)),
-    apartEvidence: decisions.filter(d => d.verdict === 'different' && d.evidence?.length).map(d => d.evidence!),
+    apartEvidence: decisions.filter(d => d.verdict === 'different' && d.evidence?.length).map(d =>
+      d.evidence!.length < d.members.length ? [...d.evidence!, ...apartNow(d).map(pagePrint)] : d.evidence!),
     confirmed: [...decisions.filter(d => d.verdict === 'same').reduce((byEntity, d) => {
       const key = d.entity_id ?? d.decision_id;
       return byEntity.set(key, [...(byEntity.get(key) ?? []), ...membersNow(d)]);

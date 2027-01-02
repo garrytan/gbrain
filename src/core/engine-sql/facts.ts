@@ -33,7 +33,7 @@ import { deletedPageProjectionHiddenSql, projectionEligibleSql, rederiveHiddenSq
 import { FACT_WITHDRAWAL_STAMP_DEFERRED_SETTING } from '../facts/insert-guard-schema.ts';
 import { privateProvenanceFilterUnderPolicy } from '../search/private-visibility.ts';
 import { factVisibilityCandidateSql, factVisibilitySql, onOwnedMemoryPageSql } from '../access/member-facts.ts';
-import { storedTrustTier } from '../trust/tier.ts';
+import { OWNER_TIER_FLOOR, storedTrustTier, tiersAtOrAbove } from '../trust/tier.ts';
 import { ensureWellFormed } from '../text-safe.ts';
 import { valueHash } from '../chronicle/ontology.ts';
 import { PROFILE_METRIC_SQL_PATTERN } from '../profile/facets.ts';
@@ -149,7 +149,7 @@ export async function insertFact(
           ) VALUES (
             ${ctx.source_id}, ${entitySlug}, ${input.fact}, ${kind}, ${visibility}, ${notability}, ${context},
             ${validFrom}, ${validUntil}, ${input.source}, ${sourceSession}, ${confidence},
-            ${embedLit === null ? null : trustedSql(vectorLiteralSql(embedLit, castSuffix))}, ${embeddedAt}, ${embedding ? input.embedding_model ?? null : null}, ${embedding && input.embedding_model ? sqlFragment`md5(${input.fact})` : null},
+            ${vectorParam(embedLit, castSuffix)}, ${embeddedAt}, ${embedding ? input.embedding_model ?? null : null}, ${embedding && input.embedding_model ? sqlFragment`md5(${input.fact})` : null},
             ${claimMetric}, ${claimValue}, ${claimUnit}, ${claimPeriod}, ${input.attributed_to ?? null}
           ) RETURNING id
         `)).rows;
@@ -178,7 +178,7 @@ export async function insertFact(
         ) VALUES (
           ${ctx.source_id}, ${entitySlug}, ${input.fact}, ${kind}, ${visibility}, ${notability}, ${context},
           ${validFrom}, ${validUntil}, ${input.source}, ${sourceSession}, ${confidence},
-          ${embedLit === null ? null : trustedSql(vectorLiteralSql(embedLit, castSuffix))}, ${embeddedAt}, ${embedding ? input.embedding_model ?? null : null}, ${embedding && input.embedding_model ? sqlFragment`md5(${input.fact})` : null},
+          ${vectorParam(embedLit, castSuffix)}, ${embeddedAt}, ${embedding ? input.embedding_model ?? null : null}, ${embedding && input.embedding_model ? sqlFragment`md5(${input.fact})` : null},
           ${claimMetric}, ${claimValue}, ${claimUnit}, ${claimPeriod}, ${input.attributed_to ?? null}
         ) RETURNING id
       `)).rows;
@@ -207,6 +207,8 @@ export async function expireFact(exec: SqlExecutor, id: number, opts?: { superse
 
 /** Rows per multi-row fact INSERT: facts carries per-row triggers, and each statement runs under the publication's 5 s statement_timeout. */
 const FACT_INSERT_CHUNK = 500;
+/** Rows with a vector per statement: each is an insert into the vector index, and a publication gives one statement 5 s (#11880). */
+const FACT_VECTOR_INSERT_CHUNK = 100;
 
 const factRowKey = (slug: string, rowNum: number | null) => `${slug}\u0000${rowNum}`;
 
@@ -226,8 +228,9 @@ async function insertFactRows(tx: SqlExecutor, castSuffix: EmbeddingCast,
   rows: ReadonlyArray<NewFact & { row_num: number; source_markdown_slug: string }>, sourceId: string): Promise<Array<number | null>> {
   const rowIds: Array<number | null> = [];
   (await tx.run(sqlFragment`SELECT set_config(${FACT_WITHDRAWAL_STAMP_DEFERRED_SETTING}, 'on', true)`)).rows;
-  for (let at = 0; at < rows.length; at += FACT_INSERT_CHUNK) {
-    const chunk = rows.slice(at, at + FACT_INSERT_CHUNK).map((input, ord) => {
+  const size = rows.some(row => row.embedding) ? FACT_VECTOR_INSERT_CHUNK : FACT_INSERT_CHUNK;
+  for (let at = 0; at < rows.length; at += size) {
+    const chunk = rows.slice(at, at + size).map((input, ord) => {
       const embedding = input.embedding ?? null;
       return {
         entity_slug: wellFormed(input.entity_slug ?? null), fact: wellFormed(input.fact), kind: input.kind ?? 'fact',
@@ -433,6 +436,13 @@ export async function deleteFactsForPage(
     return { deleted: result.affectedRows };
   }
 
+/**
+ * A fact that `remember` or the owner saved, or one older than the record of who wrote it. A row read from a page's text names the
+ * write of that page instead (`mcp:put_page`, `derive:facts_fence`).
+ */
+const ownFacetSql = () => sqlFragment`(trust_tier = ANY(${[...tiersAtOrAbove(OWNER_TIER_FLOOR)]}::text[]) OR write_origin IS NULL
+  OR write_origin->>'channel' IN ('cli:remember', 'mcp:remember', 'trust_claim', 'trust_backfill'))`;
+
 export async function listFactsByEntity(
   exec: LegacyUnscopedRead,
     source_id: string,
@@ -459,15 +469,17 @@ export async function listFactsByEntity(
         AND entity_slug = ${entitySlug}${opts?.sessionId ? sqlFragment` AND source_session = ${opts.sessionId}` : sqlFragment``}
         ${activeOnly ? sqlFragment`AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now())` : sqlFragment``}
         ${unconsolidatedOnly ? sqlFragment`AND consolidated_at IS NULL` : sqlFragment``}
-        ${kinds ? sqlFragment`AND kind = ANY(${kinds}::text[])` : sqlFragment``}
+        ${kinds ? sqlFragment`AND kind = ANY(${kinds}::text[])` : sqlFragment``}${opts?.profileRows === 'facet' ? sqlFragment` AND claim_metric ~* ${PROFILE_METRIC_SQL_PATTERN}`
+          : opts?.profileRows === 'own_facet' ? sqlFragment` AND claim_metric ~* ${PROFILE_METRIC_SQL_PATTERN} AND ${ownFacetSql()}`
+          : opts?.profileRows === 'preference' ? sqlFragment` AND COALESCE(claim_metric, '') = '' AND kind = 'preference'` : sqlFragment``}
         ${visibilityClause(visibility)}${privacyClause(opts)}
         ${excludeAuditRows ? sqlFragment`AND source != ALL(${AUDIT_ROW_SOURCES}::text[])` : sqlFragment``}
         ${grepPat ? sqlFragment`AND fact ILIKE ${grepPat} ESCAPE '\\'` : sqlFragment``}${eligibilityClause(opts, activeOnly)}`;
     const rows = (await exec.run<FactRowSqlShape>(sqlFragment`
-      SELECT * FROM ((SELECT * FROM facts ${where} AND valid_from <= now() ORDER BY valid_from DESC, id DESC LIMIT ${limit + offset})
+      SELECT * FROM ((SELECT * FROM facts ${where} AND valid_from <= now() ORDER BY valid_from DESC, created_at DESC, id DESC LIMIT ${limit + offset})
         UNION ALL (SELECT * FROM facts ${where} AND valid_from > now() ORDER BY created_at DESC, id DESC LIMIT ${limit + offset})
         UNION ALL (SELECT * FROM facts ${where} AND valid_from IS NULL ORDER BY created_at DESC, id DESC LIMIT ${limit + offset})) f
-      ORDER BY (CASE WHEN valid_from IS NULL OR valid_from > now() THEN created_at ELSE valid_from END) DESC, id DESC
+      ORDER BY (CASE WHEN valid_from IS NULL OR valid_from > now() THEN created_at ELSE valid_from END) DESC, created_at DESC, id DESC
       LIMIT ${limit} OFFSET ${offset}
     `)).rows;
     return rows.map(rowToFact);
@@ -514,9 +526,10 @@ export async function listFactsSince(
     const kinds = (opts?.kinds && opts.kinds.length > 0) ? opts.kinds : null;
     const visibility = (opts?.visibility && opts.visibility.length > 0) ? opts.visibility : null;
     const eventTime = opts?.eventTime === true;
-    const at = eventTime ? sqlFragment`COALESCE(valid_from, created_at)` : sqlFragment`created_at`;
+    const confirmed = opts?.confirmed === true;
+    const at = confirmed ? sqlFragment`last_confirmed_at` : eventTime ? sqlFragment`COALESCE(valid_from, created_at)` : sqlFragment`created_at`;
     const rows = (await exec.run<FactRowSqlShape>(readableFactsInOrder({
-      select: sqlFragment`${trustedSql(FACT_LIST_COLUMNS)}${opts?.fingerprint ? sqlFragment`, gbrain_fact_fingerprint(fact) AS fact_fingerprint` : sqlFragment``}`,
+      select: sqlFragment`${trustedSql(FACT_LIST_COLUMNS)}${opts?.fingerprint ? sqlFragment`, gbrain_fact_fingerprint(fact) AS fact_fingerprint` : sqlFragment``}${confirmed ? sqlFragment`, last_confirmed_at` : sqlFragment``}`,
       own: sqlFragment`source_id = ${source_id}
           ${eventTime && opts?.includeUndated !== true ? sqlFragment`AND valid_from IS NOT NULL` : sqlFragment``}
           AND ${at} >= ${since}${visibilityCandidateClause(visibility)}${trustFloorClause(opts)}${recallNarrowing(opts)}
@@ -526,8 +539,22 @@ export async function listFactsSince(
       policy: sqlFragment`${visibilityClause(visibility)}${privacyClause(opts)}${eligibilityClause(opts, activeOnly)}`,
       at, newestFirst: true, page: sqlFragment`LIMIT ${limit} OFFSET ${offset}`,
     }))).rows;
-    return rows.map(rowToFact);
+    return rows.map(row => confirmed ? { ...rowToFact(row), last_confirmed_at: new Date(row.last_confirmed_at!) } : rowToFact(row));
   }
+
+/**
+ * Records that the user said these saved facts again at `at`. The date only moves forward, and an inactive fact or one
+ * saved after `at` does not change. One row per statement: outside a transaction it never holds one row's lock while
+ * waiting for another.
+ */
+export async function confirmFacts(raw: EngineRawRead, sourceId: string, ids: readonly number[], at: Date): Promise<void> {
+  for (const id of new Set(ids)) {
+    await raw(`UPDATE facts SET last_confirmed_at = $3::text::timestamptz
+      WHERE id = $1 AND source_id = $2 AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now())
+        AND created_at < $3::text::timestamptz AND (last_confirmed_at IS NULL OR last_confirmed_at < $3::text::timestamptz)`,
+    [id, sourceId, at.toISOString()]);
+  }
+}
 
 /**
  * delta's facts arm (contributor audit wave P0): facts strictly after a
@@ -624,7 +651,7 @@ export async function listSupersessions(
 
 export async function countUnconsolidatedFacts(exec: LegacyUnscopedRead, source_id: string): Promise<number> {
     // Audit checkpoint rows never set consolidated_at, so without the source
-    // exclusion each one counts as forever-pending consolidation backlog.
+    // exclusion each one counts as a fact without a take.
     // Validity-lapsed rows are excluded too: the consolidator reads via
     // listFactsByEntity(activeOnly), which filters them at read time — counting
     // them here would report a backlog the consolidator can never drain.
@@ -642,19 +669,32 @@ export async function countUnconsolidatedFacts(exec: LegacyUnscopedRead, source_
     return Number(rows[0]?.count ?? 0);
   }
 
+/**
+ * #14121: the read policy a duplicate candidate must pass. It probes other tables for every fact it sees (16 s for an entity
+ * with 11,000 facts), so each arm of findCandidateDuplicates orders the entity's facts on their own columns first and
+ * applies this to them in that order until k have passed. It reads all of them only when fewer than k pass. The inner
+ * LIMIT and the CASE keep the planner on that plan (see readableFactsInOrder).
+ */
+const duplicateCandidateAdmitted = (alias: 'facts' | 'f') =>
+  trustedSql(`CASE WHEN ${projectionEligibleSql('facts', alias, undefined)} THEN TRUE ELSE FALSE END`);
+
+/** Only the facts a save of this visibility can end: on the subject's own page or on none, so copies elsewhere don't take the k places. */
+const endableClause = (entitySlug: string, opts?: { onlyPage?: string; endableAs?: FactVisibility }) => opts?.endableAs
+  ? sqlFragment` AND visibility = ${opts.endableAs}${opts.onlyPage ? sqlFragment`` : sqlFragment` AND (source_markdown_slug IS NULL OR source_markdown_slug IN ('', ${entitySlug}))`}` : sqlFragment``;
+
 export async function findCandidateDuplicates(
   exec: LegacyUnscopedRead,
     source_id: string,
     entitySlug: string,
     factText: string,
-    opts?: { k?: number; embedding?: Float32Array; embeddingModel?: string | null; arm?: 'keyword'; attributedTo?: FactAttribution | null; excludeMemberPages?: boolean; onlyPage?: string },
+    opts?: { k?: number; embedding?: Float32Array; embeddingModel?: string | null; arm?: 'keyword'; attributedTo?: FactAttribution | null; excludeMemberPages?: boolean; onlyPage?: string; endableAs?: FactVisibility },
   ): Promise<FactRow[]> {
     const k = Math.min(Math.max(opts?.k ?? 5, 1), 20);
     const speaker = opts?.attributedTo
       ? sqlFragment`AND (attributed_to IS NULL OR attributed_to = ${opts.attributedTo})`
       : sqlFragment``;
-    const members = opts?.onlyPage ? sqlFragment` AND source_markdown_slug = ${opts.onlyPage}`
-      : opts?.excludeMemberPages ? sqlFragment` AND NOT ${trustedSql(onOwnedMemoryPageSql('facts'))}` : sqlFragment``;
+    const members = sqlFragment`${opts?.onlyPage ? sqlFragment` AND source_markdown_slug = ${opts.onlyPage}`
+      : opts?.excludeMemberPages ? sqlFragment` AND NOT ${trustedSql(onOwnedMemoryPageSql('facts'))}` : sqlFragment``}${endableClause(entitySlug, opts)}`;
     // Validity-lapsed rows are not dedup candidates: a re-stated fact after
     // its valid_until lapses re-inserts fresh (WP5 read-time TTL honesty).
     if (opts?.arm === 'keyword') return findKeywordCandidates(exec, source_id, entitySlug, factText, k, opts);
@@ -663,32 +703,35 @@ export async function findCandidateDuplicates(
       const lit = toPgVectorLiteral(opts.embedding);
       const rows = (await exec.run<FactRowSqlShape>(sqlFragment`
         WITH candidates AS MATERIALIZED (
-          SELECT * FROM facts
+          SELECT facts.*, embedding <=> ${vectorParam(lit, '::vector')} AS distance FROM facts
           WHERE source_id = ${source_id}
             AND entity_slug = ${entitySlug}
             AND expired_at IS NULL
             AND (valid_until IS NULL OR valid_until > now())
-            AND ${trustedSql(projectionEligibleSql('facts', 'facts', undefined))}
             AND embedding IS NOT NULL
             AND embedding_model=${opts.embeddingModel} AND embedded_text_hash=md5(fact)
             AND vector_dims(embedding)=${opts.embedding.length}
             AND source != ALL(${AUDIT_ROW_SOURCES}::text[])
             ${speaker}${members}
         )
-        SELECT * FROM candidates
-        ORDER BY embedding <=> ${trustedSql(vectorLiteralSql(lit, '::vector'))}
+        SELECT * FROM (SELECT * FROM candidates ORDER BY distance, id DESC LIMIT 9223372036854775807) facts
+        WHERE ${duplicateCandidateAdmitted('facts')}
+        ORDER BY distance, id DESC
         LIMIT ${k}
       `)).rows;
       return rows.map(rowToFact);
     }
     const rows = (await exec.run<FactRowSqlShape>(sqlFragment`
-      SELECT * FROM facts
-      WHERE source_id = ${source_id}
-        AND entity_slug = ${entitySlug}
-        AND expired_at IS NULL
-        AND (valid_until IS NULL OR valid_until > now())
-        AND ${trustedSql(projectionEligibleSql('facts', 'facts', undefined))}
-        ${speaker}${members}
+      SELECT * FROM (
+        SELECT * FROM facts
+        WHERE source_id = ${source_id}
+          AND entity_slug = ${entitySlug}
+          AND expired_at IS NULL
+          AND (valid_until IS NULL OR valid_until > now())
+          ${speaker}${members}
+        ORDER BY created_at DESC, id DESC LIMIT 9223372036854775807
+      ) facts
+      WHERE ${duplicateCandidateAdmitted('facts')}
       ORDER BY created_at DESC, id DESC
       LIMIT ${k}
     `)).rows;
@@ -707,7 +750,7 @@ export async function findCandidateDuplicates(
  */
 async function findKeywordCandidates(
   exec: LegacyUnscopedRead, source_id: string, entitySlug: string, factText: string, k: number,
-  opts: { embedding?: Float32Array; embeddingModel?: string | null; attributedTo?: FactAttribution | null; excludeMemberPages?: boolean; onlyPage?: string },
+  opts: { embedding?: Float32Array; embeddingModel?: string | null; attributedTo?: FactAttribution | null; excludeMemberPages?: boolean; onlyPage?: string; endableAs?: FactVisibility },
 ): Promise<FactRow[]> {
   if (opts.embedding && !opts.embeddingModel) return [];
   const speaker = opts.attributedTo
@@ -720,17 +763,20 @@ async function findKeywordCandidates(
     : sqlFragment``;
   const rows = (await exec.run<FactRowSqlShape>(sqlFragment`
       WITH q AS (SELECT NULLIF(replace(plainto_tsquery(${lang}::regconfig, ${factText})::text, ' & ', ' | '), '')::tsquery AS q)
-      SELECT f.* FROM facts f, q
-      WHERE f.source_id = ${source_id}
-        AND f.entity_slug = ${entitySlug}
-        AND f.expired_at IS NULL
-        AND (f.valid_until IS NULL OR f.valid_until > now())
-        AND ${trustedSql(projectionEligibleSql('facts', 'f', undefined))}
-        AND f.source != ALL(${AUDIT_ROW_SOURCES}::text[])
-        ${comparable}
-        ${speaker}${opts.onlyPage ? sqlFragment` AND f.source_markdown_slug = ${opts.onlyPage}` : opts.excludeMemberPages ? sqlFragment` AND NOT ${trustedSql(onOwnedMemoryPageSql('f'))}` : sqlFragment``}
-        AND q.q IS NOT NULL AND to_tsvector(${lang}::regconfig, f.fact) @@ q.q
-      ORDER BY ts_rank_cd(to_tsvector(${lang}::regconfig, f.fact), q.q) DESC, f.created_at DESC, f.id DESC
+      SELECT * FROM (
+        SELECT f.*, ts_rank_cd(to_tsvector(${lang}::regconfig, f.fact), q.q) AS rank FROM facts f, q
+        WHERE f.source_id = ${source_id}
+          AND f.entity_slug = ${entitySlug}
+          AND f.expired_at IS NULL
+          AND (f.valid_until IS NULL OR f.valid_until > now())
+          AND f.source != ALL(${AUDIT_ROW_SOURCES}::text[])
+          ${comparable}
+          ${speaker}${opts.onlyPage ? sqlFragment` AND f.source_markdown_slug = ${opts.onlyPage}` : opts.excludeMemberPages ? sqlFragment` AND NOT ${trustedSql(onOwnedMemoryPageSql('f'))}` : sqlFragment``}${endableClause(entitySlug, opts)}
+          AND q.q IS NOT NULL AND to_tsvector(${lang}::regconfig, f.fact) @@ q.q
+        ORDER BY rank DESC, f.created_at DESC, f.id DESC LIMIT 9223372036854775807
+      ) f
+      WHERE ${duplicateCandidateAdmitted('f')}
+      ORDER BY rank DESC, created_at DESC, id DESC
       LIMIT ${k}
     `)).rows;
   return rows.map(rowToFact);
@@ -740,10 +786,16 @@ export async function consolidateFact(exec: SqlExecutor, id: number, takeId: num
     (await exec.run(sqlFragment`UPDATE facts SET consolidated_at = now(), consolidated_into = ${takeId} WHERE id = ${id}`)).rows;
   }
 
+/** `TrajectoryOpts.until` as an instant. The bound is inclusive, so a bare day (YYYY-MM-DD) runs to the end of that UTC day. */
+export function trajectoryUntil(until: string | Date): Date {
+  const at = new Date(until);
+  return typeof until === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(until.trim()) ? new Date(at.getTime() + 86_400_000 - 1) : at;
+}
+
 export async function findTrajectory(exec: LegacyUnscopedRead, opts: import('../engine.ts').TrajectoryOpts): Promise<import('../engine.ts').TrajectoryPoint[]> {
     const limit = clampSearchLimit(opts.limit, 100, 500);
     const sinceDate = opts.since ? new Date(opts.since) : null;
-    const untilDate = opts.until ? new Date(opts.until) : null;
+    const untilDate = opts.until ? trajectoryUntil(opts.until) : null;
     const metric = opts.metric ?? null;
     const kind = opts.kind ?? 'all';
     const useArray = Array.isArray(opts.sourceIds) && opts.sourceIds.length > 0;
@@ -792,7 +844,7 @@ export async function findTrajectory(exec: LegacyUnscopedRead, opts: import('../
         ${kind === 'event' ? sqlFragment`AND event_type IS NOT NULL` : sqlFragment``}
         ${sinceDate ? sqlFragment`AND COALESCE(valid_from, created_at) >= ${sinceDate}` : sqlFragment``}
         ${untilDate ? sqlFragment`AND COALESCE(valid_from, created_at) <= ${untilDate}` : sqlFragment``}
-      ORDER BY COALESCE(valid_from, created_at) DESC, id DESC
+      ORDER BY COALESCE(valid_from, created_at) DESC, created_at DESC, id DESC
       LIMIT ${limit}
     `)).rows;
 
@@ -870,6 +922,7 @@ export async function getFactsHealth(exec: LegacyUnscopedRead, source_id: string
  * codec — we handle both.
  */
 export interface FactRowSqlShape {
+  last_confirmed_at?: Date | string | null;
   id: number | bigint;
   source_id: string;
   entity_slug: string | null;
@@ -971,14 +1024,12 @@ export function rowToFact(raw: FactRowSqlShape): FactRow {
 }
 
 /**
- * The inlined vector literal master used (`'[0.1,...]'::vector`): kept as
- * literal text, not a bound param, so the planner sees a constant (HNSW
- * ordering). Registered in scripts/check-engine-sql-dynamic.ts VETTED_BUILDERS:
- * `literal` is always toPgVectorLiteral output (numbers joined by commas) and
- * `cast` one of two constants.
+ * #12211: an embedding is bound, never written into the text: a text per embedding is a prepared statement per call that
+ * the driver and the server keep for the connection's life. No index orders by it here (the duplicate lookup sorts one
+ * entity's materialized rows), so the planner loses nothing.
  */
-function vectorLiteralSql(literal: string, cast: EmbeddingCast): string {
-  return `'${literal}'${cast}`;
+function vectorParam(literal: string | null, cast: EmbeddingCast): SqlFragment {
+  return sqlFragment`${literal}${cast === '::halfvec' ? trustedSql('::halfvec') : trustedSql('::vector')}`;
 }
 
 function toPgVectorLiteral(v: Float32Array | number[]): string {

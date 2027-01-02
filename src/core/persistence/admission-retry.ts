@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
+import type { BrainEngine } from '../engine.ts';
 import { markNotAdmitted, OperationError, opError } from '../ops/contract.ts';
 import { getCode, isConnectionLoss, isStalePlanError } from '../retry-matcher.ts';
 
@@ -25,24 +26,46 @@ export function writeOutcomeUnknown(requestId: string, error: unknown): Operatio
   return unknown;
 }
 
+/** `beforeAdmit` runs in every admission attempt's own transaction, once no earlier attempt turned out to be admitted; its error refuses the write. */
+export interface AdmissionHooks { onReplay?: () => void; beforeAdmit?: (tx: BrainEngine) => Promise<void> }
+
+/**
+ * How long a run of many saves (a facts reading, a `gbrain repair --apply`) waits out database contention before one of its
+ * saves is refused. A refusal there ends or thins hours of work, some of it already paid for, while the save itself only
+ * has to wait; a single save keeps its own short budget, because its caller can retry it.
+ */
+const LONG_RUN_CONTENTION_WAIT_MS = 10 * 60_000;
+const LONG_RUN_PAUSE_MS = 1000;
+const longRun = new AsyncLocalStorage<{ signal?: AbortSignal; deadlineAtMs?: number }>();
+/** Runs `fn`, whose saves wait out database contention as a long run does: until `signal` aborts or the run's own deadline, but never shorter than a single save does. */
+export function asLongRun<T>(fn: () => Promise<T>, opts: { signal?: AbortSignal; deadlineAtMs?: number } = {}): Promise<T> {
+  return longRun.run(opts, fn);
+}
+
 /**
  * Retry only database-confirmed transaction aborts, retaining the accepted intent and UUID. #6355: a session that drops
  * under the attempt (a pooler or failover closing the socket with the admission in flight) is re-run too, because every
  * attempt begins by reading the retained request id and replays an admitted row instead of admitting again; so re-running
  * is a read, never an inference of rollback. When the session keeps dropping, the caller gets `write_outcome_unknown`
- * with the id to read, never the raw socket error that a receipt oracle would take for a refusal.
+ * with the id to read, never the raw socket error that a receipt oracle would take for a refusal. The same holds when the
+ * budget ends on contention after a session dropped: the dropped attempt may have been admitted.
  */
 export async function retryWriteAdmission<T>(requestId: string, attempt: (remainingMs: number) => Promise<T>, budgetMs = 5000,
   recover?: (error: unknown) => Promise<void>): Promise<T> {
-  const deadline = performance.now() + budgetMs;
-  let lost = 0;
+  const run = longRun.getStore(), started = performance.now();
+  const own = started + budgetMs;
+  const deadline = started + (run ? Math.max(budgetMs, Math.min(LONG_RUN_CONTENTION_WAIT_MS, (run.deadlineAtMs ?? Infinity) - Date.now())) : budgetMs);
+  // A stop ends only the extra wait: the save it meets may carry work already paid for, so it keeps its own budget.
+  const left = () => (run?.signal?.aborted ? own : deadline) - performance.now();
+  let lost = 0, drop: unknown;
   for (;;) {
     try {
-      return await attempt(Math.max(1, Math.floor(deadline - performance.now())));
+      return await attempt(Math.max(1, Math.floor(Math.min(budgetMs, left()))));
     } catch (error) {
       const code = getCode(error);
       if (isConnectionLoss(error)) {
-        const remaining = deadline - performance.now();
+        drop = error;
+        const remaining = left();
         if (lost >= CONNECTION_LOSS_RETRY_MS.length || remaining <= 25) throw writeOutcomeUnknown(requestId, error);
         await delay(Math.min(remaining - 1, CONNECTION_LOSS_RETRY_MS[lost++]!));
         // A pool whose sessions a pooler or failover killed hands out dead connections one statement at a time; the
@@ -51,8 +74,9 @@ export async function retryWriteAdmission<T>(requestId: string, attempt: (remain
         continue;
       }
       if (!['40001', '40P01', '55P03', '57014'].includes(code ?? '') && !isStalePlanError(error)) throw error;
-      const remaining = deadline - performance.now();
+      const remaining = left();
       if (remaining <= 25) {
+        if (lost > 0) throw writeOutcomeUnknown(requestId, drop);
         const unavailable = new OperationError('storage_error', 'Write admission is temporarily blocked by database contention.',
           `Retry the same operation, arguments, and request_id ${requestId}. No queued receipt has been confirmed.`);
         unavailable.writeError = 'storage_error';
@@ -62,7 +86,9 @@ export async function retryWriteAdmission<T>(requestId: string, attempt: (remain
       }
       // The transaction has rolled back and released its connection before any
       // backoff. Jitter keeps independent ingress processes from retrying in step.
-      await delay(Math.min(remaining - 1, code === '55P03' ? 5 + Math.random() * 20 : 25 + Math.random() * 75));
+      const long = performance.now() > own;
+      await delay(Math.min(remaining - 1, long ? LONG_RUN_PAUSE_MS * (0.5 + Math.random()) : code === '55P03' ? 5 + Math.random() * 20 : 25 + Math.random() * 75),
+        undefined, { signal: long ? run?.signal : undefined }).catch(() => undefined);
     }
   }
 }
@@ -107,14 +133,17 @@ export function _setRefreshFenceWaitForTests(ms: number | null): void { refreshF
 /** Test seam: the preview-bound repair wait (withRepairRefreshWait), or null for the default. */
 export function _setRepairRefreshWaitForTests(ms: number | null): void { repairRefreshWaitMs = ms ?? REPAIR_REFRESH_WAIT_MS; }
 
+/** #13989: how long one run of paid work waits in total for checkout refreshes to end (refresh-hold.ts). */
+export function paidWorkRefreshWaitMs(): number { return repairRefreshWaitMs; }
+
 /**
  * One wait budget shared by every admission inside it (a remember batch waits once, not once per item). Its clock starts
- * at the first fence refusal, so time spent publishing earlier items never uses it. `capMs` lowers it to a caller's
- * explicit reply deadline (`wait_ms`).
+ * at the first fence refusal, so time spent publishing earlier items never uses it. `cap` lowers it to what a caller's
+ * explicit reply deadline (`wait_ms`) leaves then.
  */
-const refreshFenceDeadline = new AsyncLocalStorage<{ capMs: number; until?: number }>();
-export function withRefreshFenceBudget<T>(fn: () => Promise<T>, capMs?: number): Promise<T> {
-  return refreshFenceDeadline.getStore() ? fn() : refreshFenceDeadline.run({ capMs: Math.min(refreshFenceWaitMs, capMs ?? Infinity) }, fn);
+const refreshFenceDeadline = new AsyncLocalStorage<{ cap: () => number; until?: number }>();
+export function withRefreshFenceBudget<T>(fn: () => Promise<T>, cap: number | (() => number) = Infinity): Promise<T> {
+  return refreshFenceDeadline.getStore() ? fn() : refreshFenceDeadline.run({ cap: () => Math.min(refreshFenceWaitMs, typeof cap === 'function' ? cap() : cap) }, fn);
 }
 
 /**
@@ -122,7 +151,7 @@ export function withRefreshFenceBudget<T>(fn: () => Promise<T>, capMs?: number):
  * not shorten it. Only an interactive admission inside it waits.
  */
 export function withRepairRefreshWait<T>(fn: () => Promise<T>): Promise<T> {
-  return refreshFenceDeadline.run({ capMs: repairRefreshWaitMs }, fn);
+  return refreshFenceDeadline.run({ cap: () => repairRefreshWaitMs }, fn);
 }
 
 export function isRefreshFenceRefusal(error: unknown): error is OperationError {
@@ -144,7 +173,7 @@ export async function waitOutRefreshFence<T>(interactive: boolean, admit: () => 
         const hinted = Number(/retry_after_ms=(\d+)/.exec(error.detail ?? '')?.[1]);
         const pause = Math.min(REFRESH_FENCE_BACKOFF_MS[Math.min(attempt, REFRESH_FENCE_BACKOFF_MS.length - 1)]!,
           Number.isFinite(hinted) && hinted > 0 ? Math.max(hinted, REFRESH_FENCE_BACKOFF_MS[0]) : Infinity);
-        budget.until ??= performance.now() + budget.capMs;
+        budget.until ??= performance.now() + budget.cap();
         if (budget.until - performance.now() < pause) {
           if (waited > 0) error.message = `${error.message} This call waited ${Math.round(waited)} ms for the refresh to finish.`;
           throw error;

@@ -17,10 +17,17 @@ fn names(all: &[&str]) -> Names {
 }
 fn source(id: &str, owner_only: bool, owners: &[&str]) -> Change {
     Change::PutSource(Source {
-        archived: false,
         id: id.into(),
         owner_only,
         owners: owners.iter().map(|o| (*o).into()).collect(),
+        ..Source::default()
+    })
+}
+fn private_to(id: &str, who: &str) -> Change {
+    Change::PutSource(Source {
+        id: id.into(),
+        private_to: who.into(),
+        ..Source::default()
     })
 }
 fn from(who: &str, sources: Option<&[&str]>) -> Caller {
@@ -140,6 +147,182 @@ fn a_private_page_is_read_by_whoever_owns_its_source() {
             }
         }
     }
+}
+
+/// Everything in a private source is for one person, whether it's marked or not. The brain's owner has one of his own.
+#[test]
+fn a_private_source_is_read_by_one_person() {
+    let b = Brain::with_people("private-source");
+    let ids = ["alice", "bob", "owner"];
+    let (every, none) = ([true; 9], [false; 9]);
+    for (at, who, his) in [("a", "alice", 0), ("o", "owner", 2)] {
+        // Whatever else the source says.
+        b.save(&Change::PutSource(Source {
+            id: at.into(),
+            owner_only: true,
+            owners: vec!["bob".into()],
+            private_to: who.into(),
+            ..Source::default()
+        }));
+        let owners = b.e.store.newest().access.owners_of(at).to_vec();
+        assert_eq!(owners, [ids[his]]);
+        b.go(in_source(at, put("target", json!({}))));
+        for slug in ["open", "marked"] {
+            b.go(in_source(at, put_text(slug, json!({}), "older")));
+            let fields = if slug == "open" { json!({}) } else { private() };
+            let (page, facts) = full(&b, at, slug, fields);
+            for (n, id) in ids.iter().enumerate() {
+                let want = if n == his { every } else { none };
+                let all = [from(id, None), from(id, Some(&[at]))];
+                assert!(
+                    all.iter().all(|c| reads(&b, c, page, facts) == want),
+                    "{at} {slug} {id}"
+                );
+            }
+            let token = Caller {
+                sources: Some(names(&[at])),
+                ..Caller::default()
+            };
+            let two = speaking(Some(ids[his]), &["member:bob"], None);
+            for c in [token, two, speaking(Some(ids[his]), &["guest"], None)] {
+                assert_eq!(reads(&b, &c, page, facts), none, "{at} {slug} {c:?}");
+            }
+            assert_eq!(reads(&b, &Caller::local(), page, facts), every);
+        }
+    }
+}
+
+/// A brief has what is private for the brain's owner alone. If he wants none of it, what he alone reads is left out too, marked or not.
+#[test]
+fn a_brief_has_what_is_private_for_the_owner_alone() {
+    let b = Brain::with_people("brief");
+    b.save(&private_to("a", "alice"));
+    b.save(&private_to("o", "owner"));
+    let mut pages = Vec::new();
+    for at in ["a", "o", "team"] {
+        if at == "team" {
+            b.save(&source(at, false, &[]));
+        }
+        pages.push(b.go(in_source(at, put("open", json!({})))));
+        pages.push(b.go(in_source(at, put("marked", private()))));
+    }
+    let read = |c: &Caller| pages.iter().map(|p| b.reads(c, *p)).collect::<Vec<_>>();
+    let brief = |c: Caller| Caller {
+        open: true,
+        but_the_owner: true,
+        ..c
+    };
+    let (yes, no) = (true, false);
+    // Alice's own source, the owner's, and everybody's: a page without a mark and one with it.
+    for (who, of_his, none_private) in [
+        (Caller::local(), [yes; 6], [no, no, no, no, yes, no]),
+        (Caller::member("owner"), [no, no, yes, yes, yes, yes], [no, no, no, no, yes, no]),
+        (Caller::member("alice"), [yes, no, no, no, yes, no], [yes, no, no, no, yes, no]),
+        (Caller::member("bob"), [no, no, no, no, yes, no], [no, no, no, no, yes, no]),
+        (speaking(Some("owner"), &["guest"], None), [no, no, no, no, yes, no], [no, no, no, no, yes, no]),
+    ] {
+        assert_eq!(read(&brief(who.clone())), of_his, "{who:?}");
+        assert_eq!(read(&who.clone().open()), none_private, "{who:?}");
+    }
+}
+
+/// Only a call that says so opens a private source. What is marked itself stays private then.
+#[test]
+fn a_private_source_is_opened_by_a_call_of_its_own() {
+    let b = Brain::with_people("open-source");
+    b.save(&private_to("a", "alice"));
+    let open = b.go(in_source("a", put("open", json!({}))));
+    let marked = b.go(in_source("a", put("marked", private())));
+    let read = |who: &str| [open, marked].map(|p| b.reads(&Caller::member(who), p));
+    let closed = |b: &Brain| {
+        let read = |who: &str| [open, marked].map(|p| b.reads(&Caller::member(who), p));
+        assert_eq!(
+            [read("alice"), read("bob"), read("owner")],
+            [[true; 2], [false; 2], [false; 2]]
+        );
+    };
+    closed(&b);
+    for (archived, owners) in [(true, &["bob"][..]), (false, &[])] {
+        b.save(&Change::PutSource(Source {
+            id: "a".into(),
+            archived,
+            owners: owners.iter().map(|o| (*o).into()).collect(),
+            ..Source::default()
+        }));
+        closed(&b);
+    }
+    b.save(&private_to("a", "alice"));
+    for who in ["bob", "owner"] {
+        assert_eq!(b.refused(&private_to("a", who)), "private_to_somebody_else");
+    }
+    closed(&b);
+    let open_it = |id: &str| Change::OpenPrivateSource { source: id.into() };
+    for id in ["s", "nowhere"] {
+        assert_eq!(b.refused(&open_it(id)), "not_a_private_source");
+    }
+    let old = b.now();
+    let unmarked = |source: &str| b.e.store.newest().unmarked_in(source);
+    assert_eq!([unmarked("a"), unmarked("nowhere")], [1, 0]);
+    b.save(&open_it("a"));
+    assert_eq!(
+        [read("alice"), read("bob"), read("owner")],
+        [[true, false], [true, false], [true, true]]
+    );
+    // Closed again, it counts for what was read before as well.
+    b.save(&private_to("a", "alice"));
+    closed(&b);
+    assert!(
+        old.read_page(&Caller::member("bob"), open)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn a_fact_that_is_replaced_leaves_a_private_source_with_the_mark() {
+    let b = Brain::with_people("leaves-source");
+    b.save(&private_to("a", "alice"));
+    let in_it = |source: &str, text: &str| Fact {
+        source: source.into(),
+        text: text.into(),
+        visibility: "world".into(),
+        ..Fact::default()
+    };
+    let (page, about) = (None, None);
+    let was = b.go(Change::PutFact {
+        fact: in_it("a", "She earns 4"),
+        page: None,
+        about: None,
+    });
+    let new = b.go(Change::ReplaceFact {
+        fact: in_it("s", "She earns 5"),
+        page,
+        about,
+        replaces: vec![was],
+        at: common::AT.into(),
+    });
+    let who = ["bob", "owner"].map(|w| b.reads_fact(w, new));
+    assert_eq!(who, [false, true]);
+}
+
+/// Nobody has said whose it is.
+#[test]
+fn a_source_without_a_row_is_closed() {
+    let b = Brain::with_people("no-row");
+    let (page, facts) = full(&b, "unknown", "p", json!({}));
+    let all: Option<&[&str]> = Some(&["unknown"]);
+    let token = Caller {
+        sources: Some(names(&["unknown"])),
+        ..Caller::default()
+    };
+    for c in [from("owner", None), from("bob", all), token] {
+        assert_eq!(reads(&b, &c, page, facts), [false; 9], "{c:?}");
+    }
+    let read = reads(&b, &Caller::local(), page, facts);
+    assert!(read[0]);
+    b.save(&private_to("unknown", "alice"));
+    assert!(b.reads(&Caller::member("alice"), page));
+    assert!(!b.reads(&Caller::member("owner"), page));
 }
 
 /// Someone who isn't in reads nothing at all, and no way of asking makes him somebody else.
@@ -288,7 +471,12 @@ fn no_save_lifts_the_mark() {
     b.go(rename("p", "q"));
     b.go(delete("q"));
     assert_eq!(who(p), [false; 3]);
-    let new = b.go(put("q", json!({})));
+    // Another text is another page, and nobody said that this one is private.
+    let other = b.go(put_text("q", json!({}), "nothing of that"));
+    assert_eq!(who(other), [true; 3]);
+    b.go(delete("q"));
+    let old = || put_text("q", json!({}), "the text of p");
+    let new = b.go(old());
     assert_ne!(new, p);
     assert_eq!(who(new), mine);
     b.save(&lift(new));
@@ -298,6 +486,10 @@ fn no_save_lifts_the_mark() {
     assert_eq!(who(new), [true; 3]);
     b.go(set("q", "visibility", "private".into()));
     assert_eq!(who(new), mine);
+    // Open when it was deleted, and written again: only what was private and wasn't opened is private.
+    b.save(&lift(new));
+    b.go(delete("q"));
+    assert_eq!(who(b.go(old())), [true; 3]);
 
     let say = |visibility: &str| Fact {
         source: "s".into(),
@@ -338,6 +530,7 @@ fn no_save_lifts_the_mark() {
             about: Some(about.into()),
         })
     };
+    b.save(&source("t", false, &[]));
     let first = say("s", "carol", "She moves in May", "private");
     let again = say("s", "carol", "she  moves in may", "world");
     let others = [
@@ -408,7 +601,7 @@ fn a_name_that_a_private_page_had_does_not_lead_past_the_mark() {
             let new = b.go(if on_page {
                 fact(Some(name), None, "words")
             } else {
-                put_text(name, json!({}), "words")
+                put_text(name, json!({}), "the text of p")
             });
             if how == "purged since" {
                 b.save(&purge(p));
@@ -435,6 +628,96 @@ fn a_name_that_a_private_page_had_does_not_lead_past_the_mark() {
     assert!(!b.reads_fact("bob", f));
 }
 
+/// What a job read is named only to whoever may read it too.
+#[test]
+fn an_answer_does_not_name_a_private_page_it_was_made_from() {
+    let b = Brain::with_people("made-from-private");
+    b.member("alice");
+    b.save(&source("mine", false, &["alice"]));
+    b.go(in_source("mine", put("people/carol", private())));
+    b.go(put("hidden", private()));
+    b.go(put("open", json!({})));
+    let from = [("mine", "people/carol"), ("s", "hidden"), ("s", "open")];
+    let from = from.map(|(source, slug)| Origin {
+        source: source.into(),
+        slug: slug.into(),
+        stays: false,
+    });
+    let mut c = put("summary", json!({}));
+    if let Change::PutPage { page, entries, .. } = &mut c {
+        page.taken_from = from.to_vec();
+        entries.push(TimelineEntry {
+            summary: "e".into(),
+            taken_from: from.to_vec(),
+            ..TimelineEntry::default()
+        });
+    }
+    let page = b.go(c);
+    b.go(Change::PutTakes {
+        source: "s".into(),
+        slug: "summary".into(),
+        takes: vec![Take {
+            claim: "t".into(),
+            active: true,
+            taken_from: from.to_vec(),
+            ..Take::default()
+        }],
+    });
+    let mut c = fact(Some("summary"), None, "f");
+    if let Change::PutFact { fact, .. } = &mut c {
+        fact.taken_from = from.to_vec();
+    }
+    let fact = b.go(c);
+    let v = b.now();
+    let named = |c: &Caller| {
+        let all = [
+            v.read_page(c, page).unwrap().unwrap().taken_from,
+            v.read_entries(c, page).unwrap().remove(0).taken_from,
+            v.read_takes(c, page).unwrap().remove(0).taken_from,
+            v.read_fact(c, fact).unwrap().unwrap().taken_from,
+        ];
+        assert!(all.iter().all(|a| *a == all[0]), "{c:?}: {all:?}");
+        let names = all[0].iter().map(|o| o.slug.clone());
+        names.collect::<Vec<_>>()
+    };
+    assert_eq!(named(&Caller::member("alice")), ["people/carol", "open"]);
+    assert_eq!(named(&Caller::member("bob")), ["open"]);
+    assert_eq!(named(&Caller::member("owner")), ["hidden", "open"]);
+    assert_eq!(named(&Caller::local()), ["people/carol", "hidden", "open"]);
+}
+
+/// The entry of an event is left out for whoever may not read the page of that event.
+#[test]
+fn an_entry_is_read_by_who_may_read_the_page_of_its_event() {
+    let b = Brain::with_people("events");
+    let event = b.put("event", json!({}));
+    let mut c = put("list", json!({}));
+    if let Change::PutPage { entries, .. } = &mut c {
+        for (summary, event) in [("plain", ""), ("of the event", "event")] {
+            entries.push(TimelineEntry {
+                summary: summary.into(),
+                event: event.into(),
+                ..TimelineEntry::default()
+            });
+        }
+    }
+    let list = b.go(c);
+    let see = |c: &Caller| {
+        let all = b.now().read_entries(c, list).unwrap();
+        all.into_iter().map(|e| e.summary).collect::<Vec<_>>()
+    };
+    let (bob, owner) = (Caller::member("bob"), Caller::member("owner"));
+    let both = ["plain", "of the event"];
+    assert_eq!(see(&bob), both);
+    b.go(set("event", "visibility", "private".into()));
+    assert_eq!(see(&bob), ["plain"]);
+    for c in [&owner, &Caller::local()] {
+        assert_eq!(see(c), both);
+    }
+    b.save(&lift(event));
+    assert_eq!(see(&bob), both);
+}
+
 /// A text from when the page was private stays its owner's after the page is opened, unless it was open before.
 #[test]
 fn an_older_version_keeps_the_mark_it_had() {
@@ -451,6 +734,40 @@ fn an_older_version_keeps_the_mark_it_had() {
     assert_eq!(read("owner"), ["open", "private", "private still"]);
     // The mark was lifted before "private still" was replaced.
     assert_eq!(read("bob"), ["open", "private still"]);
+}
+
+/// Two members share a source. What is private there is for the brain's owner, whenever it is marked, and for a source that belongs to them it's theirs.
+#[test]
+fn whom_a_source_is_shared_with_reads_only_what_is_open_there() {
+    let b = Brain::with_people("shared");
+    b.save(&Change::PutSource(Source {
+        id: "s".into(),
+        readers: vec!["bob".into()],
+        ..Source::default()
+    }));
+    let p = b.go(put("p", json!({})));
+    let read = |c: &Caller| {
+        let newest = b.e.store.newest();
+        let listed = newest.readable(c).contains(u32::try_from(p).unwrap());
+        assert_eq!(b.now().read_page(c, p).unwrap().is_some(), listed);
+        listed
+    };
+    let all = || ["owner", "bob", "alice"].map(|w| read(&Caller::member(w)));
+    assert_eq!(all(), [true, true, false]);
+    assert!(!read(&speaking(
+        None,
+        &["member:bob", "group:team"],
+        Some(&["s"])
+    )));
+    b.go(put("p", json!({ "visibility": "private" })));
+    assert_eq!(all(), [true, false, false]);
+    let access = b.e.store.newest().access.clone();
+    assert_eq!(
+        (access.owners_of("s"), access.is_everybodys("s")),
+        (&["owner".to_owned()][..], false)
+    );
+    b.save(&source("s", false, &["bob"]));
+    assert_eq!(all(), [false, true, false]);
 }
 
 /// Old material. It's in no list for anybody, and can still be opened.
@@ -493,7 +810,69 @@ fn a_page_in_quarantine_is_in_no_answer() {
     assert_eq!(reads(&b, &owner, page, facts), [true; 9]);
 }
 
-const SOURCES: [&str; 4] = ["s", "of-alice", "of-bob", "closed"];
+/// What a page in quarantine says of others counts for nobody.
+#[test]
+fn a_link_that_only_a_page_in_quarantine_states_is_not_there() {
+    let b = Brain::with_people("junk-says");
+    b.go(put("target", json!({})));
+    b.go(put("says", json!({})));
+    let mut c = put("p", json!({}));
+    if let Change::PutPage { links, .. } = &mut c {
+        let link = Link { stated_on: "says".into(), ..Link::default() };
+        links.push(("target".into(), link));
+    }
+    let page = b.go(c);
+    let bob = from("bob", None);
+    let links = |c: &Caller| b.now().read_links(c, page, Way::From, &[], 9).unwrap().items.len();
+    assert_eq!(links(&bob), 1);
+    b.go(set("says", "quarantine", json!({ "reason": "junk" })));
+    assert_eq!([links(&bob), links(&Caller::local())], [0, 0]);
+}
+
+/// A link in a source that others read too leads into no private source: it would tell whoever has a page of that name whether there is another one that
+/// he may not read. A link in his private source can mean any page that he reads, and one that he doesn't changes nothing.
+#[test]
+fn a_link_leads_into_a_private_source_from_no_other() {
+    let b = Brain::with_people("name-taken");
+    for (id, who) in [("b", "bob"), ("o", "owner")] {
+        b.save(&private_to(id, who));
+    }
+    let to = |page: Change, all: &[&str]| {
+        let mut c = page;
+        if let Change::PutPage { links, .. } = &mut c {
+            links.extend(all.iter().map(|to| ((*to).into(), Link::default())));
+        }
+        b.go(c)
+    };
+    let list = to(put("list", json!({})), &["free", "taken"]);
+    b.go(put("taken", private()));
+    for source in ["b", "o"] {
+        for slug in ["free", "taken"] {
+            b.go(in_source(source, put(slug, json!({}))));
+        }
+    }
+    let ends = |who: &str, page: u64, way: Way| {
+        let all = b.now().read_links(&from(who, None), page, way, &[], 9).unwrap().items;
+        all.into_iter().map(|(from, l)| (from, l.to)).collect::<Vec<_>>()
+    };
+    assert_eq!(ends("bob", list, Way::From), []);
+    // The owner reads the private page in the same source.
+    assert_eq!(ends("owner", list, Way::From).len(), 1);
+
+    let older = b.go(put("deal", json!({})));
+    b.save(&Change::Rename { source: "s".into(), from: "deal".into(), to: "deal-was".into() });
+    let notes = to(in_source("b", put("notes", json!({}))), &["deal", "list"]);
+    let his = [(notes, older), (notes, list)];
+    assert_eq!(ends("bob", notes, Way::From), his);
+    // Somebody gives the name to a private page, and deletes it.
+    b.go(put("deal", private()));
+    assert_eq!(ends("bob", notes, Way::From), his);
+    assert_eq!(ends("bob", older, Way::To), his[..1]);
+    b.save(&Change::DeletePage { source: "s".into(), slug: "deal".into(), at: "2026-03-01T00:00:00Z".into() });
+    assert_eq!(ends("bob", notes, Way::From), his);
+}
+
+const SOURCES: [&str; 5] = ["s", "of-alice", "of-bob", "closed", "alone"];
 const WHO: [&str; 3] = ["owner", "alice", "bob"];
 
 /// `slug`, source, private, live, junk.
@@ -517,6 +896,8 @@ impl Model {
         let named = list.is_some();
         match (who, source) {
             ("owner", "s" | "closed") | ("alice", "of-alice") | ("bob", "of-bob") => true,
+            ("alice", "alone") => true,
+            (_, "alone") => false,
             ("owner", _) => !private,
             (_, "s") => !private,
             (_, "closed") => false,
@@ -538,7 +919,7 @@ impl Model {
         ok && match &c.member {
             Some(who) => self.person(who, source, private),
             None if c.acting_for.is_some() => c.sources.is_some(),
-            None => c.sources.is_some() && source != "closed" && !private,
+            None => c.sources.is_some() && !["closed", "alone"].contains(&source) && !private,
         }
     }
     fn page(&self, c: &Caller, p: u64) -> bool {
@@ -598,6 +979,7 @@ fn random_changes_match_a_simple_model() {
         go(&e, source("of-alice", false, &["alice"]));
         go(&e, source("of-bob", false, &["bob"]));
         go(&e, source("closed", true, &[]));
+        go(&e, private_to("alone", "alice"));
         let mut m = Model::default();
         for round in 0..env("STEPS", 120) / 12 {
             let mut olds: Vec<(Snapshot, Model)> = Vec::new();
@@ -628,11 +1010,8 @@ fn random_changes_match_a_simple_model() {
                         }
                         let p = go(&e, c)["page"].as_u64().unwrap();
                         assert!(was.is_none_or(|w| w == p));
-                        let same = |k: &&Known| k.0 == slug && k.1 == at;
-                        let kept = match was {
-                            Some(w) => m.pages[&w].2,
-                            None => m.pages.values().filter(same).any(|k| k.2),
-                        };
+                        // Every text is another one here, so none says what an earlier page of the name has said.
+                        let kept = was.is_some_and(|w| m.pages[&w].2);
                         let known = (slug, at.to_owned(), marked || kept, true, junk);
                         m.pages.insert(p, known);
                     }

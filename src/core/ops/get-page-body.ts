@@ -63,7 +63,7 @@ import { inlineRegions, inlineTailDigest } from '../page-body/tail-digest.ts';
 import { TIMELINE_SEPARATOR } from '../page-window/document.ts';
 import { normalizeParsedSectionHeading, normalizeSectionHeading, scanMarkdownSectionsStream } from '../markdown-sections.ts';
 import { renderTrustedText, type TrustFields } from '../eligibility/labels.ts';
-import { fenceTranscriptText, neutralizeToolCalls } from '../search/transcript-quote.ts';
+import { fencePageText, neutralizeToolCalls } from '../search/transcript-quote.ts';
 import { pageTrustForRead, quotedPageMeta, type QuarantinedView } from './get-page-projection.ts';
 import { GET_PAGE_SLICE_PARAMS, parseSliceRequest, readGrep, readSectionWithSpan, sliceCharBudget, type SliceRequest } from './get-page-slice.ts';
 import { inspectSlugLineAnchor, LINE_ANCHOR_CONTEXT, MAX_LINE_ANCHOR_SPAN, parseSlugLineAnchor, type ParsedLineAnchor, type SlugLineAnchorResult } from '../line-anchors.ts';
@@ -405,7 +405,7 @@ export function segmentedReadFix(slug: string, sourceId: string) {
 }
 
 /** The largest window this caller may receive: the request, the per-window ceiling and the egress cap minus metadata room. */
-async function windowBudget(ctx: OperationContext, requested: number | undefined, fallback: number): Promise<number> {
+export async function windowBudget(ctx: OperationContext, requested: number | undefined, fallback: number): Promise<number> {
   const cap = await resultByteCap({ remote: ctx.remote, transport: ctx.transport, engine: ctx.engine, config: ctx.config });
   // A window's text can grow ~2x through the two JSON levels of a frame (newlines, quotes).
   const egressRoom = Number.isFinite(cap) ? Math.max(4096, Math.floor((cap - ENVELOPE_RESERVE_BYTES) / 2)) : Number.POSITIVE_INFINITY;
@@ -437,7 +437,7 @@ export function authorizedReadPin(ctx: OperationContext, page: Page, generation:
 
 /** Window text as the reader gets it: fenced as a quote of `quote` (#8042), then data-enveloped when quarantined. */
 function envelopeText(text: string, quarantined: QuarantinedView | null, trust: TrustFields | undefined, quote: string | null): string {
-  const quoted = quote && text ? fenceTranscriptText(text, quote) : text;
+  const quoted = quote && text ? fencePageText(text, quote) : text;
   return quarantined?.body_enveloped && quoted ? renderTrustedText(quoted, { trust_tier: 'external_untrusted', origin: trust?.origin ?? 'quarantined' }) : quoted;
 }
 
@@ -455,10 +455,8 @@ async function aroundChunk(ctx: OperationContext, page: Page, doc: WindowDocumen
       { legacy_error: 'invalid_params', detail: JSON.stringify({ revision, chunk_id: chunkId }),
         fix: sizeFix(page.slug, page.source_id, "Returns the current revision and outline; search again for a current chunk_id.") });
   }
-  // GST-2891: a caller whose fact reads are world-only reads the chunk without the fence rows held from it.
-  const chunkText = worldOnlyFacts(ctx.remote)
-    ? (await dropHeldFenceRows(ctx.engine, [{ source_id: page.source_id, slug: page.slug, chunk_text: row.chunk_text }]))[0]?.chunk_text ?? ''
-    : row.chunk_text;
+  // GST-2891: a caller whose fact reads are world-only reads the chunk without the fence rows held from it, and every caller without those of forgotten claims.
+  const chunkText = (await dropHeldFenceRows(ctx.engine, [{ source_id: page.source_id, slug: page.slug, chunk_text: row.chunk_text }], false, worldOnlyFacts(ctx.remote)))[0]?.chunk_text ?? '';
   const chunk = { chunk_source: row.chunk_source,
     projected_byte_start: row.projected_byte_start == null ? null : Number(row.projected_byte_start),
     projected_byte_end: row.projected_byte_end == null ? null : Number(row.projected_byte_end) };
@@ -762,9 +760,9 @@ export async function readPartialBody(ctx: OperationContext, input: PartialReadI
     return 'chars' in result ? result : { ...result, chars: typeof text === 'string' ? text.length : 0 };
   };
   if (req.slice) {
-    const budget = await sliceCharBudget(ctx);
+    const budget = req.slice.part?.room ?? await sliceCharBudget(ctx);
     if (req.slice.kind === 'grep') {
-      const sliced = await readGrep(doc.stream(), req.slice.term, req.slice.context, budget, wrap);
+      const sliced = await readGrep(doc.stream(), req.slice.term, req.slice.context, budget, wrap, req.slice.part);
       return confirmed({ ...out, ...sliced });
     }
     const { fields, hit, matchCount } = await readSectionWithSpan(
@@ -999,7 +997,7 @@ export async function hasVisibleSoftDeletedPage(
     if (!readable) return null;
     if (await isPageHiddenByRederive(ctx.engine, deletedPage, { includeDeleted: true })) return null;
     return deletedPage.source_id;
-  // silent-read-ok: optional tombstone hint probe must fail closed on any error (including Rust capability refusals) so it never leaks below-trust tombstones or masks page_not_found
+  // silent-read-ok: optional tombstone hint probe must fail closed on any error so it never leaks below-trust tombstones or masks page_not_found
   } catch {
     return null;
   }

@@ -5,6 +5,7 @@ import { isOwnerOnlySourceConfig } from '../access/owner-only.ts';
 import { isScopeSourceConfig, isSourceFederated, parseSourceConfig } from '../sources-load.ts';
 import { folderRestrictedSql, isDerivationPrivate, privatePagesFilterFragment } from '../search/private-visibility.ts';
 import { isValidSourceId } from '../source-id.ts';
+import { hasCJK } from '../cjk.ts';
 import { worksOwnerSlugInvalid } from './errors.ts';
 import type { NormalizedWorkItem, PublishedWorkOrigin, PublishedWorkRole } from './types.ts';
 
@@ -195,12 +196,19 @@ export async function loadLinkableEntities(
   return entities;
 }
 
+/** A name as it is compared (#13604): its letters and digits in any script. By a-z and 0-9 alone a Cyrillic name was empty and matched nobody, itself included, and a mixed one was its Latin part, which other names share. */
 function normalizeMatchKey(text: string): string {
-  return text.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+  // Before NFKC, which would write ™ as the letters tm. An emoji can end with a mark nobody sees.
+  const plain = text.replace(/[\p{Variation_Selector}\p{Me}]/gu, '').replace(/[\p{S}\p{No}]/gu, ' ');
+  return plain.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
 }
 
-function isAsciiAlnum(code: number): boolean {
-  return (code >= 48 && code <= 57) || (code >= 97 && code <= 122);
+const KATAKANA = /[\u30a0-\u30ff]/;
+
+/** Whether a phrase may end between these two characters: at a space or a sign, and in Chinese, Japanese and Korean text, which has no spaces, anywhere but inside a katakana word. */
+function wordEnds(inside: string, outside: string): boolean {
+  if (!/[\p{L}\p{M}\p{N}]/u.test(outside)) return true;
+  return (hasCJK(inside) || hasCJK(outside)) && !(KATAKANA.test(inside) && KATAKANA.test(outside));
 }
 
 function containsWholePhrase(haystack: string, needle: string): boolean {
@@ -209,9 +217,9 @@ function containsWholePhrase(haystack: string, needle: string): boolean {
   const sub = needle.toLowerCase();
   let pos = hay.indexOf(sub);
   while (pos !== -1) {
-    const beforeOk = pos === 0 || !isAsciiAlnum(hay.charCodeAt(pos - 1));
+    const beforeOk = pos === 0 || wordEnds(sub[0]!, hay[pos - 1]!);
     const afterIdx = pos + sub.length;
-    const afterOk = afterIdx === hay.length || !isAsciiAlnum(hay.charCodeAt(afterIdx));
+    const afterOk = afterIdx === hay.length || wordEnds(sub[sub.length - 1]!, hay[afterIdx]!);
     if (beforeOk && afterOk) return true;
     pos = hay.indexOf(sub, pos + 1);
   }
@@ -224,7 +232,7 @@ export function matchesOwnerName(candidateName: string | null | undefined, owner
   const norm = normalizeMatchKey(candidateName);
   if (!norm) return false;
   const ownerKeys = [owner.title, ...owner.aliases].map(normalizeMatchKey).filter(Boolean);
-  return ownerKeys.some((k) => k === norm || (k.length >= 4 && containsWholePhrase(norm, k)));
+  return ownerKeys.some((k) => k === norm || (k.length >= (hasCJK(k) ? 3 : 4) && containsWholePhrase(norm, k)));
 }
 
 export interface EntityMatcherIndex {
@@ -237,8 +245,7 @@ export function buildEntityMatcherIndex(entities: readonly LinkableEntity[]): En
   const topicsByKey = new Map<string, LinkableEntity[]>();
   const add = (map: Map<string, LinkableEntity[]>, rawName: string, entity: LinkableEntity) => {
     const key = normalizeMatchKey(rawName);
-    if (key.length < 4) return;
-    if (!key.includes(' ') && key.length < 5) return;
+    if (key.length < (hasCJK(key) ? 3 : key.includes(' ') ? 4 : 5)) return;
     const list = map.get(key) ?? [];
     if (!list.some((e) => e.sourceId === entity.sourceId && e.slug === entity.slug)) list.push(entity);
     map.set(key, list);

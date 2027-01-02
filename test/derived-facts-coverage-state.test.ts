@@ -48,7 +48,6 @@ import { retryDeadFactsAbsorb } from '../src/core/facts/dead-absorb-retry.ts';
 import { replaceOrInsertFactsFence, renderFactsTable } from '../src/core/facts-fence.ts';
 import { replaceOrInsertLinksFence, renderLinksFence, LINKS_FENCE_BEGIN, LINKS_FENCE_END } from '../src/core/links-fence.ts';
 import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../src/core/takes-fence.ts';
-import { bookkeepingStatements } from '../src/shadow/write-capture.ts';
 import { factsExtractionEntry } from '../src/commands/doctor/checks/knowledge-health.ts';
 import type { DoctorContext } from '../src/commands/doctor/context.ts';
 import type { Check } from '../src/commands/doctor.ts';
@@ -810,7 +809,7 @@ for (const backend of testBackends()) {
       expect(persisted!.status).toBe('waiting');
     });
 
-    test('C10: self-fence hash stripping, Cut C partial-fact refusal, segmented body_generation sync, policy_hash fencing, held-lease noop, revision-fenced retry, and shadow bookkeeping', async () => {
+    test('C10: self-fence hash stripping, Cut C partial-fact refusal, segmented body_generation sync, policy_hash fencing, held-lease noop, and revision-fenced retry', async () => {
       // 1. computeExtractableContentHash strips gbrain:facts:begin..end fences + auto-inserted ## Facts heading, but preserves manual ## Facts prose.
       const baseBody = 'Alice founded Acme in 2017.';
       const fencedBody = replaceOrInsertFactsFence(
@@ -949,10 +948,7 @@ for (const backend of testBackends()) {
       expect(await resetHeldDerivedCoverageForRetrySql(engine, { pageId: pRst.id, expectedRevision: pRst.revision, mode: 'all' })).toBe(0);
       expect((await readDerivedCoverageRowSql(engine, pRst.id))!.outcome).toBe('uncertain_reconciling');
 
-      // 7. Shadow write-capture classifies page_extraction_state as bookkeeping so put_page transactions stay comparable.
-      expect(bookkeepingStatements(['INSERT INTO page_extraction_state (page_id, pipeline, pipeline_version, updated_at) VALUES ($1, $2, 1, now())'])).toBe(true);
-
-      // 8. In-flight non-body write preserves last_attempted_revision; preserveCovered never promotes failed rows;
+      // 7. In-flight non-body write preserves last_attempted_revision; preserveCovered never promotes failed rows;
       //    dead same-revision facts-absorb suppresses pending(last_attempted_revision IS NULL) until queue wipe;
       //    inTransaction + lockedPage fast path inserts pending directly.
       const pFast = await seedPage(engine, { slug: 'fast-path-in-tx-page' });

@@ -25,6 +25,7 @@
  * row that no longer reads back refuse at preparation the same way.
  */
 import type { BrainEngine, NewFact } from '../engine.ts';
+import { withEngineScope } from '../engine-scope.ts';
 import type { GBrainConfig } from '../config.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { opError } from '../ops/contract.ts';
@@ -38,6 +39,9 @@ import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { prepareFenceFactAppend } from '../facts/fence-fact-append.ts';
 import { CONNECTOR_PAGE_FACT_NOTE } from '../facts/connector-pages.ts';
 import { assertFactNotWithdrawn } from '../facts/single-prepare.ts';
+import { recordDerivationInputs } from '../facts/derivation-inputs.ts';
+import { privateOriginInput } from '../facts/private-fact-pages.ts';
+import { PRIVATE_ORIGIN_NOTE } from '../persistence/database-only-note.ts';
 import { FENCE_SOURCE_DEFAULT } from '../facts/extract-from-fence.ts';
 import { isHoldingSlug, parseFactsFenceFor, UNATTRIBUTED_MEMORY_SLUG, type ParsedFact } from '../facts-fence.ts';
 import { sourceCanonicalGit } from '../persistence/git-door.ts';
@@ -139,7 +143,7 @@ export async function submitTrustRelease(engine: BrainEngine, holdId: number, by
     snapshot = await engine.readPageSnapshot(home.slug, { sourceId: hold.source_id, includeDeleted: true });
   }
   // GST-2676: a fact no holding page can carry (an exact page rule, an unreadable access state) refuses, never a database-only release.
-  if (home && 'refused' in home) await refuseUnheldFact(engine, hold.source_id, releaseEntitySlug(hold, bound)!, home.refused, false);
+  if (home && 'refused' in home) await refuseUnheldFact(engine, hold.source_id, releaseEntitySlug(hold, bound)!, home, false);
   if (!target || !snapshot && !isHoldingSlug(target.slug)) return null;
   const { initializeLocalPersistence, requestPrincipalForContext } = await import('../persistence/page-mutations.ts');
   const { submissionAuthority } = await import('../persistence/authority.ts');
@@ -170,7 +174,8 @@ export async function submitTrustRelease(engine: BrainEngine, holdId: number, by
     throw opError('page_not_found', `The page h${hold.id} would be released into (${ref}) is deleted; nothing was changed and the fact stays held.`,
       `Restore the page first (gbrain restore ${target.slug}), or drop the hold with gbrain trust drop h${hold.id}.`);
   }
-  if (snapshot && !(await engine.readPageSnapshot(target.slug, { sourceId: hold.source_id, excludePrivate: true }))) {
+  const { slug } = target;
+  if (snapshot && !(await withEngineScope(engine, () => engine.readPageSnapshot(slug, { sourceId: hold.source_id, excludePrivate: true })))) {
     throw opError('page_not_found', `The page h${hold.id} would be released into (${ref}) is private; nothing was changed and the fact stays held.`,
       `Drop the hold with gbrain trust drop h${hold.id} and remember the fact on the page yourself if it belongs there.`);
   }
@@ -246,7 +251,7 @@ export async function prepareTrustReleaseMutation(engine: BrainEngine, row: Writ
   await assertFactNotWithdrawn(engine, row.source_id, claim);
   const append = await prepareFenceFactAppend(engine, row, config, snapshot, indexed
     ? { mode: 'index-existing', rowNum: intent.row_num!, fact, pendingTier: 'user_confirmed' }
-    : { fact, pendingTier: 'user_confirmed' });
+    : { fact, pendingTier: 'user_confirmed', databaseOnly: p.private_origin === true });
   if (indexed) {
     const cell = await cellAt(engine, snapshot!.page, intent.row_num!);
     if (cell && ((cell.context ?? null) !== (str(p.context) ?? null) || (cell.source ?? FENCE_SOURCE_DEFAULT) !== (str(p.source) ?? FENCE_SOURCE_DEFAULT))) {
@@ -268,15 +273,16 @@ export async function prepareTrustReleaseMutation(engine: BrainEngine, row: Writ
   };
   const page = append.prepared;
   return {
-    ...(page ?? {}), observedRevision: snapshot?.revision ?? null, ...(append.rowNum === null ? { databaseOnlyReason: 'connector_page' as const } : {}),
+    ...(page ?? {}), observedRevision: snapshot?.revision ?? null, ...(append.rowNum === null ? { databaseOnlyReason: p.private_origin === true ? 'private_origin' as const : 'connector_page' as const } : {}),
     trust: { tier: 'user_confirmed', origin: { channel: 'trust_release', ...(hold.request_id ? { request_id: hold.request_id } : {}),
       ...(indexed ? { fields_previewed: true as const } : {}) } },
     validate: async tx => { await lockHold(tx); await assertFactNotWithdrawn(tx, row.source_id, claim); await page?.validate?.(tx); },
     apply: tx => withTrustPromotion(tx, 'user_confirmed', async () => {
       if (!(await releaseWriteGateHold(tx, intent.hold_id, intent.by))) throw decidedMeanwhile(intent.hold_id);
       const { id, pageReceipt } = await append.apply(tx);
+      if (p.private_origin === true) await recordDerivationInputs(tx, { table: 'facts', id, sourceId: row.source_id }, [privateOriginInput(`h${intent.hold_id}`)]);
       return { ...pageReceipt, ...append.fencesNormalized, status: 'released', hold_ref: `h${intent.hold_id}`, fact_id: id, row_num: append.rowNum, slug: row.slug,
-        ...(append.rowNum === null ? { database_only: true, note: CONNECTOR_PAGE_FACT_NOTE } : {}) };
+        ...(append.rowNum === null ? { database_only: true, note: p.private_origin === true ? PRIVATE_ORIGIN_NOTE : CONNECTOR_PAGE_FACT_NOTE } : {}) };
     }),
   } as PreparedMutation;
 }

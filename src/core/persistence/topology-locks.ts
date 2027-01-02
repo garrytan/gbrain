@@ -1,7 +1,8 @@
 import { join } from 'node:path';
 import { existsSync, lstatSync, realpathSync } from 'node:fs';
-import { assertPhysicalRoot, foreignPhysicalRootRefusalFor, movedPhysicalRootRefusal } from './physical-root.ts';
-import { describeForeignPhysicalRoot, inspectRelocatedPhysicalRoot, PHYSICAL_ROOT_MARKER, physicalRootError, readPhysicalRootReservation } from './physical-root-record.ts';
+import { lostOwnerHint } from './owner-refusal.ts';
+import { hasRetiredRootStamp, assertPhysicalRoot, foreignPhysicalRootRefusalFor, movedPhysicalRootRefusal } from './physical-root.ts';
+import { describeForeignPhysicalRoot, inspectRelocatedPhysicalRoot, PHYSICAL_ROOT_MARKER, physicalRootDirectoryChangedError, physicalRootError, readPhysicalRootReservation } from './physical-root-record.ts';
 import type { BrainEngine } from '../engine.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { opError, OperationError } from '../ops/contract.ts';
@@ -44,9 +45,9 @@ export async function lockTopologyPrincipal(engine: BrainEngine, id: string): Pr
  * instead of failing the realpath check; the transaction moves its records.
  */
 export async function withTopologyLocks<T>(engine: BrainEngine, sourceId: string,
-  run: (bindings: TopologyBinding[]) => Promise<T>, additionalRoot?: string, waitMs=5000, opts: TopologyRootOptions = {}): Promise<T> {
+  run: (bindings: TopologyBinding[], writerLocks: ReadonlyMap<string, NativeLockHandle>) => Promise<T>, additionalRoot?: string, waitMs=5000, opts: TopologyRootOptions = {}): Promise<T> {
   const [brain] = await engine.executeRaw<{ brain_id: string }>('SELECT brain_id FROM persistence_brain WHERE singleton=1');
-  const handles: NativeLockHandle[] = [];
+  const handles: NativeLockHandle[] = [], writerLocks = new Map<string, NativeLockHandle>();
   const take = async (path: string) => {
     const handle = waitMs===0?await tryAcquireNativeLock(path):await acquireNativeLock(path, { timeoutMs: waitMs });
     if (!handle) throw opError('write_pending', 'A source worktree is busy; retry this lifecycle request with the same request_id.',
@@ -61,12 +62,13 @@ export async function withTopologyLocks<T>(engine: BrainEngine, sourceId: string
     const bindings = await topologyBindings(engine, sourceId, additionalRoot);
     for (const item of bindings.sort((a,b) => a.worktree_id.localeCompare(b.worktree_id))) {
       if (item.owner_host_id !== hostIdFor(engine) || !item.coordination_path) throw opError('owner_unavailable', 'Run source lifecycle on the current registered owner.',
-        `The worktree holding source ${item.source_id || sourceId} is owned by host ${item.owner_host_id}, not this host (${hostIdFor(engine)}), or has no coordination path here, so nothing changed. Run the lifecycle command on the owning host; moving ownership is a separate, deliberate writer transfer.`,
+        `The worktree holding source ${item.source_id || sourceId} is owned by host ${item.owner_host_id}, not this host (${hostIdFor(engine)}), or has no coordination path here, so nothing changed. Run the lifecycle command on the owning host; moving ownership is a separate, deliberate writer transfer.${item.owner_host_id !== hostIdFor(engine) ? ` ${lostOwnerHint(item.owner_host_id)}` : ''}`,
         {fix:ownerStatusFix(sourceId)});
       await take(item.coordination_path);
+      writerLocks.set(item.worktree_id, handles.at(-1)!);
       await assertBindingPhysicalRoot(engine,item,sourceId,additionalRoot,opts);
     }
-    return await run(bindings);
+    return await run(bindings, writerLocks);
   } finally { for (const handle of handles.reverse()) await handle.release(); }
 }
 
@@ -113,6 +115,7 @@ async function assertBindingPhysicalRoot(engine: BrainEngine, item: TopologyBind
   }
   try { assertPhysicalRoot(item.local_path,identity); }
   catch (error) {
+    if (error instanceof OperationError && error.detail === 'physical_root_directory_changed' && item.source_id) throw physicalRootDirectoryChangedError(item.source_id, item.local_path);
     if (!(error instanceof OperationError) || error.code !== 'recovery_required' || error.detail !== undefined
       || !await isUnboundRecreatedRoot(engine, item, additionalRoot, opts)) throw error;
     throw opError('recovery_required',
@@ -156,7 +159,7 @@ export async function inspectClaimedPhysicalRoot(engine: BrainEngine, sourceId: 
   if (local.some(row => row.local_path && containsPath(row.local_path, root))) return;
   const foreign = await foreignPhysicalRootRefusalFor(engine, root, { sourceId, operation, requestedPath });
   if (foreign) throw foreign;
-  if (!existsSync(join(root, PHYSICAL_ROOT_MARKER)) || readPhysicalRootReservation(root)) return;
+  if (!existsSync(join(root, PHYSICAL_ROOT_MARKER)) || readPhysicalRootReservation(root) || await hasRetiredRootStamp(engine, root)) return;
   throw await movedPhysicalRootRefusal(engine, root, { sourceId, operation }, hostId) ?? physicalRootError();
 }
 

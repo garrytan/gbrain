@@ -32,6 +32,7 @@ export interface CatalogueEntry {
 }
 
 export const ERROR_CATALOGUE = {
+  extraction_retry_paused: { code: 'extraction_retry_paused', docs: 'docs/guides/write-refusals.md#extraction_retry_paused' },
   // GBRA-218 per-member read access: member ids, credential bindings and local --as.
   access_member_invalid: { code: 'access_member_invalid', docs: 'docs/guides/write-refusals.md#access_member_invalid' },
   access_member_id_retired: { code: 'access_member_id_retired', docs: 'docs/guides/write-refusals.md#access_member_id_retired' },
@@ -72,6 +73,7 @@ export const ERROR_CATALOGUE = {
   // D4 / D2 notice codes (agent-output Notice through the notice ledger).
   grant_blocked_operations: { code: 'grant_blocked_operations', docs: 'docs/guides/repair.md#grant-blocked-operations' },
   hidden_tool_content: { code: 'hidden_tool_content', docs: 'docs/guides/repair.md#hidden-tool-content' },
+  tool_not_listed: { code: 'tool_not_listed', docs: 'docs/guides/repair.md#tool-not-listed' },
   legacy_job_selection_invalid: { code: 'legacy_job_selection_invalid', docs: 'docs/guides/repair.md#legacy-job-selection-invalid' },
   legacy_job_authority: { code: 'permission_denied', docs: 'docs/guides/repair.md#legacy-job-authority' },
   preview_changed: { code: 'preview_changed', docs: 'docs/guides/repair.md#preview-changed' },

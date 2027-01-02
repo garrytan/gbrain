@@ -167,10 +167,13 @@ for (const kind of ['pglite', 'postgres'] as const) {
           if (allowPrivatePages) await engine.setConfig('search.remote_private_pages', 'visible');
           else await engine.unsetConfig('search.remote_private_pages');
           __resetPrivateVisibilityCacheForTests();
-          for (const remote of [undefined, true, false]) {
-            const ctx = { engine, sourceId: A, remote, takesHoldersAllowList: ['world', 'owner-example'] } as OperationContext;
+          // `full` keeps every body field for a remote host; an agent gets the text once, in content.
+          for (const [remote, resultRows] of [[undefined, 'full'], [true, 'full'], [undefined, undefined], [true, undefined], [false, undefined]] as const) {
+            const ctx = { engine, sourceId: A, remote, resultRows, takesHoldersAllowList: ['world', 'owner-example'] } as OperationContext;
             const result = await operationsByName.get_page.handler(ctx, { slug: 'people/body-default', include_content: true }) as Record<string, string>;
-            for (const field of ['compiled_truth', 'timeline', 'content']) {
+            const once = remote !== false && resultRows !== 'full';
+            if (once) for (const field of ['compiled_truth', 'timeline']) expect(result).not.toHaveProperty(field);
+            for (const field of once ? ['content'] : ['compiled_truth', 'timeline', 'content']) {
               expect(result[field]).toContain('PUBLIC_BODY_FACT');
               if (remote === false) {
                 expect(result[field]).toContain(PRIVATE);

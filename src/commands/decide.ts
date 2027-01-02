@@ -230,6 +230,7 @@ export async function buildStatus(engine: BrainEngine, state: DecideState) {
     budget: {
       daily_usd: state.cfg.dailyUsd, spent_today_usd: Number(spend.total.toFixed(6)), remote_today_usd: Number(spend.remote.toFixed(6)),
       remote_share: state.cfg.remoteShare,
+      remote_enabled: state.cfg.remote,
       excluded: ['S1 on: reranker spend controls (BudgetKind rerank)', 'llm: providers: chat spend controls (BudgetKind chat)'],
     },
     reranker: {
@@ -251,7 +252,7 @@ async function cmdStatus(engine: BrainEngine, args: string[]): Promise<number> {
   console.log(`System One (decide): provider ${status.provider}${status.provider !== 'none' && !status.provider_pinned ? ' (alias: pin with gbrain decide enable <slot>)' : ''}; key: ${state.key.from ?? 'not set'}`);
   const keyDefaults = status.slots.filter((s) => s.key_default).map((s) => `${s.slot} (${SLOT_SPECS[s.slot].egressClasses.join(', ')})`);
   console.log(`egress: private=${status.egress.private}; consent ${EVIDENCE_CLASSES.map((c) => `${c}=${status.egress.consent[c]}`).join(' ')}; deny_sources: ${status.egress.deny_sources.join(',') || 'none'}; fallback: ${status.egress.fallback}${keyDefaults.length ? `; on by key default: ${keyDefaults.join(', ')}` : ''}`);
-  console.log(`budget: $${status.budget.spent_today_usd.toFixed(4)} of $${status.budget.daily_usd.toFixed(2)} today (remote $${status.budget.remote_today_usd.toFixed(4)}, cap ${Math.round(status.budget.remote_share * 100)}%); not covered: ${status.budget.excluded.join('; ')}`);
+  console.log(`budget: $${status.budget.spent_today_usd.toFixed(4)} of $${status.budget.daily_usd.toFixed(2)} today (remote $${status.budget.remote_today_usd.toFixed(4)}, ${status.budget.remote_enabled ? `cap ${Math.round(status.budget.remote_share * 100)}%` : 'off: decide.remote'}); not covered: ${status.budget.excluded.join('; ')}`);
   console.log(`reranker: ${status.reranker.model} (${status.reranker.enabled ? 'enabled' : 'disabled'}, mode ${status.reranker.search_mode}); Jev called: ${status.reranker.jev_called}`);
   console.log('');
   for (const s of status.slots) {
@@ -478,16 +479,22 @@ async function enableRecommended(engine: BrainEngine, state: DecideState, args: 
     console.error(`no slot has a recorded win for ${model}; see docs/eval/system-one/`);
     return 1;
   }
-  // One ask covers every winner; the per-slot runs then carry the approval. Winners that all run already need none.
-  const allOn = !flagValue(args, '--provider') && winners.every((slot) => policyFor(state, slot).effective === 'on');
-  if (!allOn && !has(args, '--yes')) {
+  // One ask covers every winner; the per-slot runs then carry the approval. None is needed only when those runs change nothing:
+  // no `decide.provider` to write (other slots may wait on it) and no `allow` over the owner's own `deny` of a data class.
+  const pin = state.cfg.provider === 'none' && !flagValue(args, '--provider') ? ['--provider', provider] : [];
+  const unchanged = !flagValue(args, '--provider') && winners.every((slot) => {
+    const { keyDefault, provider: own } = state.cfg.slots[slot];
+    if (policyFor(state, slot).effective !== 'on') return false;
+    if (keyDefault && (!pin.length || own === provider)) return true;
+    return !pin.length && (slot === 'rerank' || providerKind(own) !== 'typesafe' || SLOT_SPECS[slot].egressClasses.every((c) => state.cfg.consent[c]));
+  });
+  if (!unchanged && !has(args, '--yes')) {
     const summary = [`Enable ${winners.join(', ')} with ${provider} (the slots with a recorded win; docs/eval/system-one/).`,
       `Data that leaves this machine: the query, candidate and fact text each slot scores, to ${provider.startsWith('typesafe:') ? `TypeSafe${privateLine(state)}` : 'your configured chat provider'}.`];
     if (!(await enableConsent(engine, args, { slots: winners, summary, dailyUsd: state.cfg.dailyUsd,
       argv: ['gbrain', 'decide', 'enable', '--recommended', ...(flagValue(args, '--provider') ? ['--provider', flagValue(args, '--provider')!] : []), ...(has(args, '--json') ? ['--json'] : [])] }))) return currentExitCode() || 1;
   }
   let code = 0;
-  const pin = state.cfg.provider === 'none' && !flagValue(args, '--provider') ? ['--provider', provider] : [];
   for (const slot of winners) code = Math.max(code, await cmdEnable(engine, ['enable', slot, ...pin, ...args.filter((a) => a !== '--recommended' && a !== '--yes'), '--yes']));
   return code;
 }

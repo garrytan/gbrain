@@ -13,6 +13,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { chronicleStore, type ChronicleStore } from '../src/core/engine-sql/chronicle-executor.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 
 /** Each caller's statement at 2d1ee9e0d2, with only #11323's retirement bytes rebased. */
 const PINNED = {
@@ -72,6 +73,18 @@ describe('chronicle executor SQL pins', () => {
       expect(sent).toEqual([PINNED[name]]);
     });
   }
+
+  test('engine.chronicleStore() answers on a real brain', async () => {
+    const engine = new PGLiteEngine();
+    await engine.connect({});
+    try {
+      await engine.initSchema();
+      const store = await engine.chronicleStore();
+      expect(await store.liveEventSlugs('default', 'meetings/a')).toEqual([]);
+    } finally {
+      await engine.disconnect();
+    }
+  }, 120_000);
 
   test('every statement is pinned', () => {
     expect(CASES.map(([name]) => name as string).sort()).toEqual(Object.keys(PINNED).sort());

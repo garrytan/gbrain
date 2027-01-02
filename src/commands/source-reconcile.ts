@@ -2,8 +2,10 @@ import { randomUUID } from 'node:crypto';
 import { closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, openSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
+import { adoptBrainFtsLanguage } from '../core/fts-language-stamp.ts';
 import { getCliOptions } from '../core/cli-options.ts';
 import { flushDirectory } from '../core/fs-durable.ts';
+import { redactedErrorMessage } from '../core/audit/redact-connection-info.ts';
 import { finishCliTeardown, setCliExitVerdict, writeStdoutFinal } from '../core/cli-force-exit.ts';
 import { isThinClient, loadConfig, toEngineConfig } from '../core/config.ts';
 import { loadMounts } from '../core/brain-registry.ts';
@@ -287,6 +289,7 @@ export async function runReconcileCli(args: string[], connected?: BrainEngine): 
           owned = await createEngine(toEngineConfig(config));
         }
         await owned.connect(toEngineConfig(config));
+        await adoptBrainFtsLanguage(owned);
       }
       const engine = isPreview
         ? (await import('../core/read-only-engine.ts')).createReadOnlyEngine(connected ?? owned!, 'source-reconcile:' + parsed.operation)
@@ -310,7 +313,7 @@ export async function runReconcileCli(args: string[], connected?: BrainEngine): 
     await writeStdoutFinal(JSON.stringify(summary, null, 2) + '\n');
   } catch (error) {
     if (!await reportPersistenceCliError(error, args.includes('--json'))) {
-      console.error('Reconciliation could not complete. Inspect the canonical owner before retrying.');
+      console.error(`Reconciliation could not complete: ${redactedErrorMessage(error)}`);
       setCliExitVerdict(1);
     }
   } finally { if (owned) await finishCliTeardown({ engine: owned, drainTimeoutMs: 1000 }); }

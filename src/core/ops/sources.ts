@@ -10,7 +10,7 @@ import type { Operation, OperationContext } from './contract.ts';
 import { authTransport, opError } from './contract.ts';
 import { hostFix, hostOnlyError, paramUse, rejectDryRun } from './op-fix.ts';
 import { isValidSourceId } from '../source-id.ts';
-import { assertSourceInCallerScope, assertSourceInCallerWriteScope, localFederatedScope, readPolicyOpts, sourceScopeOpts } from './context.ts';
+import { assertSourceInCallerScope, assertSourceInCallerWriteScope, localFederatedScope, readPolicyOpts, remoteReadableSourceIds, sourceScopeOpts } from './context.ts';
 import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
 import { resolveAuthCapabilities } from '../harness/capabilities.ts';
 
@@ -241,7 +241,7 @@ const sources_list: Operation = {
     'a remote MCP caller confirm a source is ' +
     'managed by clone+pull rather than user-supplied path. Results are ' +
     "confined to the caller's resolved source scope (federated read grant > " +
-    'bound source) and carry no marker when rows were withheld, so a ' +
+    'bound source and the federated sources it may name) and carry no marker when rows were withheld, so a ' +
     'listing may be incomplete. Only the trusted local CLI (`gbrain sources ' +
     'list`) sees the full registry.',
   params: {
@@ -256,13 +256,13 @@ const sources_list: Operation = {
     // wave-g "scalar callers keep the full listing" carve-out): EVERY
     // untrusted caller (anything not strictly remote === false) is confined
     // through the canonical sourceScopeOpts ladder, matching the rest of
-    // the read-op surface — federated grant > scalar bound source >
-    // fail-closed '__all__' (the sentinel passes through as a literal that
+    // the read-op surface — federated grant > scalar bound source plus the
+    // sources an explicit source_id read admits (#14949) > fail-closed '__all__' (the sentinel passes through as a literal that
     // matches no real source id, so it yields an empty listing rather than
     // the whole registry). Trusted local CLI keeps the full operator view.
     const scope = !appliesRemoteReadPolicy(ctx.remote) ? {} : ctx.remote === false ? localFederatedScope(ctx) : sourceScopeOpts(ctx);
-    const allowedSourceIds =
-      scope.sourceIds ?? (scope.sourceId !== undefined ? [scope.sourceId] : undefined);
+    const scoped = scope.sourceIds ?? (scope.sourceId !== undefined ? [scope.sourceId] : undefined);
+    const allowedSourceIds = scoped && ctx.remote !== false ? remoteReadableSourceIds(ctx) : scoped;
     return {
       sources: await listSources(ctx.engine, {
         includeArchived: (p.include_archived as boolean) === true,
@@ -278,7 +278,8 @@ const sources_remove: Operation = {
   idempotent: false,
   outputRedaction: 'no_stored_text',
   description:
-    'Hard-remove a source (cascades pages/chunks/embeddings). Refuses to ' +
+    'Hard-remove a source (cascades pages/chunks/embeddings; files attached to its ' +
+    'pages leave the file storage unless keep_storage is set). Refuses to ' +
     'delete the auto-managed clone dir unless its resolved path is confined ' +
     'under $GBRAIN_HOME/clones/ (realpath+lstat — symlink-safe). For most ' +
     'workflows prefer the soft-delete path (`gbrain sources archive`). ' +
@@ -297,7 +298,7 @@ const sources_remove: Operation = {
     dry_run: { type: 'boolean', description: 'Preview impact without side effects.' },
     keep_storage: {
       type: 'boolean',
-      description: 'Skip clone-dir cleanup even when the source is auto-managed.',
+      description: 'Keep the auto-managed clone folder and every stored file of the source.',
     },
   },
   mutating: true,
@@ -318,7 +319,7 @@ const sources_remove: Operation = {
       confirmDestructive: (p.confirm_destructive as boolean) === true,
       dryRun: (p.dry_run as boolean) === true || ctx.dryRun,
       keepStorage: (p.keep_storage as boolean) === true,
-      remote: ctx.remote,
+      remote: ctx.remote !== false,
     });
   },
   cliHints: { name: 'sources_remove', hidden: true },

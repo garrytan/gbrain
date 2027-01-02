@@ -18,6 +18,7 @@ import { normalizeBasename, unwrapWikilink } from './link-extraction.ts';
 import { isValidSourceId } from './source-id.ts';
 import type { WantedLinkInput } from './wanted-links-store.ts';
 import { isNonNoteAssetTarget, isShellExpressionTarget } from './wanted-links-filter.ts';
+import { closedRank, wantedContext, wantedMark } from './closed-mark.ts';
 
 export type { WantedLinkInput, WantedLinksReplacement, WantedProducer } from './wanted-links-store.ts';
 export { possibleWantedRows, replaceWantedLinks, wantedReadAt } from './wanted-links-store.ts';
@@ -53,7 +54,8 @@ export function collectWantedLinks(input: {
   const rows = new Map<string, WantedLinkInput>();
   const add = (row: WantedLinkInput) => {
     const key = [row.producer, row.ref_kind, row.target_source_id, row.target_ref].join('\0');
-    if (!rows.has(key)) rows.set(key, row);
+    const prior = rows.get(key);
+    if (!prior || closedRank(wantedMark(row)) < closedRank(wantedMark(prior))) rows.set(key, row);
   };
   for (const { first, resolved, missing } of groups.values()) {
     if (resolved || !missing) continue;
@@ -61,7 +63,7 @@ export function collectWantedLinks(input: {
     const targetSourceId = ref.targetSourceId ?? input.originSourceId;
     if (targetSourceId !== input.originSourceId && !input.crossSourceAllowed) continue;
     add({ producer: 'body', ref_kind: ref.kind, target_source_id: targetSourceId, target_ref: ref.target,
-      link_type: first.linkType, context: first.context.slice(0, 240) });
+      link_type: first.linkType, context: wantedContext(first.context, first.originField) });
   }
   for (const unresolved of input.frontmatterUnresolved ?? []) {
     if (unresolved.reason) continue;

@@ -22,6 +22,7 @@ import { listBlockingEffects } from './blocking-effects.ts';
 import { listWriterVersions } from './writer-versions.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 import { readFix, trustedCliRequired } from '../ops/op-fix.ts';
+import { redactedErrorMessage } from '../audit/redact-connection-info.ts';
 import type { Action } from '../agent-output.ts';
 
 async function writerStatusCheckouts(bindings: Array<{ source_id: string; local_path: string | null }>) {
@@ -133,6 +134,12 @@ async function writerStatusMovement(engine: BrainEngine, sourceId: string | unde
       fix: readFix('Reads source movement on its own, read-only.', { argv: ['gbrain', 'sources', 'writer', 'movement', ...(sourceId === undefined ? [] : [sourceId]), '--json'] }) }));
 }
 
+/** A source connected to its folder again after a backup restore still has automatic sync off; the answer names the command. */
+async function syncOffNotice(engine: BrainEngine, sourceId: string): Promise<{ automatic_sync?: string }> {
+  const line = (await import('../sync-policy.ts')).automaticSyncLine(sourceId, (await engine.readSourceRow(sourceId))?.config);
+  return line ? { automatic_sync: line } : {};
+}
+
 async function writerClaim(engine: BrainEngine, params: Record<string, unknown>): Promise<Record<string, unknown>> {
   keys(params, ['source_id', 'path', 'dry_run', 'admin_intent', 'expected_state']);
   const sourceId = source(params.source_id), root = path(params.path);
@@ -145,7 +152,7 @@ async function writerClaim(engine: BrainEngine, params: Record<string, unknown>)
     return { dry_run: true, action: 'writer_claim', source_id: sourceId, path: root, current: await getWorktreeBinding(engine, sourceId, existingHostIdFor(engine)), ...notice };
   }
   const expectedState = await requireWriterAdminIntent(engine, 'writer_claim', params);
-  try { return { claimed: true, binding: await claimWorktree(engine, sourceId, root, undefined, expectedState), ...notice }; }
+  try { return { claimed: true, binding: await claimWorktree(engine, sourceId, root, undefined, expectedState), ...notice, ...await syncOffNotice(engine, sourceId) }; }
   catch (error) {
     if (worktree && error instanceof OperationError && error.detail === 'foreign_ownership_marker' && !error.fix)
       throw await foreignPhysicalRootRefusalFor(engine, worktree, { sourceId, operation: 'claim', requestedPath: root }) ?? error;
@@ -163,7 +170,13 @@ function optionalPositiveInt(value: unknown, flag: string): number | undefined {
 }
 
 async function runReconciliationAdministration(engine: BrainEngine, operation: PersistenceAdminOperation, params: Record<string, unknown>): Promise<Record<string, unknown> | undefined> {
-  if (operation === 'writer_reconcile_preview') return (await import('./reconcile.ts')).runReconcilePreview(engine, params);
+  if (operation === 'writer_reconcile_preview') {
+    try { return await (await import('./reconcile.ts')).runReconcilePreview(engine, params); } catch (error) {
+      if (error instanceof OperationError) throw error;
+      throw opError('internal_error', `The reconciliation preview failed: ${redactedErrorMessage(error)}`,
+        'Nothing was written; a preview never changes the page or its file. Tell the user the cause in the message, and run gbrain doctor --json if the same preview fails again.');
+    }
+  }
   if (operation === 'writer_reconcile_apply') return (await import('./reconcile.ts')).runReconcileApply(engine, params);
   if (operation === 'writer_reconcile_audit') return (await import('./reconcile-audit.ts')).runReconcileAudit(engine, params);
   if (operation === 'writer_reconcile_backups') return (await import('./reconcile.ts')).runReconcileBackups(engine, params);
@@ -195,6 +208,12 @@ export async function runPersistenceAdministration(engine: BrainEngine, operatio
     keys(params, []);
     return { ...await (await import('../setup/owner-card.ts')).ownerCardPayload(engine) };
   }
+  if (operation === 'collector_add') {
+    keys(params, ['spec']);
+    if (!params.spec || typeof params.spec !== 'object') throw invalid('A source for a collector needs the account it reads.', 'Add it with gbrain sources add <id> --kind <service>.');
+    return { ...await (await import('../connectors/collector-add.ts')).addCollectorSource(engine, params.spec as import('../connectors/saving.ts').CollectorSourceSpec) };
+  }
+  if (operation === 'source_paths') { keys(params, []); return { paths: await (await import('../sources-load.ts')).loadSourcePaths(engine) }; }
   if (operation === 'writer_lock' || operation === 'writer_unlock') {
     keys(params, []);
     return { ...await setWriterAdminLock(engine, operation === 'writer_lock') };
@@ -302,16 +321,16 @@ export async function runPersistenceAdministration(engine: BrainEngine, operatio
     return runManagedSourceLifecycle(engine, { ...managedSourceAddInput(options), dryRun: params.dry_run === true });
   }
   if(operation==='source_lifecycle') {
-    keys(params,['action','source_id','request_id','expected_incarnation','path','name','config','refederate','confirm_destructive','dry_run','remote_url','create_directory','expired_only']);
+    keys(params,['action','source_id','request_id','expected_incarnation','path','name','config','refederate','confirm_destructive','dry_run','remote_url','create_directory','expired_only','keep_storage']);
     if (params.action === 'claim') throw new OperationError('writer_admin_intent_required', 'Claims require the dedicated state-bound writer administration surface.', WRITER_INSPECTION_HINT);
     const { runManagedSourceLifecycle }=await import('./source-lifecycle.ts');
     const result=await runManagedSourceLifecycle(engine,{operation:params.action as import('./source-lifecycle.ts').SourceLifecycleInput['operation'],sourceId:source(params.source_id),
       requestId:params.request_id as string|undefined,expectedIncarnation:params.expected_incarnation as string|undefined,
       path:params.path===undefined?undefined:path(params.path),name:params.name as string|undefined,config:params.config as Record<string,unknown>|undefined,
       refederate:params.refederate as boolean|undefined,confirmDestructive:params.confirm_destructive as boolean|undefined,dryRun:params.dry_run===true,
-      remoteUrl:params.remote_url as string|undefined,createDirectory:params.create_directory as boolean|undefined,expiredOnly:params.expired_only as boolean|undefined});
+      remoteUrl:params.remote_url as string|undefined,createDirectory:params.create_directory as boolean|undefined,expiredOnly:params.expired_only as boolean|undefined,...(params.keep_storage===true?{keepStorage:true}:{})});
     // #8982: a restore that re-federates names the remote-written pages without readers it makes no-grant readable.
-    if (params.action !== 'restore' || params.dry_run === true || result.noop === true || params.source_id === 'default') return result;
+    if (params.action !== 'restore' || params.dry_run === true || result.noop === true || params.source_id === 'default') return { ...result, ...params.action === 'rebind' && params.dry_run !== true && await syncOffNotice(engine, source(params.source_id)) };
     const [restored] = await engine.executeRaw<{ config: unknown }>('SELECT config FROM sources WHERE id=$1', [source(params.source_id)]);
     const exposed = await (await import('../access/federation-exposure.ts')).remotePagesFederationExposesOrWarn(engine, source(params.source_id),
       (await import('../sources-load.ts')).isSourceFederated(restored?.config));
@@ -398,6 +417,10 @@ export async function runPersistenceAdministration(engine: BrainEngine, operatio
     return { ...await activatePersistence(engine, { confirmQuiesced: true, dryRun: params.dry_run === true, expectedState, cleanupDeadLocalLocks: params.cleanup_dead_local_locks === true }),
       unsupported_maintenance: [...UNSUPPORTED_MANAGED_BULK_WRITERS],
       ...(params.dry_run ? { dry_run: true, action: operation } : {}) };
+  }
+  if (operation === 'writer_release') {
+    keys(params, ['dry_run', 'admin_intent', 'expected_state', 'lost_owner']);
+    return { ...await (await import('./lost-owner.ts')).runLostOwnerRelease(engine, params, config), ...(params.dry_run ? { dry_run: true } : {}) };
   }
   if (operation === 'writer_deactivate') {
     if (params.source_id !== undefined) throw invalid('Deactivate is brain-wide: it converts every source of this brain back to classic mode. Omit the <source> argument.',

@@ -4,9 +4,9 @@
  * kind list and kind branch reads these: a literal kind list elsewhere fails
  * test/connector-kind-routing.test.ts.
  */
-export type ConnectorKind = 'google' | 'github' | 'meetings' | 'slack' | 'imessage' | 'apple-contacts' | 'published-works';
+export type ConnectorKind = 'google' | 'github' | 'meetings' | 'slack' | 'imessage' | 'apple-contacts' | 'published-works' | 'collector';
 
-export const CONNECTOR_SOURCE_KINDS: readonly ConnectorKind[] = ['google', 'github', 'meetings', 'slack', 'imessage', 'apple-contacts', 'published-works'];
+export const CONNECTOR_SOURCE_KINDS: readonly ConnectorKind[] = ['google', 'github', 'meetings', 'slack', 'imessage', 'apple-contacts', 'published-works', 'collector'];
 /** A connector source kind (`sources.config.kind`). */
 export function isConnectorSourceKind(kind: unknown): kind is ConnectorKind { return CONNECTOR_SOURCE_KINDS.includes(kind as ConnectorKind); }
 /** The `sources.config` key holding a connector source's directory. */
@@ -19,6 +19,7 @@ export function connectorDirKey(kind: ConnectorKind): string {
     case 'imessage': return 'i_dir';
     case 'apple-contacts': return 'ac_dir';
     case 'published-works': return 'pw_dir';
+    case 'collector': return 'c_dir';
     default: { const unhandled: never = kind; throw new Error(`Unhandled connector kind: ${String(unhandled)}`); }
   }
 }
@@ -35,6 +36,7 @@ export function connectorItemKeys(kind: ConnectorKind): ReadonlyArray<readonly s
     case 'imessage': return [['imessage_chat']];
     case 'apple-contacts': return [['apple_contact_id']];
     case 'published-works': return [['work_key']];
+    case 'collector': return [['collector_item']];
     default: { const unhandled: never = kind; throw new Error(`Unhandled connector kind: ${String(unhandled)}`); }
   }
 }
@@ -54,6 +56,7 @@ export function connectorUsesDbCursor(kind: ConnectorKind): boolean {
     case 'imessage':
     case 'apple-contacts':
     case 'published-works':
+    case 'collector':
       return true;
     default: { const unhandled: never = kind; throw new Error(`Unhandled connector kind: ${String(unhandled)}`); }
   }

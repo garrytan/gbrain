@@ -1,5 +1,7 @@
 # Security
 
+What counts as a security problem in GBrain, and what never does: [docs/SECURITY.md](docs/SECURITY.md). Read it before you report.
+
 ## Reporting Vulnerabilities
 
 If you discover a security issue in GBrain, please report it privately by opening
@@ -201,7 +203,7 @@ every `AZURE_*` name except the key, and two named groups:
   `GBRAIN_HOME`, `GBRAIN_MOUNTS_PATH`; the brain connection string
   `GBRAIN_DATABASE_URL` (a cwd `.env` would retarget every hook, query and
   write at a database it names — the `DATABASE_URL` value guard covers only
-  the bare name), the OAuth relay `GBRAIN_OAUTH_RELAY_URL`, and the opt-in
+  the bare name), the OAuth relay `GBRAIN_OAUTH_RELAY_URL`, and the
   telemetry endpoint `GBRAIN_TELEMETRY_URL` with its key `GBRAIN_TELEMETRY_KEY`
   (a planted endpoint would receive the install id, forge the public pulse and
   fake a `forget` confirmation); posture-widening
@@ -567,7 +569,7 @@ deployments.
 **Loopback-only by default** (v0.41.3+ Express server agrees with the
 legacy transport; pre-v0.41.3 the Express server hardcoded `'loopback'`
 while docs claimed "disabled by default" — that disagreement is gone).
-The default trusts only same-host proxies (127.0.0.1, ::1, fc00::/7);
+The default trusts only same-host proxies (127.0.0.0/8 and ::1);
 external forwarded-for headers are ignored regardless. To widen or
 narrow trust:
 
@@ -607,8 +609,16 @@ of these are true:
 If gbrain is reachable directly AND `GBRAIN_HTTP_TRUST_PROXY=1` (or any
 non-loopback value) is set, clients can spoof their IP by sending
 arbitrary `X-Forwarded-For` headers, defeating the pre-auth IP rate
-limit. The `'loopback'` default protects against this by ignoring all
-forwarded-for headers and using the socket peer address.
+limit. The `'loopback'` default protects against this by ignoring
+forwarded-for headers from any other computer and using the socket peer address.
+
+The same setting decides which address the [request log](docs/mcp/ADMIN.md#who-uses-a-key-from-where)
+writes down: the last one in `X-Forwarded-For` that no trusted proxy has. A proxy that
+appends the address it saw is enough there, because what the caller put in front of it
+is not read. Something on the same computer that only passes bytes on (an SSH tunnel,
+`tailscale serve --tcp`) writes no header, yet connects from this computer, so the
+caller's own header would count. With such a forward and no HTTP proxy, set
+`GBRAIN_HTTP_TRUST_PROXY=0`; the log then says `127.0.0.1`, which is all gbrain knows.
 
 ### Body size cap
 
@@ -625,7 +635,10 @@ body is materialized in memory.
 
 ### Audit log
 
-Every `/mcp` request writes one row to `mcp_request_log`:
+Every `/mcp` call that gets past the sign-in and the rate limits writes one row to
+`mcp_request_log`, except `ping` and methods GBrain doesn't have. Tries with a revoked key
+and calls over the limit for one key are in it too, as `refused`, at most one a minute for each
+key and address. A key that never existed leaves no row:
 
 ```bash
 psql "$DATABASE_URL" -c \
@@ -635,9 +648,11 @@ psql "$DATABASE_URL" -c \
 ```
 
 `status` is one of: `success`, `error`, `auth_failed`, `rate_limited`,
-`body_too_large`, `parse_error`, `unknown_method`. Failed-auth rows have
-`token_name = NULL`. Inserts are fire-and-forget so audit failures
-never block requests.
+`body_too_large`, `parse_error`, `unknown_method`. `gbrain serve --http` no longer writes
+`auth_failed` and `rate_limited`; rows with them are from older versions. Inserts are fire-and-forget so audit failures
+never block requests. The row also has the caller's address and what the client calls
+itself (`client_address`, `client_address_kind`, `client_app`). Only the owner's admin
+sign-in reads those; no operation, live event or report returns them.
 
 **v0.26.9 redaction default.** The `params` column now stores
 `{redacted, kind, declared_keys, unknown_key_count, approx_bytes}` instead
@@ -661,16 +676,22 @@ Transcript ingest, captures and syncs redact credential-shaped strings before
 anything is written: vendor key prefixes, JWTs, cloud/API key shapes, `Bearer`
 headers, connection strings carrying inline passwords, PEM private keys, and
 high-entropy `KEY=`/`TOKEN=`/`PASSWORD=` assignments. No pattern set is
-complete. If you find a live credential in a page:
+complete.
 
-1. **Rotate the credential first.** Anything readable by a connected agent
-   should be treated as exposed.
-2. **Remove the page immediately**, from the host machine:
+**A key or password you saved in your own brain isn't an incident.** GBrain is a
+database: it keeps what you put in, and you can leave it there. Act only when
+someone who shouldn't have it could read it, for example because the page went to
+a public repository or to a person you don't want to have it:
+
+1. **Rotate the credential** with its provider. That is what ends the exposure.
+2. **If you also want the page gone,** edit the value out, or delete the page from
+   the host machine:
 
    ```bash
    gbrain delete <slug> --purge
    ```
 
+   This deletes the whole page, not just the value, and can't be undone.
    `--purge` is honored only by the local CLI; remote/MCP callers keep the
    72-hour soft delete. It removes the row and its chunks, links and raw session
    metadata with no recovery window, along with any sealed secret store
@@ -679,18 +700,15 @@ complete. If you find a live credential in a page:
    file still cannot be removed, stops with `storage_error` naming the path so
    you can fix permissions and re-run (the row stays soft-deleted until the
    file is gone). Verify with `gbrain get <slug>` (expects not found).
-3. **Check the other copies.** The brain-repo git history, a synced working
+3. **Other copies:** the brain-repo git history, a synced working
    tree, an export directory or a compiled context file may still hold the
-   value; rewrite/re-push or regenerate those as needed.
-4. Add a value's fingerprint (printed with every `gbrain sources push` finding)
-   to `<workspace>/.gbrain-scan-allow` ONLY for values you have confirmed are
-   not credentials. A `path:<glob> pattern:<rule>` line allows one rule in the
-   files the glob matches and keeps every other rule active there; a malformed
-   line or an unknown rule name allows nothing and is reported.
+   value.
 
-**Say to your agent:** *"a secret leaked into a brain page — rotate it and
-purge the page"* (your agent rotates the credential, then runs
-`gbrain delete <slug> --purge` on the host).
+To let a value through the push scan, add its fingerprint (printed with every `gbrain sources push` finding)
+to `<workspace>/.gbrain-scan-allow` if you want it
+pushed. A `path:<glob> pattern:<rule>` line allows one rule in the
+files the glob matches and keeps every other rule active there; a malformed
+line or an unknown rule name allows nothing and is reported.
 
 Behavior note: connection strings with inline passwords now block
 `gbrain sources push` / bootstrap verify and are dropped from compiled-context

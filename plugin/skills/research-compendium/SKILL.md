@@ -1,15 +1,7 @@
 ---
 name: research-compendium
 version: 1.0.0
-description: >
-  Deep-research a topic end to end and produce a permanent, reusable knowledge
-  asset: archive every primary source verbatim (gated by the user's
-  privacy/retention posture), write one 1:1 summary per source, then synthesize
-  a single self-contained compendium page. Depth is a dial (base synthesis →
-  grounded primaries → books + counter-canon → saturation), each level an
-  idempotent superset of the one below. Distinct from data-research (structured
-  trackers) and perplexity-research (web deltas): this produces prose knowledge
-  synthesis backed by an archived source corpus.
+description: 'Research a topic in depth and keep it: every source archived and summarized, plus one page that brings them together. Use for a definitive guide or to deepen an earlier one.'
 triggers:
   - "compendium"
   - "research everything about"
@@ -19,12 +11,16 @@ triggers:
   - "deep research and write up"
   - "archive the sources then summarize"
   - "deepen the compendium"
+  - "build a reference on"
+  - "add sources to my reference"
 mutating: true
 writes_pages: true
 writes_to:
   - research/
 when_to_use: "Use when the user asks: \"compendium\", \"research everything about\", \"read them all and summarize\", \"definitive guide\", \"comprehensive guide to\"."
 ---
+
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
 
 # research-compendium — Archive Everything, Summarize 1:1, Synthesize Once
 

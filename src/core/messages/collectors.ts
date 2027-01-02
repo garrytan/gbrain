@@ -9,23 +9,26 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { gbrainPath } from '../config.ts';
-import type { CredentialVault } from '../creds/vault.ts';
+import type { CollectorSettings, CollectorStore } from '../connectors/saving.ts';
+import { credentialId, type GrantVault } from '../creds/vault.ts';
 import { bunSpawn } from '../spawn.ts';
-import { compareReports, noteStart } from './gap.ts';
+import { noteStart } from './gap.ts';
 import type { CollectorMessage, CollectorStart } from './child.ts';
 import { ALREADY_RUNNING, ENDED } from './child.ts';
 import { splitJsonLines } from './json-lines.ts';
 import type { PairingMethod, PairingProblem, PairingStatus } from './pairing.ts';
-import { holdLock, messagesDir, openQueue, type MessageQueue } from './queue.ts';
-import type { PageWriter } from './save.ts';
-import { saveWaiting } from './save.ts';
+import { connectionsHere, holdLock, messagesDir, openQueue, SERVER_WAITS_MS, whenFree, type MessageQueue } from './queue.ts';
+import { saveOptionsOf, saveWaiting, type Saved } from './save.ts';
+import { accountIn, messageAppName, messageSource, type SourcesMade } from './source.ts';
 import { finishRun, isLinked, isOn, messageConnection, startLinking, startRun, turnOff, type MessageConnection } from './status.ts';
-import { MESSAGE_APPS, MESSAGES_BRAIN_KEY, type MessageApp } from './types.ts';
-import { WhatsAppLogin } from './whatsapp/login.ts';
+import { appOf, isConnection, MESSAGES_BRAIN_KEY, type Connection, type MessageApp } from './types.ts';
+import { tryAgain, WhatsAppLogin } from './whatsapp/login.ts';
 
 export interface Pairing {
   id: string;
   app: MessageApp;
+  /** The app, or `<app>:<name>` for another number. */
+  connection: Connection;
   method: PairingMethod;
   status: PairingStatus;
   code: string | null;
@@ -34,9 +37,8 @@ export interface Pairing {
 }
 
 /** The apps whose collector is a process here. */
-type Collected = CollectorStart['app'];
-const COLLECTED: readonly Collected[] = ['whatsapp'];
-export const isCollected = (app: MessageApp): app is Collected => (COLLECTED as readonly MessageApp[]).includes(app);
+const COLLECTED: readonly MessageApp[] = ['whatsapp'];
+export const isCollected = (connection: Connection): boolean => COLLECTED.includes(appOf(connection));
 
 const TIMES = {
   /** Between two saves; a page's Git repository gets one commit per chat and save. */
@@ -56,31 +58,37 @@ const TIMES = {
   silent: 5 * 60_000,
   /** Between two tries to read what an app that is no longer linked left unread. */
   reread: 60 * 60_000,
+  /** An account whose last report the brain got longer ago than this is collected nowhere. */
+  elsewhere: 15 * 60_000,
 };
 /** After this many failed starts in a row the owner sees it. */
 const SHOWN_AFTER = 5;
 
-const keyId = (app: Collected): string => `${app}:collector-key`;
+type LoginVault = Pick<GrantVault, 'get' | 'commitGrant' | 'delete'>;
+const keyId = (connection: Connection): string => credentialId(appOf(connection), connection.split(':')[1] ?? 'default');
 
-/** The key of an app's login. A key that can't be opened is an error, never a reason for a new one. */
-export async function loginKey(vault: Pick<CredentialVault, 'get' | 'put'>, app: Collected, create = false): Promise<string> {
-  const saved = (await vault.get(keyId(app)))?.secret.token;
+class LoginKeyGone extends Error {}
+
+/** The key of a saved login. A key that can't be opened is an error, never a reason for a new one. */
+export async function loginKey(vault: Pick<LoginVault, 'get' | 'commitGrant'>, connection: Connection, create = false): Promise<string> {
+  const id = keyId(connection);
+  const saved = (await vault.get(id))?.secret.token;
   if (saved) return saved;
-  if (!create) throw new Error('The key of the saved login is missing.');
+  if (!create) throw new LoginKeyGone('The key of the saved login is gone, so the login can’t be opened any more.');
   const token = randomBytes(32).toString('base64');
-  await vault.put({ id: keyId(app), provider: app, kind: 'api_key', client_ref: 'byo', secret: { token }, meta: { connected_at: new Date().toISOString() } });
+  const account = id.slice(id.indexOf(':') + 1);
+  await vault.commitGrant({ expectedGeneration: null, entry: { id, provider: appOf(connection), kind: 'api_key', client_ref: 'byo', secret: { token }, meta: { account, connected_at: new Date().toISOString(), saved_as: 'gbrain' } } });
   return token;
 }
 
 export interface CollectorsOptions {
   root?: string;
-  vault: Pick<CredentialVault, 'get' | 'put' | 'delete'>;
-  /** The pages of an app, asked for at every save so that a changed setting counts at once. */
-  writer(app: MessageApp): Promise<{ writer: PageWriter; timezone: string; allGroups?: boolean }>;
+  vault: LoginVault;
+  store: CollectorStore;
+  /** What the owner chose for an app, asked for at every save so that a change counts at once. */
+  settings(app: MessageApp): Promise<CollectorSettings>;
   /** The brain the pages go into, asked for its name each time. `host`: this machine's main brain, which takes messages that belong to none yet. */
-  brain: { id(): Promise<string>; host: boolean };
-  /** The time of an app's last good report, kept in the brain's database. */
-  reports: { get(app: MessageApp): Promise<number | null>; set(app: MessageApp, at: number): Promise<void> };
+  brain: { id(): Promise<string>; host: boolean; sources: SourcesMade };
   log(line: string): void;
   /** Tests only. */
   command?: { cmd: string[]; env: Record<string, string> };
@@ -128,23 +136,31 @@ const within = <T>(ms: number, work: Promise<T>): Promise<T | null> => {
   return Promise.race([work, new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), ms); })]).finally(() => clearTimeout(timer));
 };
 
+const NOTHING_HERE: Omit<MessageConnection, 'id' | 'app'> = { state: 'off', account_label: null, last_message_at: null, last_ok_at: null, report_good_until: null, off_since: null, unsaved_messages: 0, held_groups: 0, kept_back: null, possible_gap: null, problem: null };
+const textOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+/** An account of this brain whose collector isn't on this machine. */
+interface Away { connection: Connection; label: string | null; lastReport: number; noticed: string }
+
 export class MessageCollectors {
   private readonly root: string;
   private readonly times: typeof TIMES;
-  private readonly queues = new Map<MessageApp, { queue: MessageQueue; file: string }>();
-  private readonly running = new Map<Collected, Running>();
-  private readonly pairings = new Map<Collected, Pairing>();
-  private readonly failures = new Map<Collected, number>();
+  private readonly queues = new Map<Connection, { queue: MessageQueue; file: string }>();
+  private readonly running = new Map<Connection, Running>();
+  private readonly pairings = new Map<Connection, Pairing>();
+  private readonly failures = new Map<Connection, number>();
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
-  /** Turning off, linking and starting one app never overlap. */
-  private readonly turns = new Map<Collected, Promise<unknown>>();
-  private readonly locks = new Map<MessageApp, Database>();
+  /** Turning off, linking and starting one connection never overlap. */
+  private readonly turns = new Map<Connection, Promise<unknown>>();
+  private readonly locks = new Map<Connection, Database>();
   private saving: Promise<void> | null = null;
-  /** Since when we know that an app's messages belong to another brain. */
-  private readonly foreignSince = new Map<MessageApp, string>();
-  /** An app waits for another server, so the next look comes sooner. */
+  /** Since when we know that the messages of a connection belong to another brain. */
+  private readonly foreignSince = new Map<Connection, string>();
+  /** By the ID of their source. */
+  private away = new Map<string, Away>();
+  /** A connection waits for another server, so the next look comes sooner. */
   private waiting = false;
-  private readonly reread = new Map<Collected, number>();
+  private readonly reread = new Map<Connection, number>();
   private readonly stopping = new AbortController();
 
   constructor(private readonly options: CollectorsOptions) {
@@ -152,126 +168,201 @@ export class MessageCollectors {
     this.times = { ...TIMES, ...options.times };
   }
 
-  /** Starts every app that is on. */
+  /** Starts every connection that is on. */
   start(): void {
-    void this.tend();
-    this.later('save', Math.min(this.times.first, this.times.save), () => void this.saveLoop());
+    this.behind(this.tend());
+    this.later('save', Math.min(this.times.first, this.times.save), () => this.saveLoop());
   }
 
   async stop(): Promise<void> {
     this.stopping.abort();
     for (const timer of this.timers.values()) clearTimeout(timer);
-    await Promise.all([...this.running.values()].map(run => this.end(run, 'stop', this.times.stop)));
-    await this.saving;
+    // What a save doesn't finish now it sends again after the next start, under the same ID.
+    await Promise.all([...[...this.running.values()].map(run => this.end(run, 'stop', this.times.stop)), this.saving && within(this.times.stop, this.saving)]);
     for (const { queue } of this.queues.values()) queue.close();
     this.queues.clear();
     for (const lock of this.locks.values()) lock.close();
     this.locks.clear();
   }
 
-  list(): Promise<MessageConnection[]> {
-    return Promise.all(COLLECTED.map(app => this.connection(app)));
+  /** Work nobody waits for: what goes wrong in it is in the log and never ends the server. */
+  private behind(work: Promise<unknown>): void {
+    void work.catch(error => { if (!this.stopping.signal.aborted) this.options.log(`[messages] ${textOf(error)}`); });
   }
 
-  async connection(app: MessageApp): Promise<MessageConnection> {
-    const { queue, foreign } = await this.look(app);
+  private here(): Connection[] {
+    return [...new Set(COLLECTED.flatMap(app => [app, ...connectionsHere(app, this.root)]))];
+  }
+
+  async list(): Promise<MessageConnection[]> {
+    const rows = [];
+    for (const connection of this.here()) {
+      const named = connection !== appOf(connection);
+      const account = this.queue(connection)?.get('account');
+      const away = account ? undefined : this.awayAt(connection);
+      if (away) rows.push(this.awayRow(away));
+      else if (!named || account || this.pairings.has(connection)) rows.push(await this.connection(connection));
+    }
+    for (const away of this.away.values()) if (this.lost(away) && !rows.some(row => row.id === away.connection)) rows.push(this.awayRow(away));
+    return rows;
+  }
+
+  async connection(connection: Connection): Promise<MessageConnection> {
+    const { queue, foreign } = await this.look(connection);
     if (queue && !foreign) return messageConnection(queue);
-    return { app, state: foreign ? 'needs_you' : 'off', account_label: null, last_message_at: null, last_ok_at: null, report_good_until: foreign ? new Date(Date.now() + 60_000).toISOString() : null, off_since: null, unsaved_messages: 0, held_groups: 0, possible_gap: null,
-      problem: foreign === null ? null : { code: 'other_brain', message: foreign, since: this.foreignSince.get(app)! } };
+    return { ...NOTHING_HERE, id: connection, app: appOf(connection), ...(foreign === null ? {} : { state: 'needs_you', report_good_until: new Date(Date.now() + 60_000).toISOString(),
+      problem: { code: 'other_brain', message: foreign, since: this.foreignSince.get(connection)! } }) };
   }
 
-  pairing(app: Collected): Pairing | null { return this.pairings.get(app) ?? null; }
+  private lost({ lastReport }: Away): boolean { return lastReport < Date.now() - this.times.elsewhere; }
+  private awayAt(connection: Connection): Away | undefined { return [...this.away.values()].find(away => away.connection === connection && this.lost(away)); }
+  private awayRow({ connection, label, lastReport, noticed }: Away): MessageConnection {
+    const name = messageAppName(appOf(connection));
+    return { ...NOTHING_HERE, id: connection, app: appOf(connection), state: 'needs_you', account_label: label, last_ok_at: lastReport ? new Date(lastReport).toISOString() : null, report_good_until: new Date(Date.now() + 60_000).toISOString(),
+      problem: { code: 'not_linked_here', message: `GBrain no longer collects these ${name} messages: the link isn’t on this machine any more. Link the phone again, or turn ${name} off.`, since: noticed } };
+  }
+
+  /** False only when the key is gone for good; one that can't be read right now is an error. */
+  private async opens(connection: Connection): Promise<boolean> {
+    try { return !!await loginKey(this.options.vault, connection); } catch (error) { if (error instanceof LoginKeyGone) return false; throw error; }
+  }
+
+  pairing(connection: Connection): Pairing | null { return this.pairings.get(connection) ?? null; }
 
   /** Starts a link and ends an open one. */
-  startPairing(app: Collected, pair: NonNullable<CollectorStart['pair']>): Promise<Pairing> {
-    return this.turn(app, async () => {
-      const queue = (await this.ours(app, true))!;
-      if (isLinked(queue) && WhatsAppLogin.exists(queue)) throw new PairingRefused('It is linked already. Turn it off first to link another phone.');
-      const before = this.running.get(app);
+  startPairing(connection: Connection, pair: NonNullable<CollectorStart['pair']>): Promise<Pairing> {
+    return this.turn(connection, async () => {
+      const queue = (await this.ours(connection, true))!;
+      if (isLinked(queue) && WhatsAppLogin.exists(queue) && await this.opens(connection)) throw new PairingRefused('It is linked already. Turn it off first to link another phone.');
+      const before = this.running.get(connection);
       if (before) await this.end(before, 'stop', this.times.stop);
-      startLinking(queue);
-      WhatsAppLogin.forget(queue);
-      const pairing: Pairing = { id: randomUUID(), app, method: pair.method, status: 'preparing', code: null, code_expires_at: null, problem: null };
-      const key = await loginKey(this.options.vault, app, true);
-      this.pairings.set(app, pairing);
-      this.launch(app, queue, key, pairing, pair);
+      await whenFree(() => { startLinking(queue); WhatsAppLogin.forget(queue); });
+      const pairing: Pairing = { id: randomUUID(), app: appOf(connection), connection, method: pair.method, status: 'preparing', code: null, code_expires_at: null, problem: null };
+      const key = await loginKey(this.options.vault, connection, true);
+      this.pairings.set(connection, pairing);
+      this.launch(connection, queue, key, pairing, pair);
       return pairing;
     });
   }
 
-  cancelPairing(app: Collected, id: string): Promise<void> {
-    return this.turn(app, async () => {
-      const pairing = this.pairings.get(app);
+  cancelPairing(connection: Connection, id: string): Promise<void> {
+    return this.turn(connection, async () => {
+      const pairing = this.pairings.get(connection);
       if (pairing?.id !== id || pairing.status === 'connected') return;
-      this.pairings.delete(app);
-      const run = this.running.get(app);
+      this.pairings.delete(connection);
+      const run = this.running.get(connection);
       if (run?.pairing === pairing) await this.end(run, 'stop', this.times.stop);
     });
   }
 
-  /**
-   * Turns an app off: no message is collected from here on, the link is ended and its login deleted. What has arrived
-   * is on disk and still goes to its pages. Returns whether the app was told that the link has ended.
-   */
-  off(app: Collected): Promise<boolean> {
-    return this.turn(app, async () => {
-      const queue = await this.ours(app);
-      if (!queue) return false;
-      if (isOn(queue)) turnOff(queue);
-      this.pairings.delete(app);
-      return this.unlink(app, queue);
+  /** Starts the collector of a linked app again at once, also one that had stopped trying; false when it isn't linked. */
+  retry(connection: Connection): Promise<boolean> {
+    return this.turn(connection, async () => {
+      const queue = await this.ours(connection);
+      if (!queue || !isLinked(queue) || !WhatsAppLogin.exists(queue)) return false;
+      const run = this.running.get(connection);
+      if (run) await this.end(run, 'stop', this.times.stop);
+      clearTimeout(this.timers.get(`restart:${connection}`));
+      this.timers.delete(`restart:${connection}`);
+      await whenFree(() => tryAgain(queue));
+      await this.resume(connection);
+      return true;
     });
   }
 
-  /** Saves what waits; also asked for when the server stops or a test wants it now. */
+  /**
+   * Turns a connection off: no message is collected from here on, the link is ended and its login deleted. What has
+   * arrived is on disk and still goes to its pages. Returns whether the app was told that the link has ended.
+   */
+  off(connection: Connection): Promise<boolean> {
+    return this.turn(connection, async () => {
+      const queue = await this.ours(connection);
+      if (!queue?.get('account')) await this.forgetAway(connection);
+      if (!queue) return false;
+      if (isOn(queue)) await whenFree(() => turnOff(queue));
+      this.pairings.delete(connection);
+      return this.unlink(connection, queue);
+    });
+  }
+
+  private async forgetAway(connection: Connection): Promise<void> {
+    for (const source of await this.options.store.sources(appOf(connection))) {
+      if (source.settings.connection !== connection || source.settings.off) continue;
+      await this.options.store.configure(source, { ...source.settings, off: true });
+      this.away.delete(source.id);
+    }
+  }
+
+  /** Saves what waits; also asked for when a test wants it now. */
   save(): Promise<void> {
     this.saving ??= this.saveAll().finally(() => { this.saving = null; });
     return this.saving;
   }
 
   private async saveAll(): Promise<void> {
-    for (const app of MESSAGE_APPS) {
-      const queue = await this.oursOrLater(app);
-      if (!queue) continue;
+    for (const connection of this.here()) {
+      const queue = await this.oursOrLater(connection);
+      const account = queue?.get('account');
+      if (!queue || !account) continue;
+      let stopped: string | null = null;
       try {
-        const reported = compareReports(queue, await this.options.reports.get(app));
-        if (reported !== null) await this.options.reports.set(app, reported);
-      } catch (error) { this.options.log(`[messages] the report time of ${app} could not be kept: ${error instanceof Error ? error.message : String(error)}`); }
-      try {
-        if (queue.unsavedCount() + queue.heldCount() > 0) {
-          const { writer, ...options } = await this.options.writer(app);
-          await saveWaiting(queue, writer, { ...options, signal: this.stopping.signal });
-        }
-        queue.saveStopped(null);
-        queue.forgetSaved();
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        this.options.log(`[messages] saving ${app} failed: ${message}`);
-        queue.saveStopped(message);
-      }
+        stopped = await this.saveOne(queue, account);
+        await queue.forgetSaved();
+      } catch (error) { stopped = textOf(error); }
+      if (this.stopping.signal.aborted) return;
+      if (stopped) this.options.log(`[messages] saving ${connection} failed: ${stopped}`);
+      await whenFree(() => queue.saveStopped(stopped)).catch(error => this.options.log(`[messages] ${connection}: ${textOf(error)}`));
     }
+    await this.lookAway();
+  }
+
+  /** Runs also when nothing waits, so that the brain knows when the collector last reported (gap.ts). */
+  private async saveOne(queue: MessageQueue, account: string): Promise<string | null> {
+    const { store } = this.options;
+    const source = await messageSource(store, queue, account, { name: queue.get('brain')!, sources: this.options.brain.sources }, await this.options.settings(queue.app));
+    const { stopped } = await store.withAccount(source, async run => { await saveWaiting(queue, run, saveOptionsOf(source.settings)); }, { signal: this.stopping.signal });
+    return stopped && !['busy', 'cancelled'].includes(stopped.reason) ? stopped.message : null;
+  }
+
+  /** Finds the accounts this brain has and this machine doesn't: another one collects them, or this one lost its files. */
+  private async lookAway(): Promise<void> {
+    const found = new Map<string, Away>();
+    try {
+      for (const app of COLLECTED) {
+        const mine = new Set(connectionsHere(app, this.root).map(connection => this.queue(connection)?.get('account')).filter(account => !!account).map(account => accountIn(app, account!).id));
+        for (const source of await this.options.store.sources(app)) {
+          const { connection, off } = source.settings;
+          if (off || mine.has(source.account.id) || !isConnection(connection)) continue;
+          let lastReport = Date.now();
+          await this.options.store.withAccount(source, async run => { lastReport = run.position<Saved>()?.report ?? 0; }, { signal: this.stopping.signal });
+          found.set(source.id, { connection, label: source.account.label ?? null, lastReport, noticed: this.away.get(source.id)?.noticed ?? new Date().toISOString() });
+        }
+      }
+      this.away = found;
+    } catch (error) { if (!this.stopping.signal.aborted) this.options.log(`[messages] ${textOf(error)}`); }
   }
 
   private async saveLoop(): Promise<void> {
-    await this.tend();
-    void this.save();
-    this.later('save', this.waiting ? Math.min(this.times.takeOver, this.times.save) : this.times.save, () => void this.saveLoop());
+    try {
+      await this.tend();
+      this.behind(this.save());
+    } finally { this.later('save', this.waiting ? Math.min(this.times.takeOver, this.times.save) : this.times.save, () => this.saveLoop()); }
   }
 
-  /** Brings every app to where it belongs, also one that was turned on from outside this process, by moving a login here. */
+  /** Brings every connection to where it belongs, also one that was turned on from outside this process, by moving a login here. */
   private async tend(): Promise<void> {
     this.waiting = false;
-    for (const app of COLLECTED) {
-      const queue = await this.oursOrLater(app);
+    for (const connection of this.here()) {
+      const queue = await this.oursOrLater(connection);
       if (!queue) continue;
-      this.endSilent(app, queue);
-      if (!this.running.has(app) && !this.timers.has(`restart:${app}`)) void this.turn(app, () => this.resume(app));
+      this.endSilent(connection, queue);
+      if (!this.running.has(connection) && !this.timers.has(`restart:${connection}`)) this.behind(this.turn(connection, () => this.resume(connection)));
     }
   }
 
   /** A collector that is still there but has long stopped reporting is ended, so that it starts again. */
-  private endSilent(app: Collected, queue: MessageQueue): void {
-    const run = this.running.get(app);
+  private endSilent(connection: Connection, queue: MessageQueue): void {
+    const run = this.running.get(connection);
     if (!run || (!run.leftover && !isOn(queue))) return;
     // The report from before a new link says nothing about the one that makes it.
     const linking = run.pairing !== null && run.pairing.status !== 'connected';
@@ -282,152 +373,159 @@ export class MessageCollectors {
   }
 
   /**
-   * An app's queue, and why it isn't this brain's. The name is in the same file as the messages, and both it and the
+   * A connection's queue, and why it isn't this brain's. The name is in the same file as the messages, and both it and the
    * brain's own name are read each time: a folder can be put back and `messages.brain` can be set while the server runs.
    * A name that can't be read is an error, never the one from before.
    */
-  private async look(app: MessageApp, create = false): Promise<{ queue: MessageQueue | null; foreign: string | null }> {
+  private async look(connection: Connection, create = false): Promise<{ queue: MessageQueue | null; foreign: string | null }> {
     let brain = await this.options.brain.id();
-    while (this.replaced(app)) {
-      await this.letGo(app);
-      this.queues.delete(app);
+    while (this.replaced(connection)) {
+      await this.letGo(connection);
+      this.queues.get(connection)?.queue.close();
+      this.queues.delete(connection);
       brain = await this.options.brain.id();
     }
     if (this.stopping.signal.aborted) throw new NotOurs('The server is stopping.');
-    const fresh = create && !this.queue(app);
-    const queue = this.queue(app, create);
+    const fresh = create && !this.queue(connection);
+    const queue = this.queue(connection, create);
     if (!queue) return { queue, foreign: null };
-    const owner = queue.get('brain') ?? (fresh || this.options.brain.host ? queue.tx(() => {
+    const owner = queue.get('brain') ?? (fresh || this.options.brain.host ? await whenFree(() => queue.tx(() => {
       if (!queue.get('brain')) queue.set('brain', brain);
       return queue.get('brain');
-    }) : null);
+    })) : null);
     if (owner === brain) {
-      this.foreignSince.delete(app);
+      this.foreignSince.delete(connection);
       return { queue, foreign: null };
     }
-    if (!this.foreignSince.has(app)) {
-      this.foreignSince.set(app, new Date().toISOString());
+    if (!this.foreignSince.has(connection)) {
+      this.foreignSince.set(connection, new Date().toISOString());
       // Only here, where the machine's owner reads it: with that name anyone who may write to this brain could take the messages.
-      if (owner) this.options.log(`[messages] ${app} belongs to another brain. To save its messages in this one from now on: gbrain config set ${MESSAGES_BRAIN_KEY} ${owner}`);
+      if (owner) this.options.log(`[messages] ${connection} belongs to another brain. To save its messages in this one from now on: gbrain config set ${MESSAGES_BRAIN_KEY} ${owner}`);
     }
     return { queue, foreign: owner ? 'The messages of this app on this machine belong to another gbrain brain, so this one leaves them alone. The log of this server names the command that brings them here.'
       : 'The messages of this app on this machine are its main brain’s, so this one leaves them alone.' };
   }
 
-  /** The queue for work on it; null when the app was never used here. Throws `NotOurs` when another server does that work. */
-  private async ours(app: MessageApp, create = false): Promise<MessageQueue | null> {
-    const { queue, foreign } = await this.look(app, create);
+  /** The queue for work on it; null when the connection was never used here. Throws `NotOurs` when another server does that work. */
+  private async ours(connection: Connection, create = false): Promise<MessageQueue | null> {
+    const { queue, foreign } = await this.look(connection, create);
     if (!queue) return null;
     if (foreign) {
-      await this.letGo(app);
+      await this.letGo(connection);
       throw new NotOurs(foreign);
     }
-    if (!this.locks.has(app)) {
-      const lock = holdLock(messagesDir(app, this.root), 'server');
+    if (!this.locks.has(connection)) {
+      const lock = holdLock(messagesDir(connection, this.root), 'server');
       if (!lock) throw new NotOurs('Another gbrain server on this machine runs the chat apps. Use that one, or stop it.');
-      this.locks.set(app, lock);
-      noteStart(queue);
+      this.locks.set(connection, lock);
+      await whenFree(() => noteStart(queue));
     }
     return queue;
   }
 
   /** `ours`, for work that comes again by itself. */
-  private async oursOrLater(app: MessageApp): Promise<MessageQueue | null> {
-    try { return await this.ours(app); } catch (error) {
+  private async oursOrLater(connection: Connection): Promise<MessageQueue | null> {
+    try { return await this.ours(connection); } catch (error) {
       this.waiting = true;
-      if (!(error instanceof NotOurs)) this.options.log(`[messages] ${app} waits: ${error instanceof Error ? error.message : String(error)}`);
+      if (!(error instanceof NotOurs)) this.options.log(`[messages] ${connection} waits: ${textOf(error)}`);
       return null;
     }
   }
 
-  private queue(app: MessageApp, create = false): MessageQueue | null {
-    const open = this.queues.get(app);
+  private queue(connection: Connection, create = false): MessageQueue | null {
+    const open = this.queues.get(connection);
     if (open) return open.queue;
-    if (!create && !this.file(app)) return null;
-    const queue = openQueue(app, this.root);
-    this.queues.set(app, { queue, file: this.file(app)! });
+    if (!create && !this.file(connection)) return null;
+    const queue = openQueue(connection, this.root, SERVER_WAITS_MS);
+    this.queues.set(connection, { queue, file: this.file(connection)! });
     return queue;
   }
 
   /** Which file is at the queue's path now. */
-  private file(app: MessageApp): string | null {
-    const found = statSync(join(messagesDir(app, this.root), 'queue.sqlite'), { bigint: true, throwIfNoEntry: false });
+  private file(connection: Connection): string | null {
+    const found = statSync(join(messagesDir(connection, this.root), 'queue.sqlite'), { bigint: true, throwIfNoEntry: false });
     return found ? `${found.dev}:${found.ino}` : null;
   }
 
-  /** The folder was put back or taken away while the queue was open here, so what is open is no longer the app's file. */
-  private replaced(app: MessageApp): boolean {
-    const open = this.queues.get(app);
-    return open !== undefined && open.file !== this.file(app);
+  /** The folder was put back or taken away while the queue was open here, so what is open is no longer the connection's file. */
+  private replaced(connection: Connection): boolean {
+    const open = this.queues.get(connection);
+    return open !== undefined && open.file !== this.file(connection);
   }
 
-  /** Ends all work on an app, so that whoever its messages belong to can go on. */
-  private async letGo(app: MessageApp): Promise<void> {
-    const run = isCollected(app) ? this.running.get(app) : undefined;
+  /** Ends all work on a connection, so that whoever its messages belong to can go on. */
+  private async letGo(connection: Connection): Promise<void> {
+    const run = this.running.get(connection);
     if (run) await this.end(run, 'stop', this.times.stop);
-    this.locks.get(app)?.close();
-    this.locks.delete(app);
+    this.locks.get(connection)?.close();
+    this.locks.delete(connection);
   }
 
-  private turn<T>(app: Collected, work: () => Promise<T>): Promise<T> {
-    const next = (this.turns.get(app) ?? Promise.resolve()).then(work, work);
-    this.turns.set(app, next.catch(() => {}));
+  private turn<T>(connection: Connection, work: () => Promise<T>): Promise<T> {
+    const next = (this.turns.get(connection) ?? Promise.resolve()).then(work, work);
+    this.turns.set(connection, next.catch(() => {}));
     return next;
   }
 
-  private later(name: string, ms: number, work: () => void): void {
+  private later(name: string, ms: number, work: () => Promise<void>): void {
     clearTimeout(this.timers.get(name));
     if (this.stopping.signal.aborted) return;
-    const timer = setTimeout(work, ms);
+    const timer = setTimeout(() => this.behind(work()), ms);
     timer.unref?.();
     this.timers.set(name, timer);
   }
 
-  /** Brings an app to where it belongs after a start of the server or the end of its collector. */
-  private async resume(app: Collected): Promise<void> {
-    const queue = await this.oursOrLater(app);
-    if (!queue || this.running.has(app)) return;
+  /** Brings a connection to where it belongs after a start of the server or the end of its collector. */
+  private async resume(connection: Connection): Promise<void> {
+    const queue = await this.oursOrLater(connection);
+    if (!queue || this.running.has(connection)) return;
     if (!WhatsAppLogin.exists(queue)) {
-      if (!queue.arrivalCount() || Date.now() < (this.reread.get(app) ?? 0)) return;
-      this.reread.set(app, Date.now() + this.times.reread);
-      this.launch(app, queue, null, null);
+      if (!queue.arrivalCount() || Date.now() < (this.reread.get(connection) ?? 0)) return;
+      this.reread.set(connection, Date.now() + this.times.reread);
+      this.launch(connection, queue, null, null);
       return;
     }
     // Turned off, or a link that never finished, and the server stopped before the login was gone.
-    if (!isLinked(queue)) { await this.unlink(app, queue); return; }
-    try { this.launch(app, queue, await loginKey(this.options.vault, app), null); } catch (error) { this.again(app, queue, error instanceof Error ? error.message : String(error)); }
+    if (!isLinked(queue)) { await this.unlink(connection, queue); return; }
+    try { this.launch(connection, queue, await loginKey(this.options.vault, connection), null); } catch (error) {
+      if (!(error instanceof LoginKeyGone)) { await this.again(connection, queue, textOf(error)); return; }
+      const message = `${error.message} Link the phone again.`;
+      if (messageConnection(queue).problem?.code !== 'login_outdated') this.options.log(`[messages] ${connection} collects nothing any more: ${message}`);
+      await whenFree(() => finishRun(queue, startRun(queue), { ok: false, code: 'login_outdated', message }, this.times.save + 2 * 60_000));
+    }
   }
 
-  private async unlink(app: Collected, queue: MessageQueue): Promise<boolean> {
+  private async unlink(connection: Connection, queue: MessageQueue): Promise<boolean> {
     let told = false;
     if (WhatsAppLogin.exists(queue)) {
       try {
-        const run = this.running.get(app) ?? this.launch(app, queue, await loginKey(this.options.vault, app), null);
+        const run = this.running.get(connection) ?? this.launch(connection, queue, await loginKey(this.options.vault, connection), null);
         await this.end(run, 'unlink', this.times.unlink);
         told = run.told;
-      } catch (error) { this.options.log(`[messages] ${app} could not be told that its link has ended: ${error instanceof Error ? error.message : String(error)}`); }
+      } catch (error) { this.options.log(`[messages] ${connection} could not be told that its link has ended: ${textOf(error)}`); }
     }
-    const left = this.running.get(app);
+    const left = this.running.get(connection);
     if (left) await this.end(left, 'stop', this.times.stop);
-    WhatsAppLogin.forget(queue);
-    await this.options.vault.delete(keyId(app));
+    await whenFree(() => WhatsAppLogin.forget(queue));
+    await this.options.vault.delete(keyId(connection));
     return told;
   }
 
   /** Without a key the collector only reads what the app left when its link ended. */
-  private launch(app: Collected, queue: MessageQueue, key: string | null, pairing: Pairing | null, pair?: CollectorStart['pair']): Running {
+  private launch(connection: Connection, queue: MessageQueue, key: string | null, pairing: Pairing | null, pair?: CollectorStart['pair']): Running {
     const { cmd, env } = this.options.command ?? collectorCommand();
+    const others = this.here().filter(other => other !== connection && appOf(other) === appOf(connection)).map(other => this.queue(other)).filter(other => other && isOn(other)).map(other => other!.get('account')).filter(account => account !== null);
     const child = bunSpawn(cmd, { env, stdin: 'pipe', stdout: 'pipe', stderr: 'ignore' });
     const write = (value: unknown) => { try { child.stdin.write(`${JSON.stringify(value)}\n`); void child.stdin.flush(); } catch { /* it has ended; `exited` says so */ } };
-    write({ app, root: this.root, brain: queue.get('brain')!, key, ...(pair ? { pair } : {}) } satisfies CollectorStart);
+    write({ connection, root: this.root, brain: queue.get('brain')!, key, others, ...(pair ? { pair } : {}) } satisfies CollectorStart);
     const run: Running = { send: write, kill: () => child.kill('SIGKILL'), exited: Promise.resolve(0), startedAt: Date.now(), pairing, told: false, lastError: null, leftover: key === null, queue };
-    this.running.set(app, run);
+    this.running.set(connection, run);
     const reading = (async () => { for await (const line of splitJsonLines(child.stdout)) this.heard(run, JSON.parse(line) as CollectorMessage); })()
-      .catch(error => this.options.log(`[messages] the ${app} collector said something unreadable: ${error instanceof Error ? error.message : String(error)}`));
+      .catch(error => this.options.log(`[messages] the ${connection} collector said something unreadable: ${textOf(error)}`));
     run.exited = child.exited.then(async code => {
       await reading;
-      this.running.delete(app);
-      this.ended(app, run, code);
+      this.running.delete(connection);
+      this.behind(this.ended(connection, run, code));
       return code;
     });
     return run;
@@ -445,29 +543,36 @@ export class MessageCollectors {
     }
   }
 
-  private ended(app: Collected, run: Running, code: number): void {
+  private async ended(connection: Connection, run: Running, code: number): Promise<void> {
     const { pairing, queue } = run;
     if (run.leftover) {
-      if (code !== ENDED && !this.stopping.signal.aborted) this.options.log(`[messages] what ${app} left unread could not be read: ${run.lastError ?? `it ended with code ${code}`}`);
+      if (code !== ENDED && !this.stopping.signal.aborted) this.options.log(`[messages] what ${connection} left unread could not be read: ${run.lastError ?? `it ended with code ${code}`}`);
       return;
     }
+    if (this.stopping.signal.aborted) return;
+    const linked = isLinked(queue);
     if (pairing && !['connected', 'failed', 'expired'].includes(pairing.status)) {
-      const linked = isLinked(queue);
       Object.assign(pairing, { status: linked ? 'connected' : 'failed', code: null, code_expires_at: null,
         problem: linked ? null : { code: 'not_started', message: run.lastError ?? 'The link could not be started.' } });
     }
-    if (this.stopping.signal.aborted || !isOn(queue) || code === ENDED) return;
-    if (Date.now() - run.startedAt >= this.times.steady) this.failures.delete(app);
-    this.again(app, queue, code === ALREADY_RUNNING ? 'Another collector is still running.' : run.lastError ?? `It ended with code ${code}.`);
+    if (!isOn(queue)) return;
+    if (code === ENDED) {
+      const { problem } = messageConnection(queue);
+      if (linked && !WhatsAppLogin.exists(queue) && problem) this.options.log(`[messages] ${connection} collects nothing any more: ${problem.message} Link the phone again.`);
+      return;
+    }
+    if (Date.now() - run.startedAt >= this.times.steady) this.failures.delete(connection);
+    await this.again(connection, queue, code === ALREADY_RUNNING ? 'Another collector is still running.' : run.lastError ?? `It ended with code ${code}.`);
   }
 
-  private again(app: Collected, queue: MessageQueue, reason: string): void {
-    const failures = (this.failures.get(app) ?? 0) + 1;
-    this.failures.set(app, failures);
+  private async again(connection: Connection, queue: MessageQueue, reason: string): Promise<void> {
+    const failures = (this.failures.get(connection) ?? 0) + 1;
+    this.failures.set(connection, failures);
     const wait = this.times.restarts[Math.min(failures, this.times.restarts.length) - 1]!;
-    this.options.log(`[messages] the ${app} collector stopped (${failures}): ${reason} It starts again in ${Math.round(wait / 1000)} s.`);
-    if (failures >= SHOWN_AFTER) finishRun(queue, startRun(queue), { ok: false, code: 'restart_failed', message: `The collector stopped ${failures} times. ${reason}` }, wait + 2 * 60_000);
-    this.later(`restart:${app}`, wait, () => { this.timers.delete(`restart:${app}`); void this.turn(app, () => this.resume(app)); });
+    this.options.log(`[messages] the ${connection} collector stopped (${failures}): ${reason} It starts again in ${Math.round(wait / 1000)} s.`);
+    // First the next start, so that a file nobody can write to right now doesn't end the collecting.
+    this.later(`restart:${connection}`, wait, async () => { this.timers.delete(`restart:${connection}`); await this.turn(connection, () => this.resume(connection)); });
+    if (failures >= SHOWN_AFTER) await whenFree(() => finishRun(queue, startRun(queue), { ok: false, code: 'restart_failed', message: `The collector stopped ${failures} times. ${reason}` }, wait + 2 * 60_000));
   }
 
   private async end(run: Running, how: 'stop' | 'unlink', ms: number): Promise<void> {

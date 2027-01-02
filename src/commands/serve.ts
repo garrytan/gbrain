@@ -21,6 +21,7 @@ import { RESIDENT_POOL_FLOOR } from '../core/pg-access-classify.ts';
 import { redirectStdoutLoggingToStderr } from '../core/console-prefix.ts';
 import { startFactsDrainScheduler, type FactsDrainScheduler, type FactsDrainSchedulerOpts } from '../core/facts/drain-scheduler.ts';
 import { startMovementWatch, type MovementWatch } from '../core/persistence/sync-movement.ts';
+import { startOnePasswordSchedule } from '../core/creds/onepassword-schedule.ts';
 import { startServeHeadWatcher } from '../core/serve-head-watcher.ts';
 import { startMcpLogPruneTicker, type McpLogPruneTicker, type McpLogPruneTickerOpts } from '../core/mcp-request-log-retention.ts';
 import { isReadOnlyServeArgs, readOnlyServeSkipsResidentDuties } from '../core/direct-pool-profile.ts';
@@ -383,6 +384,7 @@ async function serveBrain(
     throw new Error('--access read-only applies to stdio serve only; for HTTP narrow each token with ' +
       'gbrain auth rescope-token <name> --operations <op,...> (see docs/mcp/ADMIN.md#read-only-stdio-serve)');
   }
+  if (args.some(a => a.split('=')[0] === '--save-to')) throw new Error('--save-to works on a rust-next brain only; on this one GBRAIN_SOURCE names the source that a stdio serve reads and saves to');
   // GST-363: --stdio-member binds this one stdio server (the harness entry that starts it) to one member.
   const stdioMember = parseStdioMemberFlag(args);
   if (stdioMember !== undefined && isHttp) {
@@ -740,7 +742,8 @@ function installResidentTickers(engine: BrainEngine, opts: ServeOptions, deps: S
   // The watch keeps its own unref'd timer: the injected lifecycle timers are the parent watchdog's and the idle sweep's, which tests count.
   const movementWatch: MovementWatch = startMovementWatch(engine, { log: deps.log });
   const headWatcher = startServeHeadWatcher(engine, { log: deps.log });
-  return { stop: async () => { const settledHead = headWatcher.stop(); const settledFacts = factsDrain?.stop(); movementWatch.stop(); mcpLogPrune?.stop(); await Promise.allSettled([settledHead, settledFacts]); } };
+  const onePassword = startOnePasswordSchedule({ log: deps.log });
+  return { stop: async () => { onePassword.stop(); const settledHead = headWatcher.stop(); const settledFacts = factsDrain?.stop(); movementWatch.stop(); mcpLogPrune?.stop(); await Promise.allSettled([settledHead, settledFacts]); } };
 }
 
 function armResidentTickers(

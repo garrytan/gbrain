@@ -4,7 +4,7 @@ import { resolveBrainId } from '../core/brain-resolver.ts';
 import { loadMounts } from '../core/brain-registry.ts';
 import { getCliOptions } from '../core/cli-options.ts';
 import { resolveSourceIdEngineFree } from '../core/source-resolver.ts';
-import { engineLabel, persistenceResidentOwner } from '../core/persistence/resident-owner.ts';
+import { persistenceResidentOwner } from '../core/persistence/resident-owner.ts';
 import { OperationError, opError } from '../core/ops/contract.ts';
 import { readFix } from '../core/ops/op-fix.ts';
 import { maybeDelegateLocalAdministration, persistenceConfigForBrain } from '../core/persistence/local-client.ts';
@@ -157,9 +157,10 @@ export async function maybeDelegateSyncToPersistence(hostConfig:GBrainConfig|nul
   try {
     const params=await parsePersistenceSyncArgs(args);
     const deadline=new DelegatedSyncDeadline(params.timeoutSeconds*1000,delegatedProgressWindowMs(args));
-    console.error(`[sync] Delegating to the registered ${engineLabel(owner.engine)} owner.`);
+    console.error(`[sync] Delegating to the registered PGLite owner.`);
     // #5984: the owner returns one bounded slice per call; the shared drain owns re-entry and the stop rules.
     let result:SyncResult&{source_id?:string};
+    let pullSkippedSaid=false;
     try {
       result=await runDrain({signal:deadline.stop.signal,announce:true,pass:async()=>{
         const sliceSeconds=deadline.sliceSeconds(params.timeoutSeconds);
@@ -167,7 +168,11 @@ export async function maybeDelegateSyncToPersistence(hostConfig:GBrainConfig|nul
           {timeoutMs:sliceSeconds>0?Math.min(86_400_000,Math.max(30_000,sliceSeconds*1000+30_000)):86_400_000});
         if(!delegated.handled)throw opError('owner_unavailable','The observed owner stopped before sync admission.','Retry the same sync options to resume its durable cursor.',
           {fix:{argv:['gbrain','sync',...args],consent:[],actor:'agent',requires_exclusive:false,why:'The owner stopped before admission; the same options resume the durable cursor.'}});
-        const slice=delegated.result as SyncResult;
+        const { pull_skipped: pullSkipped, ...slice }=delegated.result as SyncResult & { pull_skipped?: true; source_id?: string };
+        if(pullSkipped&&!pullSkippedSaid) {
+          pullSkippedSaid=true;
+          (await import('./sync/managed-no-pull.ts')).printPullSkipped(slice.source_id??params.options.sourceId??null);
+        }
         deadline.noteSlice(slice);
         return slice;
       }});
@@ -177,14 +182,16 @@ export async function maybeDelegateSyncToPersistence(hostConfig:GBrainConfig|nul
     // GBRA-133 PR 3a: a deadline that stopped a run which committed nothing is a stall (code, why, fix), never a clean resumable stop.
     const stall=deadline.stalled?syncDeadlineStallNotice(args,{deadlineMs:params.timeoutSeconds*1000,graceMs:0,reason:'delegated deadline'}):null;
     if(stall)setCliExitVerdict(1);
+    const {printTailNotice,syncTailJsonFields}=await import('./sync/run.ts');
     if(args.includes('--json')) {
       await writeStdoutFinal(JSON.stringify({ ...buildSingleSyncJsonEnvelope(sourceId,result),
-        ...(result.managedWrite ? { managed_write: result.managedWrite } : {}), ...drainJsonFields(result,resume,sourceId), ...(stall ? { deadline_stall: JSON.parse(stall) } : {}) })+'\n');
+        ...(result.managedWrite ? { managed_write: result.managedWrite } : {}), ...drainJsonFields(result,resume,sourceId), ...syncTailJsonFields(result), ...(stall ? { deadline_stall: JSON.parse(stall) } : {}) })+'\n');
       printManagedSyncDiagnostic(result, process.stderr);
       for(const line of formatDrainSummary(result,resume,sourceId))process.stderr.write(line+'\n');
     }
     else {
       (await import('./sync.ts')).printSyncResult(result);
+      printTailNotice(result);
       for(const line of formatDrainSummary(result,resume,sourceId))process.stdout.write(line+'\n');
       if(stall)process.stdout.write(stall+'\n');
       if(!params.options.dryRun&&!params.options.noEmbed&&result.added+result.modified>0) {

@@ -41,7 +41,8 @@ import { extractableCorpusText } from './ambient-recall-strip.ts';
 import { corpusFileStat, readCorpusProgress, runCorpusTurn, runCorpusWindows } from './corpus-windows.ts';
 import { isClaudeCliSelfSessionId } from '../ai/providers/claude-cli-scratch.ts';
 import { writeHeartbeat } from './hook-heartbeat.ts';
-import { speakerOf } from './session-speaker.ts';
+import { factsOfSession } from './corpus-source.ts';
+import { EXCLUDED_BY_PATTERN, textExclusionReason } from '../cycle/exclude-patterns.ts';
 import { resolveNoiseScrubberConfig } from '../facts/noise-scrubber-config.ts';
 import { OperationError } from '../ops/contract.ts';
 
@@ -425,6 +426,8 @@ async function runOne(job: HarvestJob): Promise<{
         );
         return { outcome: 'ok', reason: 'dream_output' };
       }
+      const excluded = await textExclusionReason(job.engine, raw);
+      if (excluded !== null) return { outcome: excluded === EXCLUDED_BY_PATTERN ? 'ok' : 'degraded', reason: excluded };
 
       const abort = new AbortController();
       const timer = setTimeout(() => abort.abort(), job.timeoutMs ?? HARVEST_JOB_TIMEOUT_MS);
@@ -444,11 +447,11 @@ async function runOne(job: HarvestJob): Promise<{
             sourceId: job.sourceId,
             sessionId: job.sessionId,
             source: 'hook:compact',
-            ...speakerOf(full),
+            ...factsOfSession(full),
             mode: 'inline',
             remote: false,
             abortSignal: abort.signal,
-            // visibility deliberately unset → resolveDefaultVisibility [ENG-8]
+            // visibility unset unless the session is private → resolveDefaultVisibility [ENG-8]
           }),
         });
       } finally {
@@ -597,6 +600,8 @@ async function runWritebackTurn(job: HarvestJob, full: string, ingestedPath: str
   if (await writerRefused(job)) return { outcome: 'degraded', reason: 'writer_coordinator_required' };
 
   const raw = await readFile(full, 'utf-8');
+  const excluded = await textExclusionReason(job.engine, raw);
+  if (excluded !== null) return { outcome: excluded === EXCLUDED_BY_PATTERN ? 'ok' : 'degraded', reason: excluded };
   const { runFactsPipeline } = await import('../facts/backstop.ts');
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), job.timeoutMs ?? HARVEST_JOB_TIMEOUT_MS);
@@ -623,12 +628,12 @@ async function runWritebackTurn(job: HarvestJob, full: string, ingestedPath: str
         sourceId: job.sourceId,
         sessionId: job.sessionId,
         source: 'hook:writeback',
-        ...speakerOf(full),
+        ...factsOfSession(full),
         mode: 'inline',
         remote: false,
         abortSignal: abort.signal,
         notabilityFilter: gate.mode === 'salient' ? 'medium-and-up' : 'all',
-        // visibility deliberately unset → resolveDefaultVisibility [ENG-8] —
+        // visibility unset unless the session is private → resolveDefaultVisibility [ENG-8] —
         // the backstop inherits extract_facts' contract, never widened (req 6).
       }),
     });

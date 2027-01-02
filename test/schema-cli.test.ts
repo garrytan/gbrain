@@ -99,7 +99,8 @@ describe('gbrain schema CLI (Phase C)', () => {
     // `event` + `diary` temporal types (life/events/, life/diary/).
     // GST-2731: extended to 29 by adding the `facts` annotation type.
     // GST-3824 L1 and L2 and agent platform H1: 33 with the agent_policy, household and agent_action types.
-    expect(r.stdout).toContain('Page types (34)');
+    // 36 with the whatsapp and signal types.
+    expect(r.stdout).toContain('Page types (36)');
     expect(r.stdout).toContain('facts :: annotation');
     expect(r.stdout).toContain('event :: temporal');
     expect(r.stdout).toContain('diary :: temporal');
@@ -138,8 +139,10 @@ describe('gbrain schema CLI (Phase C)', () => {
     // v1.4.0 (#6742): +question page type (the pinned-question writer's).
     // v1.7.0 (GST-2731): +facts page type (the facts starter pages').
     // v1.8.0 (#11128): +household page type (household_add records).
+    // v1.9.0 (#13757): +imessage, image and synthesis page types.
+    // v1.10.0: +whatsapp and signal page types.
     // GST-5495 (published-works): +hosted +appeared_in — 17 link verbs became 19.
-    expect(r.stdout).toContain('gbrain-base-v2 v1.8.0');
+    expect(r.stdout).toContain('gbrain-base-v2 v1.10.0');
     expect(r.stdout).toContain('Page types (');
     expect(r.stdout).toContain('Link verbs (19)');
   });

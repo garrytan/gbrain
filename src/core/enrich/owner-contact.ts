@@ -1,11 +1,11 @@
 /**
- * The owner's page for the `owner-contact` enrich order. Trusted local callers only (the enrich command, its Minion
- * handler and the enrich_thin cycle phase): it reads `ownerIdentity`, which handles personal identifiers, and hands
- * the SQL only the page's slug and source.
+ * The owner's page for the `owner-contact` order of `listEnrichCandidates`. Trusted local callers only (the
+ * learning_derive cycle phase): it reads `ownerIdentity`, which handles personal identifiers, and hands the SQL only
+ * the page's slug and source.
  *
  * The owner resolves when ownerIdentity reports no conflict, picked its entity page (not a fallback beside several pages
  * that carry the owner's email, which leaves the owner's contacts ambiguous) and that page is live. Otherwise the reason
- * says why, and the cycle phase falls back to the inbound-links order.
+ * says why.
  */
 import type { BrainEngine } from '../engine.ts';
 import { ownerIdentity } from '../identity/owner.ts';

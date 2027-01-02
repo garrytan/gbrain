@@ -1,5 +1,6 @@
 import type { BrainEngine } from '../engine.ts';
 import { dropPurgedCandidates, holdOwnedByDeletedPageSql, noteKeptHoldsCte } from '../write-gate-binding.ts';
+import { markSlugsHeldAgain } from '../engine-sql/old-slug-facts.ts';
 import { keepDecisionRenames } from '../engine-sql/purge-slug-stores.ts';
 import { sweepPeopleStores } from '../people/purge.ts';
 import { scrubCapturedPages } from './capture-scrub.ts';
@@ -14,7 +15,8 @@ const SLUG_STORES: ReadonlyArray<readonly [table: string, column: string]> = [
 /**
  * #9146: the six stores keyed to a page by source and slug with no foreign key to pages: proposed takes, open loops,
  * core-edit notices (which keep a copy of the page text), the page's free-text aliases, the redirects that resolve to
- * it and the rename rows that end at it (a redirect from this slug to another page stays). A purge's cascade never
+ * it and the rename rows that end at it (a redirect to another page from this slug, or from one
+ * this page had left, stays, and #13121 marks that this page had the slug too). A purge's cascade never
  * reaches them, so every hard delete of a page calls this inside its transaction; a soft delete keeps them, because
  * restore_page can bring the page back. GST-2988: the page's secret store occurrences go too, and with them every
  * sealed original no other page or commit references (secret-store/store.ts purgeSecretsForSlugs), so a purge leaves
@@ -31,6 +33,7 @@ export async function scrubPurgedSlugStores(
 ): Promise<Record<string, number>> {
   if (!slugs.length) return {};
   const removed: Record<string, number> = {};
+  const leftSlugs: string[] = [];
   await preservePhantomTombstoneMarkersForCanonicalSlugs(engine, sourceId, slugs, { ifPresent: opts.ifPresent });
   for (const [table, column] of SLUG_STORES) {
     if (opts.ifPresent) {
@@ -38,8 +41,12 @@ export async function scrubPurgedSlugStores(
       if (!present?.present) continue;
     }
     if (table === 'slug_rename_history') await keepDecisionRenames(engine, sourceId, slugs);
-    removed[table] = (await engine.executeRaw(`DELETE FROM ${table} WHERE source_id = $1 AND ${column} = ANY($2::text[]) RETURNING 1`, [sourceId, [...slugs]])).length;
+    const rows = await engine.executeRaw<{ old_slug: string | null }>(
+      `DELETE FROM ${table} WHERE source_id = $1 AND ${column} = ANY($2::text[]) RETURNING ${table === 'slug_rename_history' ? 'old_slug' : 'NULL AS old_slug'}`, [sourceId, [...slugs]]);
+    removed[table] = rows.length;
+    for (const { old_slug } of rows) if (old_slug !== null) leftSlugs.push(old_slug);
   }
+  if (removed.slug_aliases !== undefined && removed.slug_rename_history !== undefined) await markSlugsHeldAgain(engine, sourceId, [...slugs, ...leftSlugs]);
   await clearPhantomTombstoneMarkersForPurgedSlugs(engine, sourceId, slugs, { ifPresent: opts.ifPresent, pageIds: opts.pageIds });
   for (const [table, n] of Object.entries(await sweepPeopleStores(engine, sourceId, { slugs }))) if (n) removed[table] = n;
   // The shadow write capture's copies of the pages (old bodies included), while a Postgres shadow runs; not a receipt store (it exists only while a shadow runs).

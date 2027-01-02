@@ -12,9 +12,11 @@ import { dirname, join, resolve, sep } from 'node:path';
 import { AgentInstallError, checkedRelativePath, privateWrite } from '../agent-install/state.ts';
 import type { GBrainConfig } from '../config.ts';
 import { opError } from '../ops/contract.ts';
+import { isHostAbsolutePath } from '../path-confine.ts';
 import { isPhysicalRootMetadata } from '../persistence/root-metadata.ts';
 import { BACKUP_ARCHIVE_MAX_BYTES, BACKUP_ARCHIVE_MAX_FILES, BACKUP_ARCHIVE_MAX_MANIFEST, isBackupArchiveFile, type ArchiveInput } from './archive.ts';
 import { relativeBackupPath } from './quarantine.ts';
+import { localStorageFolder } from '../storage/default-folder.ts';
 
 const RESTORED_SOURCES = 'restored-sources';
 const RESTORED_ATTACHMENTS = 'restored-attachments';
@@ -25,7 +27,7 @@ const UNNAMED = new Set(['.git', 'node_modules', '.ds_store']);
 const REBUILT_FOLDERS = new Set(['.cache', 'browser-profile', 'browser-profiles', 'chrome-profile', 'chromium-profile', '.mozilla']);
 const NAMED_MAX = 20;
 /** The manifest's room for the names of files left out, and for everything in it but the files. */
-const LEFT_OUT_ROOM = 16 * 1024 * 1024, MANIFEST_ROOM = 24 * 1024 * 1024;
+const LEFT_OUT_ROOM = 16 * 1024 * 1024, MANIFEST_ROOM = 28 * 1024 * 1024;
 /** Disk space left free beside the archive, and what the archived configuration may grow by. */
 const DISK_ROOM = 64 * 1024 * 1024, CONFIG_ROOM = 4096;
 /** The longest path and name an archive gets for a source file: a restore adds its own folder in front, and some systems stop at 1,024 bytes. */
@@ -59,10 +61,14 @@ const under = (path: string, folder: string): boolean => path === folder || path
 export function collectOutsideFiles(options: {
   root: string; work: string; sources: readonly ArchivedSource[]; managedPaths: readonly string[]; config: GBrainConfig; used: ReadonlyArray<{ path: string; size: number }>;
   skip?: SkippedSources; onSize?: (size: BackupSize) => void;
+  /** The `sync.repo_path` setting. */
+  syncRepoPath?: string | null;
 }): OutsideFiles {
-  const { root, work, sources, managedPaths, config, skip = [] } = options;
+  const { root, work, sources, managedPaths, config, skip = [], syncRepoPath } = options;
   const result: OutsideFiles = { managed: [], files: [], omitted: [], leftOut: {}, names: {}, sources: {}, config };
-  const taken = [...managedPaths, ...sources.flatMap(s => (s.local_path && relativeBackupPath(root, s.local_path)) || [])].map(p => p.toLowerCase());
+  // A default source without a folder of its own keeps its files in `sync.repo_path`, unless that is another source's folder, which is archived as that source's.
+  const defaultPath = syncRepoPath && isHostAbsolutePath(syncRepoPath) && !sources.some(s => s.local_path && relativeBackupPath(s.local_path, syncRepoPath) !== null) ? syncRepoPath : null;
+  const taken = [...managedPaths, ...[defaultPath, ...sources.map(s => s.local_path)].flatMap(path => (path && relativeBackupPath(root, path)) || [])].map(p => p.toLowerCase());
   /**
    * A free managed path. One that a source has as its own folder would come back connected, without the files left out here.
    * The number goes on the first folder, so a source connected at that whole folder leaves the next one free.
@@ -100,7 +106,7 @@ export function collectOutsideFiles(options: {
   const unconnected = readRestoredSources(root);
   // The shortest path first, so a folder inside another source's folder is archived once.
   const wanted = sources.filter(s => !s.managed_relative_path)
-    .flatMap(s => { const path = s.local_path ?? (Object.hasOwn(unconnected, s.id) ? join(root, unconnected[s.id]!) : null); return path === null ? [] : [{ id: s.id, path }]; })
+    .flatMap(s => { const path = s.local_path ?? (s.id === 'default' ? defaultPath : null) ?? (Object.hasOwn(unconnected, s.id) ? join(root, unconnected[s.id]!) : null); return path === null ? [] : [{ id: s.id, path }]; })
     .sort((a, b) => a.path.length - b.path.length);
   const configSize = Buffer.byteLength(JSON.stringify(config, null, 2)) + CONFIG_ROOM;
   const report = (): void => {
@@ -121,7 +127,7 @@ export function collectOutsideFiles(options: {
   }
   const left = wanted.filter(s => skip.includes(s.id)).map(s => ({ ...s, real: existsSync(s.path) ? realpathSync(s.path) : s.path }));
   const storage = config.storage as { backend?: string; localPath?: string } | undefined;
-  const storagePath = storage?.backend === 'local' ? storage.localPath || '/tmp/gbrain-storage' : null;
+  const storagePath = storage?.backend === 'local' ? localStorageFolder(storage) : null;
   const store = storagePath && existsSync(storagePath) ? realpathSync(storagePath) : null;
   // A folder in the attachment store stays in: pages of other sources can have their files there.
   for (const { real } of left) if (!store || (real !== store && !real.startsWith(store + sep))) skipped.add(real);

@@ -30,19 +30,20 @@ import { sameConnectorAccount, type ConnectorAccount } from '../persistence/conn
 import { ConnectorHoldSession, connectorHoldsResult } from '../connectors/connector-hold-session.ts';
 import { heldItems } from '../connectors/item-holds.ts';
 import { connectorAccountPinKey, connectorDbCursorKey, readConnectorDbCursor, writeConnectorDbCursor } from '../connectors/db-cursor.ts';
-import { resolveApiToken } from '../connectors/credentials.ts';
+import { connectorSignInWorked, resolveApiToken, takeOverSignIn } from '../connectors/credentials.ts';
 import { connectorRender } from '../connectors/connector-text.ts';
+import { storedConnectorPage } from '../connectors/fence-carry.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
-import { assertInlineBody } from '../page-body/page-shape.ts';
 import { ConnectorAccessDeniedError, ConnectorAuthError, ConnectorRateLimitedError, ConnectorRunLimitError } from '../connectors/client.ts';
 import {
-  afterConnectorPublish, closeCoverageWindow, connectorDryRunResult, deleteConnectorPage, openCoverageWindow, publishConnectorPage, recordRateLimit, runScoped,
+  afterConnectorPublish, afterStoppedConnectorRun, closeCoverageWindow, connectorDryRunResult, connectorOwedFacts, deleteConnectorPage, openCoverageWindow, publishConnectorPage, recordRateLimit, runScoped,
   type ConnectorPublishCtx, type CoverageWindow, type PublishSummary,
 } from '../connectors/api-source.ts';
+import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { slugifyPath } from '../sync.ts';
 import { VERSION } from '../../version.ts';
 import { SlackChannelUnavailableError, slackApi, type SlackApi } from './client.ts';
-import { nextSlackDay, renderSlackDay, skippedMessage, slackAlignToDay, slackDayFingerprint, slackDayKey, slackDayStartMs, slackPagePath } from './render.ts';
+import { forwardedMessages, nextSlackDay, renderSlackDay, skippedMessage, slackAlignToDay, slackDayFingerprint, slackDayKey, slackDayStartMs, slackPagePath } from './render.ts';
 import type { SlackAccount, SlackChannelInfo, SlackMessage, SlackSourceConfig, SlackUser } from './types.ts';
 
 /** The user list is re-read when a message names a user it lacks, or once this old. */
@@ -129,6 +130,7 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
   const runId = randomUUID();
   let api = deps.api;
   if (!api) {
+    await takeOverSignIn('slack');
     const key = resolveApiToken('slack', cfg.tokenEnv);
     if (!key) throw slackAuthRequired(sourceId, cfg);
     api = slackApi({ token: key.token, userAgent: `gbrain/${VERSION} (+https://github.com/garrytan/gbrain)`, now, maxRequests: cfg.maxRequests });
@@ -139,6 +141,7 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
     if (e instanceof ConnectorRateLimitedError && e.retryAt) await recordRateLimit(engine, sourceId, e.retryAt);
     throw translate(sourceId, cfg, e);
   }
+  if (!deps.api) await connectorSignInWorked('slack');
   const resolved = slackConnectorAccount(account);
 
   const [source] = await engine.executeRaw<{ incarnation: string; local_path: string | null; config: Record<string, unknown> }>(
@@ -181,7 +184,8 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
     await writeConnectorDbCursor(engine, cursorKey, state, final ? { run_id: runId, finished_at: new Date(now()).toISOString(),
       counts: { added: summary.added, modified: summary.modified, deleted: summary.deleted, facts_retired: summary.factsRetired, failed: summary.failedFiles } } : undefined);
   };
-  const ctx: ConnectorPublishCtx = { engine, sourceId, managed, summary, label: 'Slack', tag: 'slack', record: cfg.record, dir: cfg.dir };
+  const ctx: ConnectorPublishCtx = { engine, sourceId, managed, summary, label: 'Slack', tag: 'slack', record: cfg.record, dir: cfg.dir,
+    owed: await connectorOwedFacts(engine, sourceId, managed, opts) };
   const handle = async (key: string, work: () => Promise<void>, slug: string | null): Promise<boolean> => {
     try { await work(); holds.succeed(key); return true; } catch (error) {
       if (runScoped(error)) throw error;
@@ -194,7 +198,7 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
   let listing: Map<string, SlackUser> | null = null;
   const ensureUsers = async (messages: SlackMessage[]) => {
     const ids = new Set<string>();
-    for (const m of messages) {
+    for (const m of messages.flatMap(message => [message, ...forwardedMessages(message)])) {
       if (m.user) ids.add(m.user);
       for (const match of (m.text ?? '').matchAll(MENTION_RE)) ids.add(match[1]!);
     }
@@ -240,6 +244,9 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
    * Slack no longer returns (a free plan's retention) is kept, never deleted. Days inside the window re-render as usual.
    */
   const makeChannelPrivate = async (channelId: string) => {
+    // A day hidden because Slack no longer has it can still be read and restored for 72 hours, so it takes the mark too.
+    if (!managed) await maintenanceTransaction(engine, tx => tx.executeRaw(`UPDATE pages SET frontmatter = COALESCE(frontmatter, '{}'::jsonb) || '{"visibility":"private"}'::jsonb
+      WHERE source_id=$1 AND deleted_at IS NOT NULL AND frontmatter->>'slack_channel_id'=$2 AND COALESCE(frontmatter->>'visibility','') <> 'private'`, [sourceId, channelId]));
     const rows = await engine.executeRaw<{ day: string }>(
       `SELECT DISTINCT frontmatter->>'date' AS day FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND frontmatter->>'slack_channel_id'=$2
         AND COALESCE(frontmatter->>'visibility','') <> 'private' AND frontmatter->>'date' IS NOT NULL ORDER BY 1`, [sourceId, channelId]);
@@ -248,9 +255,8 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
       const relPath = slackPagePath(channelId, day);
       const slug = slugifyPath(relPath);
       await handle(`${channelId}/${day}`, async () => {
-        const page = await engine.getPage(slug, { sourceId });
+        const page = await storedConnectorPage(engine, sourceId, slug, 'slack private re-stamp');
         if (!page) return;
-        assertInlineBody(page, 'slack private re-stamp');
         const markdown = serializePageToMarkdown(page, await engine.getTags(slug, { sourceId }), { frontmatterOverrides: { visibility: 'private' } });
         await publishConnectorPage(ctx, { relPath, markdown: connectorRender(markdown, { path: relPath, slack_channel_id: channelId }),
           commitMessage: `slack(${sourceId}): ${channelId} ${day} is private`, privateMessage: `slack(${sourceId}): ${channelId} ${day} is private; database only`,
@@ -346,6 +352,7 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
     if (error instanceof ConnectorRateLimitedError && error.retryAt) await recordRateLimit(engine, sourceId, error.retryAt);
     if (runScoped(error) && !(error as { name?: string }).name?.startsWith('Lock')) {
       try { state.item_holds = holds.holds.finish().state; await save(false); } catch { /* the original error is what the caller sees */ }
+      if (!(error instanceof ConnectorRunLimitError)) await afterStoppedConnectorRun(ctx, opts);
     }
     // The per-run request cap (T11) ends the run partial; the open windows resume next run.
     if (!(error instanceof ConnectorRunLimitError)) throw translate(sourceId, cfg, error);

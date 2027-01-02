@@ -15,9 +15,10 @@ import type { Page } from '../types.ts';
 import { hardenedGitStream, hardenedGitSync, HISTORY_LOG_OPTIONS, NulRecordSplitter } from '../hardened-git.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { exportBodyLedger, readExportPages, readExportWithdrawals, segmentedExportHead, segmentedExportMarkdown, type ExportSnapshot, type ExportWithdrawal } from '../export-snapshot.ts';
-import { parseMarkdown } from '../markdown.ts';
+import { classifyImportHold, parseMarkdown } from '../markdown.ts';
 import { isPrivacyDerivationPrivate, isPrivacyPrivatePage } from '../search/private-visibility.ts';
 import { alignWithStored } from './align-stored.ts';
+import { keepStoredFlushStart } from '../trim-body.ts';
 import { digest } from './digest.ts';
 import { isDeclaredReason, isNeverFiledDerivedPage, isPrivacyClass } from './git-declared.ts';
 import { classifyDrift } from './reconcile-additive.ts';
@@ -155,9 +156,11 @@ function canonicalFile(raw: Buffer, importPath: string, page: ExportSnapshot['pa
   if (!Buffer.from(text).equals(raw)) return { state: 'unparseable', reason: 'not_utf8' };
   const reading = reconcileFileReading(text, importPath, page);
   const parsed = parseMarkdown(reading.content, `${page.slug}.md`, { validate: true, expectedSlug: page.slug });
-  if (parsed.errors?.some(e => !['MISSING_OPEN', 'EMPTY_FRONTMATTER'].includes(e.code))) return { state: 'unparseable', reason: 'frontmatter' };
+  // What sync reads, such as `title: Re: lunch`, is no broken file.
+  if (classifyImportHold(parsed)?.code === 'invalid_frontmatter') return { state: 'unparseable', reason: 'frontmatter' };
   if (parsed.slug !== page.slug) return { state: 'differs', paths: ['/slug'] };
   alignWithStored(parsed, page, reading.inferred, retypeStamp);
+  keepStoredFlushStart(parsed, page);
   return { state: 'parsed', canonical: contentCanonical(parsed, parsed.tags) };
 }
 
@@ -330,7 +333,7 @@ const PATHSPEC_LIMIT = 32;
  * is the cheaper one; a path with CR or LF cannot be an LF-delimited stdin record. Either walks the whole scope instead.
  * Null when Git could not answer.
  */
-export async function readPathHistory(root: string, tip: string, scope: string, interest: ReadonlySet<string>, depth = EVIDENCE_DEPTH): Promise<Map<string, HistoryEntry[]> | null> {
+export async function readPathHistory(root: string, tip: string, scope: string, interest: ReadonlySet<string>, depth = EVIDENCE_DEPTH, timeoutMs = 600_000): Promise<Map<string, HistoryEntry[]> | null> {
   const history = new Map<string, HistoryEntry[]>();
   const under = scope ? `${scope}/` : '';
   const paths = [...interest].filter(path => path.startsWith(under) && path.length > under.length && !path.includes('\0'));
@@ -341,7 +344,7 @@ export async function readPathHistory(root: string, tip: string, scope: string, 
   let at = 0, seq = 0, raw: string | null = null;
   const result = await hardenedGitStream(root, ['log', ...HISTORY_LOG_OPTIONS, ...(stdin === undefined ? [] : ['--stdin']), '--end-of-options', tip, '--',
     ...(wholeScope && scope ? [`:(literal)${scope}`] : [])], {
-    stdin, timeoutMs: 600_000, onChunk: chunk => {
+    stdin, timeoutMs, onChunk: chunk => {
       for (const record of splitter.push(chunk)) {
         if (raw !== null) {
           const path = record.toString('utf8');

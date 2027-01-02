@@ -9,7 +9,8 @@
  * same row), delete them, and add them to the per-token tally
  * `mcp_request_log_rollup` (count, newest time, pruned_through). A failed
  * tally rolls its delete back, so lifetime totals (kept rows plus the tally)
- * stay exact. Audit rows (AUDIT_LOG_OPERATIONS) are never pruned. A NULL
+ * stay exact. Audit rows (AUDIT_LOG_OPERATIONS) are never pruned, but past the
+ * cutoff they lose the caller's address and app, which live as long as the log. A NULL
  * token_name counts under ''. The cutoff is fixed once per run.
  *
  * It runs in two places: the cycle purge phase (Postgres, and PGLite with no
@@ -26,6 +27,8 @@
  */
 import type { BrainEngine } from './engine.ts';
 import { AUDIT_LOG_OPERATIONS } from './mcp-usage.ts';
+import { CALLER_COLUMNS } from './request-caller.ts';
+import { isMissingSchemaObject } from './utils.ts';
 
 export const MCP_LOG_RETENTION_KEY = 'cycle.purge.mcp_request_log_retention_days';
 export const MCP_LOG_LAST_PRUNE_KEY = 'cycle.purge.mcp_request_log_last_prune';
@@ -97,13 +100,13 @@ WITH victims AS MATERIALIZED (
    FOR UPDATE SKIP LOCKED
 ), deleted AS (
   DELETE FROM mcp_request_log l USING victims v WHERE l.id = v.id
-  RETURNING l.token_name, l.created_at
+  RETURNING l.token_name, l.created_at, l.operation <> 'refused' AS let_in
 ), agg AS (
-  SELECT COALESCE(token_name, '') AS token_name, count(*)::bigint AS n, max(created_at) AS newest
+  SELECT COALESCE(token_name, '') AS token_name, count(*) FILTER (WHERE let_in)::bigint AS n, max(created_at) FILTER (WHERE let_in) AS used, max(created_at) AS newest
     FROM deleted GROUP BY 1
 ), tallied AS (
   INSERT INTO mcp_request_log_rollup AS r (token_name, requests, last_used_at, pruned_through)
-  SELECT token_name, n, newest, newest FROM agg
+  SELECT token_name, n, used, newest FROM agg
   ON CONFLICT (token_name) DO UPDATE SET
     requests = r.requests + EXCLUDED.requests,
     last_used_at = GREATEST(r.last_used_at, EXCLUDED.last_used_at),
@@ -111,6 +114,10 @@ WITH victims AS MATERIALIZED (
   RETURNING 1
 )
 SELECT (SELECT count(*) FROM deleted)::int AS deleted, (SELECT max(created_at) FROM deleted) AS newest, (SELECT count(*) FROM tallied)::int AS tallied`;
+
+const CLEAR_AUDIT_CALLERS_SQL = `
+UPDATE mcp_request_log SET client_address = NULL, client_address_kind = NULL, client_app = NULL
+ WHERE created_at < $1::timestamptz AND operation = ANY($2::text[]) AND (client_address IS NOT NULL OR client_app IS NOT NULL)`;
 
 /** Prune rows older than `days` in bounded batches. Throws on a database error (each batch's statement rolls back whole). */
 export async function pruneMcpRequestLog(engine: BrainEngine, days: number, opts: McpLogPruneOpts = {}): Promise<McpLogPruneResult> {
@@ -132,7 +139,12 @@ export async function pruneMcpRequestLog(engine: BrainEngine, days: number, opts
     deleted += n;
     const batchNewest = n > 0 && row?.newest ? iso(row.newest) : null;
     if (batchNewest !== null && (newest === null || batchNewest > newest)) newest = batchNewest;
-    if (n < batchSize) return { deleted, capped: false, skipped: null, pruned_through: newest };
+    if (n < batchSize) {
+      try { await engine.executeRaw(CLEAR_AUDIT_CALLERS_SQL, [cutoffIso, audit]); } catch (error) { // capability-refusal-ok: rethrown, like all but a database from before v369
+        if (!isMissingSchemaObject(error, 'column', CALLER_COLUMNS)) throw error;
+      }
+      return { deleted, capped: false, skipped: null, pruned_through: newest };
+    }
     if (opts.budgetMs !== undefined && Date.now() - started >= opts.budgetMs) break;
     if (opts.yieldBetweenBatches) await new Promise<void>((resolve) => setImmediate(resolve));
   }
@@ -168,7 +180,7 @@ export async function runMcpLogRetention(engine: BrainEngine, opts: McpLogPruneO
  */
 export async function lifetimeUsage(engine: BrainEngine, tokenNames: string[]): Promise<Map<string, { requests: number; last_used_at: string | null }>> {
   if (tokenNames.length === 0) return new Map();
-  const kept = `SELECT token_name, count(*)::bigint AS n, max(created_at) AS newest FROM mcp_request_log WHERE token_name = ANY($1::text[]) GROUP BY token_name`;
+  const kept = `SELECT token_name, count(*)::bigint AS n, max(created_at) AS newest FROM mcp_request_log WHERE token_name = ANY($1::text[]) AND operation <> 'refused' GROUP BY token_name`;
   const rows = await engine.executeRaw<{ token_name: string; requests: string | number; last_used_at: unknown }>(
     (await rollupTablePresent(engine))
       ? `SELECT token_name, sum(n)::bigint AS requests, max(newest) AS last_used_at FROM (

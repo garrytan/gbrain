@@ -8,7 +8,6 @@ Two production engines ship today, plus a third experimental engine that stays o
 
 - **`PGLiteEngine` (`kind: 'pglite'`)** — embedded Postgres via WASM (`@electric-sql/pglite`), the zero-config keyless default. No server, no Docker, no account.
 - **`PostgresEngine` (`kind: 'postgres'`)** — Supabase or self-hosted Postgres + `pgvector`, for large brains (10K+ pages or >200K chunks) and multi-user concurrency.
-- **`RustEngine` (`kind: 'rust'`)** — experimental native store, off by default ([status](../internal/docs/designs/rust-engine/status.md), [internals and shadow mode](reference/engines-internals.md#the-rust-engine-shell)).
 
 | Need | Recommended engine |
 |---|---|
@@ -16,7 +15,6 @@ Two production engines ship today, plus a third experimental engine that stays o
 | Local single-user brain (< 200K chunks) | `PGLiteEngine` |
 | Large brain (10K+ pages, > 200K chunks) | `PostgresEngine` + Supabase or self-hosted |
 | Multi-user / team access, RLS, concurrent writes | `PostgresEngine` |
-| Testing experimental Rust parity (opt-in) | `RustEngine` via [shadow mode](reference/engines-internals.md#rust-engine-shadow-mode) |
 
 Move between v1 production engines with `gbrain migrate --to postgres` ([walkthrough](guides/move-to-postgres.md)) or `gbrain migrate --to pglite` (history-free brains only).
 
@@ -24,25 +22,24 @@ Move between v1 production engines with `gbrain migrate --to postgres` ([walkthr
 
 PGLite (local default) and PostgreSQL + `pgvector` remain GBrain v1's live, supported production engines today with zero behavior or default changes. Looking ahead, **GBrain v2 targets one native Rust engine everywhere** (`local`, `server`, and `hosted` — one local executable and owner-controlled directory for local users) with a single transactional authority and strictly disposable, rebuildable indexes, retiring **both** PostgreSQL and PGLite once independent evidence bars are satisfied.
 
-During the transition, PostgreSQL and PGLite stay supported strictly for **comparison, migration, and rollback** with explicit exit conditions — permanent three-engine parity is not the destination. **Zero (`0`) components are authorized for deletion today.** Every migration review must explicitly answer **"What existing complexity does this allow us to permanently delete?"**, counting complexity removed only when operational burden is demonstrably eliminated without being recreated elsewhere (`0` deletion credit for database responsibilities transferred into Rust: WAL/crash recovery, transactional locking/concurrency, backup/restore `fsync` hygiene, and hosted replication/HA — hosted replication and HA remain open prerequisites before retiring PostgreSQL). See the [Rust Engine Roadmap](architecture/rust-roadmap.md#reconciled-transitional-retirement-inventory) for the full reconciled transitional retirement inventory and the seven independent evidence bars required before retirement.
+During the transition, PostgreSQL and PGLite stay supported strictly for **comparison, migration, and rollback** with explicit exit conditions — permanent multi-engine parity is not the destination. **Zero (`0`) components are authorized for deletion today.** Every migration review must explicitly answer **"What existing complexity does this allow us to permanently delete?"**, counting complexity removed only when operational burden is demonstrably eliminated without being recreated elsewhere (`0` deletion credit for database responsibilities transferred into Rust: WAL/crash recovery, transactional locking/concurrency, backup/restore `fsync` hygiene, and hosted replication/HA — hosted replication and HA remain open prerequisites before retiring PostgreSQL). See the [Rust Engine Roadmap](architecture/rust-roadmap.md#reconciled-transitional-retirement-inventory) for the full reconciled transitional retirement inventory and the seven independent evidence bars required before retirement.
 
 ## Capability matrix
 
-| Capability | `PGLiteEngine` (default) | `PostgresEngine` | `RustEngine` (experimental, off by default) |
-|---|---|---|---|
-| Setup | `gbrain init --pglite` (keyless) | Connection URL (Supabase / Docker / local) | Hand-edited config + native addon |
-| Full-text & fuzzy search | `tsvector` + `ts_rank`, `pg_trgm` | Same SQL | Rust port of `ts_rank` / trigram |
-| Vector search | `pgvector` HNSW (up to ~250K chunks) | `pgvector` HNSW (no WASM ceiling) | Exact cosine scan |
-| Graph traversal | Recursive CTE (BFS) | Same SQL | Native graph queries |
-| Concurrency | Single process (kernel lock) | Pooled multi-process + RLS | Single owner process + Unix socket clients |
-| Largest page | 128 MiB (segmented) | 256 MiB (segmented) | See [status](../internal/docs/designs/rust-engine/status.md) |
-| Raw SQL / migrations | Full | Full | Refuses `raw_sql` (`engine_capability_missing`) |
+| Capability | `PGLiteEngine` (default) | `PostgresEngine` |
+|---|---|---|
+| Setup | `gbrain init --pglite` (keyless) | Connection URL (Supabase / Docker / local) |
+| Full-text & fuzzy search | `tsvector` + `ts_rank`, `pg_trgm` | Same SQL |
+| Vector search | `pgvector` HNSW (up to ~250K chunks) | `pgvector` HNSW (no WASM ceiling) |
+| Graph traversal | Recursive CTE (BFS) | Same SQL |
+| Concurrency | Single process (kernel lock) | Pooled multi-process + RLS |
+| Largest page | 128 MiB (segmented) | 256 MiB (segmented) |
 
 ## The interface
 
 **The single source of truth is `export interface BrainEngine` in `src/core/engine.ts`.** Read the interface directly rather than any prose copy; `test/e2e/engine-parity.test.ts` and `test/pglite-engine.test.ts` verify parity across engines.
 
-- **Lifecycle + identity** — `connect` / `disconnect` / `reconnect`, `initSchema`, `transaction`, `withReservedConnection`, and the `kind` discriminator (`'pglite' | 'postgres' | 'rust'`, where `'rust'` is the experimental off-by-default Rust engine) for the rare engine-specific branch.
+- **Lifecycle + identity** — `connect` / `disconnect` / `reconnect`, `initSchema`, `transaction`, `withReservedConnection`, and the `kind` discriminator (`'pglite' | 'postgres'`) for the rare engine-specific branch.
 - **Core domains** — pages CRUD (slug-based API, never database IDs), keyword/vector/takes search, chunks & embeddings, typed graph links & traversals, tags/timeline/versions, takes/facts/eval/salience, stats/health/config/migrations.
 - **Shared SQL layer** — both SQL engines delegate migrated domains to `src/core/engine-sql/<domain>.ts` ([storage domains and engine-sql](reference/engines-internals.md#storage-domains-and-engine-sql)).
 
@@ -78,11 +75,16 @@ On Windows, a PGLite brain with history returns `graduation_unsupported_platform
 
 **Recovery ladder:**
 
-1. **Auto-repair (default):** `PGLiteEngine.connect()` backs up `pg_wal/` and `pg_control` to `<dataDir>.wal-repair-backup-<ts>/` (last 3 retained), resets the WAL in place, and retries once. Afterwards run `gbrain reindex --vectors` and `gbrain doctor`. Kill switch: `GBRAIN_PGLITE_WAL_REPAIR=off`; cooldown: `GBRAIN_PGLITE_WAL_REPAIR_COOLDOWN_SECONDS` (default 3600).
-2. **Manual repair:** `gbrain pglite-repair --dry-run` (read-only), then `gbrain pglite-repair --yes` (refuses if another gbrain process holds the brain).
+1. **Auto-repair (default):** `PGLiteEngine.connect()` copies the whole brain folder to `<dataDir>.wal-repair-backup-<ts>/` (last 3 kept; on macOS and other file systems that clone, a copy takes almost no space), resets the WAL in place, and retries once. Then it rebuilds every index but the vector ones from the rows, moves the id counters past the stored ids, and reads every row once: what can't be read is named and stays as it is. Without room for the copy it changes nothing and says so. If the command is cut short, the next one goes on from there. Afterwards run `gbrain reindex --vectors` and `gbrain doctor`. Kill switch: `GBRAIN_PGLITE_WAL_REPAIR=off`; cooldown: `GBRAIN_PGLITE_WAL_REPAIR_COOLDOWN_SECONDS` (default 3600).
+2. **Manual repair:** `gbrain pglite-repair --dry-run` (read-only), then `gbrain pglite-repair --yes` (refuses if another gbrain process holds the brain). The next command that opens the brain rebuilds the indexes. To undo it, stop gbrain, move the brain folder aside and move the backup folder to its place.
 3. **Restore a backup** if you have an archive from `gbrain backup create`: `gbrain backup restore <archive> --into <new folder>`.
 4. **Start over (catalog corruption / 58P01 without a backup):** `gbrain reinit-pglite` moves the brain to `brain.pglite.bak`, never deletes it, and creates an empty one. It imports nothing: it lists the note folders it could still find, says what may come back when you add them (pages you purged, files your old rules kept out), prints the next commands and a way back, and exits 1. A brain that can still be read is left alone; use `gbrain migrate embeddings` to change its model or width.
 5. **Switch to Postgres:** `gbrain init --supabase` or self-hosted Postgres (below). `gbrain doctor` (`pglite_data_dir`) flags recurring repairs so you know when to switch.
+
+<a id="native-lock-addon-refused"></a>
+### When the operating system refuses the writer-lock addon
+
+PGLite keeps to one writer with a small native addon (`native/locks/prebuilds/`). Windows 11 with Smart App Control or another Application Control policy may refuse to load it (`ERR_DLOPEN_FAILED`). Reinstalling the same version brings the same file, which is refused again. What helps: run GBrain in WSL2, or allow the file in your policy. A Postgres brain opens without this lock, but `gbrain export`, `gbrain git commit-push` and shared skills still use it.
 
 <a id="pglite-live-serve"></a>
 ### PGLite while `gbrain serve` runs (`pglite_busy` reason `live_serve`)
@@ -96,6 +98,10 @@ Only one process opens a PGLite brain at a time. While `gbrain serve` (stdio or 
 A server that is shutting down (its agent session ended, or it got a signal) writes a closing hint next to its lock, and a PGLite open waits up to 6 s for it to exit instead of refusing at once; a server that is not closing still refuses immediately. `gbrain transcripts archive run` also retries `live_serve` for up to 15 s (`GBRAIN_SERVE_TEARDOWN_WAIT_MS`, at most 60000; `0`, `--no-retry-connect` or `GBRAIN_NO_RETRY_CONNECT=1` turns the wait off), so archiving right after a session waits for that session's server to finish closing.
 
 <a id="legacy-pglite-lock"></a>
+### One PGLite brain in a container and on its host (`pglite_busy`)
+
+The kernel lock is a file beside the data directory. A container that mounts only the data directory has its own copy of that file, and the lock does not reach virtual machines or other computers on a shared folder. Each open therefore also checks the owner's record inside the data directory. If that owner reported within the last 90 seconds and gbrain cannot prove it has stopped, the open is refused with `pglite_busy`. Close the other session and retry. After a crash or power loss the brain opens again at most 90 seconds after the last report. Report times come from the file system that holds the brain, so clocks that differ do not matter. A computer that slept with the brain open for longer than that defeats this check. Use Postgres when several machines or containers need the brain at the same time.
+
 ### Legacy PGLite lock (`pglite_busy` reason `legacy_owner_unverified`)
 
 Current gbrain uses the sibling kernel lock `<data-dir>.gbrain-owner.lock`. An old `<data-dir>/.gbrain-lock/` folder is cleaned up automatically only when the recorded PID is proven dead in this namespace since boot; otherwise open refuses with `pglite_busy` (`reason: legacy_owner_unverified`, exit 3):
@@ -150,7 +156,7 @@ At 1,024 dimensions, the chunk HNSW index uses ~7.6 GiB per million chunks (`m=1
 
 <a id="vector-index-prewarm"></a>
 
-After a Postgres restart or cache eviction, cold HNSW walks can add 1.2–2.7 s per unseen query. `gbrain embeddings prewarm` loads every HNSW index into `shared_buffers` via `pg_prewarm` (opt-in, brain host only; requires total index size <= half of `shared_buffers`):
+After a Postgres restart or cache eviction, cold HNSW walks can add 1.2–2.7 s per unseen query. `gbrain embeddings prewarm` loads every HNSW index into `shared_buffers` via `pg_prewarm` (opt-in, brain host only; requires total index size <= half of `shared_buffers`; when they are larger and the [fast search index](#vector-bits-index) exists, it loads only that one):
 
 | Command | Does |
 |---|---|
@@ -159,6 +165,26 @@ After a Postgres restart or cache eviction, cold HNSW walks can add 1.2–2.7 s 
 | `gbrain config set serve.vector_prewarm true` | Prewarms in the background at each `gbrain serve` start |
 
 Refusals: `vector_prewarm_wont_fit` (raise `shared_buffers` to >= 2x index size), `vector_prewarm_extension_missing` (`CREATE EXTENSION IF NOT EXISTS pg_prewarm;`), and `vector_prewarm_unsupported_engine` (PGLite).
+
+### Fast search index for large brains
+
+<a id="vector-bits-index"></a>
+
+A vector search reads the index blocks near its question. The full index holds whole vectors, about 7 KB per passage at 1,024 dimensions. Once it is larger than Postgres' memory, a new question reads thousands of blocks from disk, and one limited by `--since`, `--type` or a small source many more, because it passes every passage the limit drops. On such a brain GBrain builds a second, small index, `idx_chunks_embedding_bits`: one bit per number of each vector, about a twentieth of the full index, so it stays in memory. A search limited by date or type, or to sources with less than half of the brain, takes the nearest passages from it, six for each one it needs, and scores those with the whole vectors, so scores and order stay the canonical ones. Every access rule is tested in the same statement as before. A search over the whole brain stays on the full index: scoring the candidates would read about as many blocks.
+
+- **When:** by itself, on Postgres with pgvector 0.8 or newer, up to 2,000 dimensions, from 375,000 passages, when the full index is larger than half of `shared_buffers`. Below that size a search with a date or type limit needs no index first, so only a build you start yourself makes one, and it serves searches of a small source. Smaller brains and PGLite change nothing.
+- **How:** `CREATE INDEX CONCURRENTLY` in one process, started by autopilot, `gbrain maintain --unattended` or `gbrain maintain --safe`. Searches and saves go on. About 400 MB and 5 to 10 minutes per million passages at 1,024 dimensions. It needs 2.5 times its size in free disk; where free disk can't be read (managed databases) it goes ahead if that is at most a tenth of the database's size.
+- **Until it is complete,** and whenever it is missing, broken or turned off, searches use the full index. A build that ended early is dropped and built again, three times at most. Postgres finishes a build whose GBrain process ended.
+- **`gbrain doctor`** says under `vector_plan` whether it is ready and how often searches walked it, whether it is being built, or why not.
+
+| Command | Does |
+|---|---|
+| `gbrain embeddings bits status [--json]` | Says whether it is ready, how far a build is, its size, and how many index walks used it and when (read-only) |
+| `gbrain embeddings bits build [--dry-run]` | Builds it now, on a brain of any size, waits, and turns its use back on if it was off; `--dry-run` gives size and time only |
+| `gbrain config set search.vector_bits_index false` | Stops its use within a minute and its build at once; `true` or unset turns it back on |
+| `gbrain embeddings bits drop` | Turns it off, waits until no search uses it, and removes it |
+
+A build needs a direct Postgres connection; behind a transaction pooler set `GBRAIN_DIRECT_DATABASE_URL`.
 
 ### Halfvec expression index (resource-gated default on for Postgres)
 
@@ -190,9 +216,9 @@ Two engine-free commands diagnose and fix connectivity even while the database i
 
 Reports effective vs configured engine, `db_url_source`, redacted URLs, cwd-`.env` shadow notes, and (on Postgres) pooler/prepared-statement resolution. `--probe` runs one bounded `SELECT 1` (lock-aware on PGLite: reports `locked_by_serve` instead of hanging), checks that a configured direct route reaches the same Postgres database (`direct_database_mismatch`, exit 1), and prints `brain_ref` (16-char one-way persistence digest).
 
-### `gbrain db-repair [--yes] [--apply-rewrites] [--json] [--force] [--undo-last-rewrite] [--dry-run]`
+### `gbrain db-repair [--dry-run | --yes [--apply-rewrites | --undo-last-rewrite] [--force]] [--json]`
 
-Diagnose-only by default (redirects PGLite brains to `gbrain pglite-repair`). Runs a single probe connection, keeps redacted receipts in `~/.gbrain/db-repair-receipts.jsonl` (doctor `db_repair_recurrence` flags 3+ same-reason repairs in 7 days), and stores the previous URL in 0600 `~/.gbrain/db-repair-undo.json`:
+Diagnose-only by default (`--dry-run` says so explicitly and is refused with `--yes`; PGLite brains are redirected to `gbrain pglite-repair`). Runs a single probe connection, keeps redacted receipts in `~/.gbrain/db-repair-receipts.jsonl` (doctor `db_repair_recurrence` flags 3+ same-reason repairs in 7 days), and stores the previous URL in 0600 `~/.gbrain/db-repair-undo.json`:
 
 | Tier | Actions | Applied when |
 |---|---|---|
@@ -247,9 +273,21 @@ long-running processes * GBRAIN_POOL_SIZE
 
 Use `GBRAIN_MAX_CONNECTIONS` to cap sync worker fan-out, `GBRAIN_POOL_IDLE_TIMEOUT_S` to override the 20 s idle connection timeout (`0` disables idle closing; default `20` preserves idle pool drain and scale-to-zero), and `GBRAIN_POOL_MAX_LIFETIME_S` to override connection max lifetime. For direct-pool sizing by command and all 15 Postgres pool/transaction diagnostic codes, see [Direct pool sizing and transaction diagnostics](reference/engines-internals.md#direct-pool-sizing-and-transaction-diagnostics).
 
+<a id="the-rust-engine-shell"></a><a id="what-a-rust-brain-serves-now"></a><a id="rust-engine-shadow-mode"></a><a id="shadow-reseed"></a>
+
+## The first Rust engine is retired
+
+GBrain had an experimental first Rust engine (`"engine": "rust"`, a native addon, and a shadow mode that compared it with your real brain). It was off by default and is gone: v0.60.881.0 is the last release that carries it, and its source is kept under the tag [`archive/legacy-rust-engine`](https://github.com/garrytan/gbrain/tree/archive/legacy-rust-engine).
+
+- **A config that still names it** makes every command refuse with [`rust_engine_retired`](guides/error-codes.md) before it opens, creates or changes anything. The brain's files stay as they are.
+- **To get a brain made on it out**, follow [Recover an old Rust brain](guides/recover-old-rust-brain.md). The script reads the store or a backup of it without the old release.
+- **If shadow mode was ever on**, your PostgreSQL or PGLite brain is still the real one and keeps working. `gbrain doctor` names what shadow mode left behind; `gbrain engine shadow stop` removes its database triggers and tables, and `gbrain engine shadow stop --delete` also removes its folder on this machine.
+
+The next Rust engine is developed separately in [`rust-next/`](../rust-next/README.md) ([roadmap](architecture/rust-roadmap.md)). It is a choice on Mac and Linux: [what it does, and how to switch and go back](guides/rust-engine.md). To try it on your own Postgres brain, [copy it](guides/copy-to-rust-engine.md). A copy isn't a move: what you change in it stays in it. To go on with the new engine, and return with all you saved, [move the brain](guides/move-to-rust-engine.md).
+
 ## Internals and contributor reference
 
-Deep contributor documentation, verbatim Postgres RLS SQL recipes, pool/transaction diagnostics, and experimental Rust engine internals live in **[Engine internals and operator reference](reference/engines-internals.md)**:
+Deep contributor documentation, verbatim Postgres RLS SQL recipes, and pool/transaction diagnostics live in **[Engine internals and operator reference](reference/engines-internals.md)**:
 
 | Topic / anchor | Summary | Reference section |
 |---|---|---|
@@ -259,6 +297,4 @@ Deep contributor documentation, verbatim Postgres RLS SQL recipes, pool/transact
 | <a id="canonical-schema-sources"></a>Canonical schema sources | `src/schema.sql`, TS fragments, `build:schema`, bootstrap forward-refs | [Canonical schema sources](reference/engines-internals.md#canonical-schema-sources) |
 | <a id="direct-pool-by-command"></a><a id="serve-boot-timeout"></a><a id="pool-and-transaction-diagnostics"></a><a id="pg-connection-poisoned"></a><a id="schema-lock-blocked"></a><a id="pg-connection-stuck"></a><a id="pg-connection-desync"></a><a id="pg-connection-recovery-failed"></a><a id="pg-statement-build-failed"></a><a id="pg-pool-stalled"></a><a id="serve-deep-health"></a><a id="serve-unhealthy-exit"></a><a id="backfill-rollback-failed"></a><a id="backfill-commit-indeterminate"></a><a id="backfill-skipped-rows"></a><a id="persistence-consumer-log"></a><a id="persistence-claim-phase"></a>Pool & transaction diagnostics | Direct pool limits, serve health/timeouts, `pg_connection_*`, backfill & consumer logs | [Direct pool sizing and transaction diagnostics](reference/engines-internals.md#direct-pool-sizing-and-transaction-diagnostics) |
 | <a id="jsonb-writes-never-double-encode"></a>JSONB writes | Never double-encode JSONB across PGLite and Postgres | [JSONB writes](reference/engines-internals.md#jsonb-writes-never-double-encode) |
-| <a id="the-rust-engine-shell"></a><a id="what-a-rust-brain-serves-now"></a>Rust engine shell | Experimental `kind: 'rust'` engine, capabilities, single-owner socket model | [The Rust engine shell](reference/engines-internals.md#the-rust-engine-shell) |
-| <a id="rust-engine-shadow-mode"></a><a id="shadow-reseed"></a>Rust shadow mode & reseed | Off-by-default shadow mirroring, write comparisons, reconcile, reseed | [Rust engine shadow mode](reference/engines-internals.md#rust-engine-shadow-mode) |
 | <a id="adding-a-new-engine"></a><a id="what-you-dont-need-to-touch"></a><a id="what-you-do-need-to-implement"></a><a id="future-engine-ideas"></a>Adding a new engine | Contributor checklist for new `BrainEngine` implementations and future engine ideas | [Adding a new engine](reference/engines-internals.md#adding-a-new-engine) |

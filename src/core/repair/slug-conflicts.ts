@@ -48,13 +48,13 @@
  * slugs, codes and amounts only.
  */
 import { execFileSync } from '../spawn.ts';
-import { existsSync, lstatSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { OperationError, type OperationContext } from '../ops/contract.ts';
 import { trustedCliRequired } from '../ops/op-fix.ts';
 import { shellQuote, type Action } from '../agent-output.ts';
-import { autoFixFrontmatter, createFrontmatterBackup, makeFrontmatterBackupRunId } from '../brain-writer.ts';
+import { autoFixFrontmatter, createFrontmatterBackup, lineDiff, makeFrontmatterBackupRunId } from '../brain-writer.ts';
 import { classifyImportHold, coerceFrontmatterString, parseMarkdown, parseMarkdownHead, serializePageToMarkdown } from '../markdown.ts';
 import { MAX_FILE_SIZE, type ImportScreenResult } from '../import-screen.ts';
 import { importFromFile } from '../import-file.ts';
@@ -65,6 +65,7 @@ import { loadPricingOverrides } from '../budget/budget-tracker.ts';
 import { dailyLedger, FENCE_REPAIR_LEDGER, nextUtcMidnight } from '../budget/daily-ledger.ts';
 import { pricingSetCommand } from '../budget/no-pricing.ts';
 import type { CapSource } from '../consent.ts';
+import { writePageFileDirect } from '../replace-file.ts';
 import { sha256 } from '../persistence/digest.ts';
 import { loadApprovedSet, previewChangedError, previewHash, retireAfterLastItem, saveApprovedSet } from '../persistence/preview-approval.ts';
 import { clearGitHold, readGitHold, readGitSourceHolds, recordContentHoldRepair, recordHoldAttempt, type ContentHoldRepairState, type GitHoldRecord } from '../persistence/sync-holds.ts';
@@ -83,7 +84,6 @@ import { CONTENT_REPAIR_MEASURED_MODELS } from '../content-repair/measured.ts';
 import { CONTENT_REPAIR_ACTOR, CONTENT_REPAIR_HOLD_CODE, contentRepairCommitSubject, contentRepairTrailer, type ContentRepairReceipt } from '../content-repair/receipt.ts';
 import { contentPreviewArgv } from '../content-repair/hold-fix.ts';
 import { CONTENT_REPAIR_LANE_VERSION, contentRepairLaneCurrent } from '../persistence/sync-fault-class.ts';
-import { lineDiff } from './frontmatter.ts';
 import { repairRequestId, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairListing, type RepairPlan, type RepairPlanOptions, type RepairResult, type RepairScope } from './core.ts';
 import { gitChildEnv } from '../git-env.ts';
 import { commitPushCommand } from '../git/commit-push.ts';
@@ -678,10 +678,10 @@ async function write(ctx: OperationContext, src: FenceSource, cand: Candidate, a
   if (sha256(readFileSync(abs)) !== cand.before) return { applied: false, outcome: 'skipped', reason: 'changed_since_read', detail: { ...detail, message: `${cand.path} changed after the repair read it, so nothing was written.` }, ...spend };
   const edits = after !== cand.content;
   const backup = edits ? createFrontmatterBackup(abs, { sourcePath: root, backupRoot: gbrainPath('backups', 'content-repair', makeFrontmatterBackupRunId()) }) : null;
-  if (edits) writeFileSync(abs, after);
+  if (edits) writePageFileDirect(abs, after, cand.before);
   const imported = await importFromFile(engine, abs, cand.sourcePath, { sourceId: src.id, noEmbed: !opts.embed });
   if (imported.status === 'error' || imported.refusal) {
-    if (edits) writeFileSync(abs, cand.content);
+    if (edits) writePageFileDirect(abs, cand.content, sha256(after));
     return refused(imported.refusal?.code ?? 'error', edits ? 'so the file was restored from its backup' : 'so the hold stays', 'still_invalid');
   }
   const holdCleared = cand.hold ? await kept(await clearGitHold(engine, { sourceId: src.id, incarnation: src.incarnation, path: cand.path, observedAt: observedAt ?? new Date().toISOString() })) : false;

@@ -10,6 +10,7 @@ import { dumpFrontmatterYaml } from '../data-frontmatter.ts';
 import { neutralizeOutsideText } from '../outside-content.ts';
 import { BUILTIN_PATTERNS } from '../conversation-parser/builtins.ts';
 import { looksLikeBlockConversation } from '../conversation-parser/normalize-block.ts';
+import { timelineSentinelKind } from '../markdown.ts';
 import { slackDayKey } from '../slack/render.ts';
 import type { ChatMessage, MessageApp } from './types.ts';
 
@@ -39,18 +40,21 @@ export const parsedName = (label: string): string => label.normalize('NFKD').rep
 
 /** The end of a sender's ID that tells two people of one name apart. */
 const senderTail = (sender: string) => (sender.split(/[@:]/)[0] || sender).slice(-4);
+/** A name with the end of its ID: for everyone the owner hasn't saved, since anyone can call himself anything. */
+export const nameWithTail = (name: string, id: string): string => `${name} ·${senderTail(id)}`;
 
 /**
- * The speaker of a message. `ambiguous` holds the names (`speakerLabelOf`) more than one person of the chat uses, and a stranger may call
- * himself `Me`: both get the end of their ID, so no two people ever share a label.
+ * The speaker of a message. Only a name the owner saved stands alone. What a person calls himself gets the end of his ID,
+ * as do the names more than one person of the chat uses (`ambiguous`, by `speakerLabelOf`) and a contact saved as `Me`, so
+ * no two people ever share a label.
  */
-export function speakerOf(message: ChatMessage, ambiguous: ReadonlySet<string> = new Set()): string {
+export function speakerOf(message: Pick<ChatMessage, 'direction' | 'sender' | 'senderName' | 'senderSaved'>, ambiguous: ReadonlySet<string> = new Set()): string {
   if (message.direction === 'out') return OWNER_SPEAKER;
   const name = message.senderName ? speakerName(message.senderName) : '';
   const tail = message.sender ? speakerName(senderTail(message.sender)) || 'other' : '';
   if (!name) return tail ? `Unknown ·${tail}` : 'Unknown';
   const parsed = parsedName(name);
-  return tail && (ambiguous.has(parsed) || parsed === OWNER_SPEAKER.toLowerCase()) ? `${name} ·${tail}` : name;
+  return tail && (!message.senderSaved || ambiguous.has(parsed) || parsed === OWNER_SPEAKER.toLowerCase()) ? `${name} ·${tail}` : name;
 }
 
 /** What a name counts as, for finding the names two people of a chat share. */
@@ -62,12 +66,20 @@ function changeNote(message: ChatMessage, timezone: string): string {
   return message.change.kind === 'edited' ? `_(changed${when} to)_ ` : `_(deleted${when} in the app; its text stays here)_`;
 }
 
+/** Which message a reply or a reaction is about; its text isn't repeated. */
+function answerNote({ answers }: ChatMessage, timezone: string, ambiguous: ReadonlySet<string> | undefined, sentAt: (key: string) => string | null): string {
+  if (!answers) return '';
+  const at = answers.keys.reduce<string | null>((found, key) => found ?? sentAt(key), null);
+  const by = answers.by ? speakerOf({ direction: 'in', ...answers.by }, ambiguous) : OWNER_SPEAKER;
+  return `_(to ${at ? `the message of ${by}, ${wallClock(at, timezone)}` : `an earlier message of ${by}`})_ `;
+}
+
 /** Whether the conversation parser would take this line for the start of somebody's message. */
 const startsMessage = (line: string): boolean => looksLikeBlockConversation(line) || BUILTIN_PATTERNS.some(p => [line, line.trimStart(), line.trim()].some(l => p.regex.test(l)));
 /** Keeps the spaces a message ends with: a page's own end is trimmed when it is saved. */
 const KEEP_END = '\u200b';
 
-export function messageLines(message: ChatMessage, timezone: string, ambiguous?: ReadonlySet<string>): string {
+export function messageLines(message: ChatMessage, timezone: string, ambiguous?: ReadonlySet<string>, sentAt: (key: string) => string | null = () => null): string {
   // Every space and blank line stays: after 30 days the page is the only copy, and code or a poem lives by them.
   const body = neutralizeOutsideText(message.text ?? '');
   const lines = body ? body.split('\n') : [];
@@ -75,7 +87,32 @@ export function messageLines(message: ChatMessage, timezone: string, ambiguous?:
   if (!lines.length && message.change?.kind !== 'deleted') lines.push('_(no text)_');
   for (let i = 1; i < lines.length; i++) if (startsMessage(lines[i]!)) lines[i] = lines[i]!.replace(/^\s*/, space => `${space}\\`);
   const text = lines.join('\n');
-  return `**${speakerOf(message, ambiguous)}** (${wallClock(message.sentAt, timezone)}): ${changeNote(message, timezone)}${text}${/\s$/.test(text) ? KEEP_END : ''}`;
+  return `**${speakerOf(message, ambiguous)}** (${wallClock(message.sentAt, timezone)}): ${changeNote(message, timezone)}${answerNote(message, timezone, ambiguous, sentAt)}${text}${/\s$/.test(text) ? KEEP_END : ''}`;
+}
+
+/** The start of a message as `messageLines` writes it; no line inside a message reads like one. */
+const MESSAGE_START = /^\*\*(.+?)\*\* \((\d{4}-\d\d-\d\d \d{1,2}:\d\d [AP]M)\): /;
+
+/** The messages on a page, each from its start to the next one's. */
+export function messageBlocks(page: string): string[] {
+  const blocks: string[] = [];
+  let block: string[] | null = null;
+  for (const line of page.split('\n')) {
+    if (MESSAGE_START.test(line)) { if (block) blocks.push(block.join('\n')); block = [line]; } else if (!block) continue; else if (timelineSentinelKind(line.trim())) break; else block.push(line);
+  }
+  if (block) blocks.push(block.join('\n'));
+  return blocks;
+}
+
+/**
+ * What is the same for one message on two renderings of it. In a chat of two it is the side it comes from, for the other
+ * one's name changes once the owner saves it; in a group a person goes by the end of his ID, or by his name without one.
+ * The note on what it answers has names too, so it doesn't count.
+ */
+export function sameMessage(block: string, group: boolean): string {
+  const [start, speaker, time] = MESSAGE_START.exec(block)!;
+  const who = speaker === OWNER_SPEAKER ? OWNER_SPEAKER : group ? / ·([^·]+)$/.exec(speaker!)?.[1] ?? speaker! : '';
+  return `${who}\u0000${time}\u0000${block.slice(start.length).replace(/^_\(to (?:the|an earlier) message of [^()\n]*\)_ /, '').replace(/[\s\u200b]+$/, '')}`;
 }
 
 export interface PageHead { app: MessageApp; key: string; day: string; timezone: string; name: string | null; group: boolean }

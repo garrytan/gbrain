@@ -97,6 +97,7 @@ export const SLUG_COLUMNS_EXEMPT: Readonly<Record<string, string>> = {
   'ingest_applied_captures.slug': REASON_HISTORY,
   'libraries.library_slug': REASON_LIBRARY,
   'library_session_taint.library_slug': REASON_LIBRARY,
+  'kept_pages.slug': 'The name a deleted page had when the nightly cleanup copied it for the owner. The copy also holds the page\'s number and the present name of the page that has its text, which updateSlug keeps current, so a purge still finds it.',
   'learning_items.subject_slug': 'The subject a learning item named when it was derived, read with its target id; a page rename (updateSlug) does not move it either.',
   'memory_proposals.slug': REASON_RECORD,
   'memory_proposals.to_slug': REASON_RECORD,

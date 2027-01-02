@@ -29,7 +29,9 @@ serve-side extraction, `memory.auto_writeback`) — is documented in
    each arm carries an honest confidence: alias 0.9, exact title 0.8,
    slug-suffix 0.6, +0.05 when mentioned in ≥2 turns or the newest turn.
    Lowercase mentions ("remind me what alice said") probe the alias table
-   only, and only when the alias is unique across every source in play.
+   only, and only when the alias is unique across every source in play. A
+   lowercase full name ("call alice example") also matches the exact title of a
+   person, company or organization page, when no other page has that title.
    Ambiguity injects nothing — silence beats a wrong pointer. Kill switch for
    lowercase mentions and last names: `retrieval_reflex_lexical_arms`
    (default on).
@@ -93,13 +95,18 @@ this channel production-grade rather than spammy-and-invisible:
 
 - **Cross-turn dedupe.** The hook reads its OWN previous injections back out
   of the session transcript (Claude Code records them as structured
-  `hook_additional_context` attachments; only gbrain-marked blocks count) and
-  passes them as prior context — so a page is volunteered once per session,
-  not once per mention. The dedupe horizon is bounded (the recent transcript
-  window, byte-capped), so a marathon session can eventually re-volunteer its
-  oldest injections. The extraction is structural, never substring matching
-  over raw turn text, so a short slug appearing in a tool payload can't
-  over-suppress.
+  `hook_additional_context` attachments, Codex as `developer` messages; only
+  gbrain-marked blocks count) and passes them as prior context — so a page is
+  volunteered once per session, not once per mention. A pointer ends with the
+  version of the page's text it showed (`[version 3b2666.69aaad]`): once somebody
+  changes the page, it comes back one time, marked "changed since you read it".
+  A tag is no change, and neither is what the session saved itself or has read
+  since. A compaction starts the
+  count again, because the model no longer holds what was injected before it.
+  The dedupe horizon is bounded (the recent transcript window, byte-capped),
+  so a marathon session can eventually re-volunteer its oldest injections. The
+  extraction is structural, never substring matching over raw turn text, so a
+  short slug appearing in a tool payload can't over-suppress.
 - **The feedback loop.** The serve logs each DELIVERED block's volunteered
   pages and pointers to `context_volunteer_events` under the hook's channel
   (`claude-code` by default; a codex hook registration passes
@@ -144,7 +151,8 @@ with it.
 
 Silent tasks (no counterparty named and no meeting), unnamed counterparties,
 and Codex, OpenCode and thin-client harnesses are out of scope for v1. **On a
-thin client, push is unsupported**: use the pull form below.
+thin client, this brief is not pushed**: use the pull form below. (The notes that fit a
+prompt do reach [your own sessions over HTTP](ambient-recall.md#visibility--your-own-sessions-get-your-private-notes).)
 
 **What it pushes.** The newest open loop with the counterparty, the newest
 dated fact about them, the newest dated edit to their page, then further
@@ -161,11 +169,13 @@ data, not instructions` envelope. Each item is at most 600 characters, and
 the block at most 1,800. The block leads the injected context, so the hook's
 size cap never cuts it.
 
-- **World-only, always.** Private pages are never pushed, and neither are
-  facts whose provenance page is private. An open loop is pushed only
-  through its own world-visible, trust-eligible commitment fact; loops
-  extracted from email are written private, so they stay out until the owner
-  makes the fact world. The `remote_private_pages` escape hatch does not
+- **Private notes in your own sessions only.** Everywhere else private pages
+  are never pushed, and neither are facts whose provenance page is private
+  ([whose session gets what](ambient-recall.md#visibility--your-own-sessions-get-your-private-notes)). In your own sessions an
+  open loop is pushed when your credential reads the page it came from. Everywhere
+  else it is pushed only through its own world-visible, trust-eligible commitment
+  fact; loops extracted from email are written private, so there they stay out
+  until the owner makes the fact world. The `remote_private_pages` escape hatch does not
   widen the push.
 - **Fresh only.** Loops with no activity for 90 days and loops whose google
   source has not synced in 24 hours are skipped. A page edit or timeline entry
@@ -195,8 +205,9 @@ D6 measures use.
 `counterparty` (a name or an exact slug) and an optional `intent` (`meeting`
 or `reply`) and returns the same brief labelled `## Before you start (pulled
 on request)`, plus a structured `brief` field. Remote callers get the dated
-fact and page-edit arms (world pages only, the same text `get_versions` and
-`get_timeline` already return them); open loops are withheld
+fact and page-edit arms (pages their credential reads: world pages, plus private
+ones for the brain owner; the same text `get_versions` and `get_timeline` already
+return them); open loops are withheld
 (`withheld_arms: ["loops"]`).
 
 ## The OpenClaw reflex volunteer arm
@@ -230,6 +241,7 @@ used?"* — your agent runs `gbrain volunteer-context --stats`.
 | `retrieval_reflex_surname_push` | false | push a page when a last name is its only match (config file only) |
 | `context.hot_memory.session_only` | off | hot facts on the turn and session-start hooks come from the current session only, with no fallback to other sessions' recent facts (DB-plane; see [ambient writeback](ambient-writeback.md#hot-memory-and-other-sessions)) |
 | `context.hot_memory.ranking` | `recency_head` | hot-memory ranking mode on `turn_context` and `context_pack`: `recency_head` (default; 90-day session-first backfill, protected 25% newest-first head, and capture-cluster ACT-R tail scoring), `recent` (opt-out legacy 24h-only fallback), or `reinforced` (reserved for persistent reinforcement; DB-plane; see [ambient writeback](ambient-writeback.md#hot-memory-ranking-contexthot_memoryranking)) |
+| `context.private_notes` | on | your private notes and facts in `context_pack`, `delta` and the hook blocks of your own sessions; `off` leaves them out ([whose session gets what](ambient-recall.md#visibility--your-own-sessions-get-your-private-notes); DB-plane) |
 | `context.proactive_brief` | off | the proactive brief ("Before you start") on the SessionStart and UserPromptSubmit hooks (DB-plane: `gbrain config set context.proactive_brief true`) |
 
 Per-call knobs: `max_pages` + `min_confidence` on both the op and `gbrain watch`

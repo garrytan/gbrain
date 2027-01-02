@@ -7,6 +7,7 @@
  * src/commands/doctor/registry.ts and src/core/doctor-categories.ts.
  */
 
+import { switchWord } from '../../../core/config-switches.ts';
 import { applyExtractAtomsNoPricing, readExtractAtomsNoPricing } from '../../../core/cycle/extract-atoms-cost-gate.ts';
 import { applyFactsReconcileBacklog, readFactsReconcileBacklog } from '../../../core/facts/reconcile-watermark.ts';
 import { managedPersistenceEnabled } from '../../../core/persistence/ownership.ts';
@@ -29,13 +30,13 @@ import {
 } from './search-eval.ts';
 import type { Check } from '../../doctor.ts';
 import { checkError, withSkippedSegmented } from '../check-fix.ts';
-import type { DoctorContext, DoctorEntry } from '../context.ts';
+import { entryChecks, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { scanDeadline } from '../budget.ts';
 import { localProbe } from '../local-probe.ts';
 
 async function runStubGuard(ctx: DoctorContext): Promise<Check[]> {
   const { engine, orphanRatioSourceId } = ctx;
-  const checks: Check[] = [];
+  const checks: Check[] = entryChecks(ctx);
 
   // 3b-tris. Stub-guard fire count (last 24h). The v0.34.5 stub guard in
   // fence-write.ts refuses to spawn unprefixed entity pages (bare `alice.md`
@@ -135,7 +136,7 @@ export const stubGuardEntry: DoctorEntry = {
 
 async function runExtractionBacklogs(ctx: DoctorContext): Promise<Check[]> {
   const { engine } = ctx;
-  const checks: Check[] = [];
+  const checks: Check[] = entryChecks(ctx);
   const want = (name: string) => (!ctx.only || ctx.only.has(name)) && (!ctx.priority || ctx.priority === 'all' || checkPriority(name) === ctx.priority);
 
   // 3d.05 Malformed-path pages. DB pages whose backing FILENAME contains
@@ -247,7 +248,7 @@ async function runExtractionBacklogs(ctx: DoctorContext): Promise<Check[]> {
           const remediation = makeRemediationStep({
             id: 'conversation_facts_backfill',
             job: 'extract-conversation-facts',
-            params: { sourceId: 'default', maxCostUsd: 5 },
+            params: { maxCostUsd: 5 },
             severity: 'medium',
             est_seconds: 600,
             est_usd_cost: 5,
@@ -371,7 +372,7 @@ async function runExtractionBacklogs(ctx: DoctorContext): Promise<Check[]> {
       } catch { /* DB unavailable → file plane only */ }
       const { loadConfig } = await import('../../../core/config.ts');
       const fileVal = (loadConfig() as any)?.autopilot?.conversation_parser_probe?.enabled;
-      const flagOn = dbVal != null ? dbVal === 'true' : fileVal === true;
+      const flagOn = dbVal != null ? switchWord('autopilot.conversation_parser_probe.enabled', dbVal) === true : fileVal === true;
       parserProbeEnabled = flagOn || dbMode === 'tokenmax';
     } catch { /* config unavailable → treat as disabled */ }
     const parserEvents = readRecentParserProbeEvents(7);
@@ -400,7 +401,7 @@ export const extractionBacklogsEntry: DoctorEntry = {
 };
 
 async function runHomeDirInWorktree(ctx: DoctorContext): Promise<Check[]> {
-  const checks: Check[] = [];
+  const checks: Check[] = entryChecks(ctx);
   const { entryDeadlineAt } = ctx;
 
   // 3e. home_dir_in_worktree (v0.35.8.0; peeled to doctor/checks/home-worktree.ts).
@@ -562,7 +563,7 @@ export const homeDirInWorktreeEntry: DoctorEntry = {
 
 async function runDefaultSourcePath(ctx: DoctorContext): Promise<Check[]> {
   const { engine } = ctx;
-  const checks: Check[] = [];
+  const checks: Check[] = entryChecks(ctx);
 
   // 3a-bis. default_source_local_path (#4739, narrowed). A null
   // default.local_path is the DESIGNED fallback topology (pages nest under

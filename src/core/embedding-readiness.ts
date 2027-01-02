@@ -4,6 +4,7 @@ import { quoteIdentifier, resolveActiveEmbeddingColumnFromEngine } from './searc
 import { QUARANTINE_FILTER_FRAGMENT } from './quarantine.ts';
 import { isMultimodalEnabled } from './sync.ts';
 import { buildSegmentedProjection } from './page-body/projection.ts';
+import { projectionClassSql } from './page-state/projection-class.ts';
 
 /** A segmented page with a body: its projection (`buildSegmentedProjection`) owes chunk rows even when it has none yet. */
 const SEGMENTED_BODY = `(p.body_storage = 'segmented' AND p.body_bytes > 0)`;
@@ -26,7 +27,7 @@ export async function countArchivedEmbeddingWork(engine: BrainEngine, opts: { so
   return row.n;
 }
 
-type ProjectionScope = { sourceId?: string; existingChunksOnly?: boolean; activeSourcesOnly?: boolean; stale?: { signature?: string; includeNullSignature?: boolean } };
+type ProjectionScope = { /** Leave out the image pages the run's own image sweep still rebuilds. */ imagesFollow?: boolean; sourceId?: string; existingChunksOnly?: boolean; activeSourcesOnly?: boolean; stale?: { signature?: string; includeNullSignature?: boolean } };
 
 /** The pages still waiting for a text projection under `opts`, as one WHERE clause over `pages p JOIN sources s`. */
 async function pendingProjectionWhere(engine: BrainEngine, opts: ProjectionScope): Promise<{ where: string; params: unknown[] }> {
@@ -44,6 +45,7 @@ async function pendingProjectionWhere(engine: BrainEngine, opts: ProjectionScope
     AND p.text_projection_revision IS DISTINCT FROM p.knowledge_revision
     AND ($1::text IS NULL OR p.source_id=$1)
     ${opts.activeSourcesOnly ? 'AND NOT s.archived' : ''}
+    ${opts.imagesFollow ? `AND ${projectionClassSql('p', 's')} <> 'reimport'` : ''}
     AND (NOT $2::boolean OR ${SEGMENTED_BODY} OR EXISTS(SELECT 1 FROM content_chunks c WHERE c.page_id=p.id)) ${eligible}`;
   return { where, params };
 }
@@ -80,7 +82,7 @@ export async function reportBlockedProjections(engine: BrainEngine, opts: Projec
   return new Set(pages.map(page => `${page.source_id}::${page.slug}`));
 }
 
-export async function prepareEmbeddingProjections(engine: BrainEngine, opts: { sourceId?: string; limit?: number; repair?: boolean; existingChunksOnly?: boolean; activeSourcesOnly?: boolean; stale?: { signature?: string; includeNullSignature?: boolean }; signal?: AbortSignal; deadline?: number; assertOwned?: (tx?: BrainEngine) => Promise<void> } = {}) {
+export async function prepareEmbeddingProjections(engine: BrainEngine, opts: { imagesFollow?: boolean; sourceId?: string; limit?: number; repair?: boolean; existingChunksOnly?: boolean; activeSourcesOnly?: boolean; stale?: { signature?: string; includeNullSignature?: boolean }; signal?: AbortSignal; deadline?: number; assertOwned?: (tx?: BrainEngine) => Promise<void>; onRebuilt?: () => void } = {}) {
   const limit = Math.max(1, Math.min(opts.limit ?? 100, 100));
   const { where, params } = await pendingProjectionWhere(engine, opts);
   const countBlocked = async () => {
@@ -90,6 +92,7 @@ export async function prepareEmbeddingProjections(engine: BrainEngine, opts: { s
     return remaining.n;
   };
   let rebuilt = 0;
+  const built = () => { rebuilt++; opts.onRebuilt?.(); };
   let blocked = await countBlocked();
   // #6223: a keyset cursor visits each candidate once, so a catch-up run
   // cannot retry the same batch forever. #6803: it walks only the kinds a
@@ -110,7 +113,7 @@ export async function prepareEmbeddingProjections(engine: BrainEngine, opts: { s
         if (await readProjectionSnapshot(engine, row.slug, row.source_id)) continue;
         const [segmented] = await engine.executeRaw(`SELECT 1 FROM pages WHERE id=$1 AND body_storage='segmented'`, [row.id]);
         if (segmented) {
-          if ((await buildSegmentedProjection(engine, { sourceId: row.source_id, slug: row.slug })).sealed) rebuilt++;
+          if ((await buildSegmentedProjection(engine, { sourceId: row.source_id, slug: row.slug })).sealed) built();
           continue;
         }
         const queued = await engine.transaction(async tx => {
@@ -136,7 +139,7 @@ export async function prepareEmbeddingProjections(engine: BrainEngine, opts: { s
           opts.signal?.throwIfAborted();
           if (Date.now() >= (opts.deadline ?? Infinity)) throw new Error('Projection recovery deadline exceeded.');
         });
-        rebuilt++;
+        built();
       } catch {
         if (opts.signal?.aborted) break;
         await opts.assertOwned?.();

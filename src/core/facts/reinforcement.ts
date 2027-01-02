@@ -47,7 +47,7 @@ export type HotMemoryTailScoring = 'actr' | 'effective_confidence';
 
 export type HotMemoryRankableFact = Pick<
   FactRow,
-  'id' | 'kind' | 'confidence' | 'valid_from' | 'valid_until' | 'expired_at' | 'created_at' | 'source' | 'trust_tier'
+  'id' | 'kind' | 'confidence' | 'valid_from' | 'valid_until' | 'expired_at' | 'created_at' | 'last_confirmed_at' | 'source' | 'trust_tier'
 >;
 
 export interface HotMemoryCandidate<R extends HotMemoryRankableFact = HotMemoryRankableFact> {

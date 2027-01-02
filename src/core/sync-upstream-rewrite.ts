@@ -12,7 +12,8 @@
  *     that is an ancestor of HEAD is recorded, so a rewritten upstream fetched
  *     by an earlier run never replaces the commit it rewrote.
  *   - `upstream_divergence` (sources.config): set when the pull cannot
- *     fast-forward because HEAD and upstream diverged, cleared by the next pull
+ *     fast-forward because HEAD and upstream diverged or local files are in
+ *     the way, cleared by the next pull
  *     that fast-forwards or finds nothing to do. Never a sync-failure ledger
  *     row, so it never gates the bookmark; local HEAD keeps syncing.
  *
@@ -22,7 +23,9 @@
  * `gbrain sources reset-upstream` after the user agrees (a merge would bring
  * back the commits a force-push removed); `upstream_diverged` (local commits
  * beside an upstream that moved forward normally) is fixed by
- * `gbrain git commit-push --pull`. Nothing is classified while a rebase,
+ * `gbrain git commit-push --pull`. `upstream_blocked_local_files` is no divergence:
+ * the upstream is ahead, and files on this machine (`blocked_files`) keep the pull
+ * from moving the checkout; the user moves or commits them. Nothing is classified while a rebase,
  * merge, cherry-pick or revert is in progress in the checkout.
  */
 import { existsSync } from 'node:fs';
@@ -30,6 +33,9 @@ import { isAbsolute, resolve } from 'node:path';
 import { cliRenderContext, renderAction, type Action, type RenderedAction } from './agent-output.ts';
 import type { BrainEngine } from './engine.ts';
 import { GIT_OPERATION_MARKERS } from './git/commit-push.ts';
+import { blockedNextStep, blockedReason, type BlockedFiles } from './git/fast-forward.ts';
+import { git } from './git/git-run.ts';
+import { askSync, noteFromDatabase } from './git/upstream-history.ts';
 import { gitChildEnv } from './git-env.ts';
 import { GIT_ENV } from './git-transport.ts';
 import { execFileSync } from './spawn.ts';
@@ -37,8 +43,9 @@ import { execFileSync } from './spawn.ts';
 export const UPSTREAM_BASELINE_KEY = 'upstream_baseline';
 export const UPSTREAM_DIVERGENCE_KEY = 'upstream_divergence';
 export const UPSTREAM_DOCS = 'docs/guides/troubleshooting.md#upstream-rewritten';
+export const UPSTREAM_BLOCKED_DOCS = 'docs/guides/troubleshooting.md#upstream-blocked-local-files';
 
-export type UpstreamCode = 'upstream_rewritten' | 'upstream_unknown' | 'upstream_diverged';
+export type UpstreamCode = 'upstream_rewritten' | 'upstream_unknown' | 'upstream_diverged' | 'upstream_blocked_local_files';
 
 export interface UpstreamBaseline { sha: string; tracking_ref: string; recorded_at: string }
 
@@ -53,6 +60,8 @@ export interface UpstreamDivergence {
   upstream: string;
   /** The recorded baseline (null for upstream_unknown). */
   previous_upstream: string | null;
+  /** upstream_blocked_local_files: the files in the way. */
+  blocked_files?: BlockedFiles;
   first_seen: string;
   observed_at: string;
 }
@@ -90,6 +99,10 @@ export function hasCommit(root: string, sha: string): boolean {
   return gitRead(root, ['cat-file', '-e', `${sha}^{commit}`]) !== null;
 }
 
+/** The tracking ref of the checked-out branch, also when it was pruned; null when the branch has no upstream. */
+export const branchUpstream = (root: string): string | null =>
+  gitRead(root, ['for-each-ref', '--format', '%(upstream)', gitRead(root, ['symbolic-ref', '-q', 'HEAD']) ?? 'HEAD']) || null;
+
 /** HEAD, the branch's upstream commit and tracking ref; null when HEAD is unborn or the branch has no upstream. */
 export function readCheckoutUpstream(root: string): CheckoutUpstream | null {
   const head = gitRead(root, ['rev-parse', '--verify', '-q', 'HEAD^{commit}']);
@@ -112,7 +125,7 @@ function parseConfig(raw: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 }
 
-async function readSourceConfig(engine: BrainEngine, sourceId: string): Promise<Record<string, unknown>> {
+export async function readSourceConfig(engine: BrainEngine, sourceId: string): Promise<Record<string, unknown>> {
   const [row] = await engine.executeRaw<{ config: unknown }>('SELECT config FROM sources WHERE id = $1', [sourceId]);
   return parseConfig(row?.config);
 }
@@ -124,6 +137,22 @@ const asDivergence = (value: unknown): UpstreamDivergence | null =>
 export async function readUpstreamBaseline(engine: BrainEngine, sourceId: string): Promise<UpstreamBaseline | null> {
   const value = (await readSourceConfig(engine, sourceId))[UPSTREAM_BASELINE_KEY] as UpstreamBaseline | null | undefined;
   return value && typeof value.sha === 'string' ? value : null;
+}
+
+/** What the database knows the remote branch behind `trackingRef` to have had: where the last sync saw it, and what this source or its worktree took in from it. */
+export async function upstreamInDatabase(engine: BrainEngine, sourceId: string, trackingRef: string): Promise<{ baseline?: string; taken: string[] }> {
+  const baseline = await readUpstreamBaseline(engine, sourceId);
+  const taken = await engine.executeRaw<{ commit: string }>(`SELECT f.target_head AS commit FROM persistence_worktree_refreshes f
+    WHERE ($1 = ANY(f.source_ids) OR f.worktree_id = (SELECT worktree_id FROM persistence_source_bindings WHERE source_id = $1)) AND f.state = 'completed' AND 'refs/remotes/' || f.upstream_ref = $2 ORDER BY f.created_at DESC LIMIT 1000`, [sourceId, trackingRef]);
+  return { baseline: baseline?.tracking_ref === trackingRef ? baseline.sha : undefined, taken: taken.map(t => t.commit) };
+}
+
+/** Before a push: Git's notes say what the database knows too, as after a push by hand whose tracking ref was pruned. */
+export async function noteUpstreamFromDatabase(engine: BrainEngine, sourceId: string, root: string): Promise<void> {
+  const trackingRef = branchUpstream(root);
+  if (!trackingRef) return;
+  const { baseline, taken } = await upstreamInDatabase(engine, sourceId, trackingRef);
+  askSync(noteFromDatabase(trackingRef, [...(baseline ? [baseline] : []), ...taken]), args => git(root, args));
 }
 
 /** Record the checkout's upstream commit as the baseline, only when HEAD contains it. */
@@ -156,6 +185,7 @@ export async function settleUpstreamAfterPull(
   root: string,
   pulled: boolean,
   preFetchBaseline?: CheckoutUpstream | null,
+  blocked?: BlockedFiles | null,
 ): Promise<UpstreamDivergenceReport | null> {
   try {
     if (pulled) {
@@ -167,17 +197,19 @@ export async function settleUpstreamAfterPull(
     if (preFetchBaseline) await writeUpstreamBaseline(engine, sourceId, root, preFetchBaseline);
     if (gitOperationInProgress(root)) return null;
     const state = readCheckoutUpstream(root);
-    if (!state || isAncestor(root, state.upstream, state.head) !== false || isAncestor(root, state.head, state.upstream) !== false) return null;
+    if (!state || isAncestor(root, state.upstream, state.head) !== false) return null;
+    const behind = isAncestor(root, state.head, state.upstream);
+    if (behind !== false && !(behind && blocked)) return null;
     const config = await readSourceConfig(engine, sourceId);
     const baseline = (config[UPSTREAM_BASELINE_KEY] as UpstreamBaseline | null | undefined)?.sha;
     const known = baseline && hasCommit(root, baseline) ? baseline : null;
     const contained = known ? isAncestor(root, known, state.upstream) : null;
-    const code: UpstreamCode = contained === true ? 'upstream_diverged' : contained === false ? 'upstream_rewritten' : 'upstream_unknown';
+    const code: UpstreamCode = behind ? 'upstream_blocked_local_files' : contained === true ? 'upstream_diverged' : contained === false ? 'upstream_rewritten' : 'upstream_unknown';
     const prior = asDivergence(config[UPSTREAM_DIVERGENCE_KEY]);
     const now = new Date().toISOString();
-    const same = prior && prior.code === code && prior.local === state.head && prior.upstream === state.upstream;
+    const same = prior && prior.code === code && prior.local === state.head && (behind || prior.upstream === state.upstream);
     const observation: UpstreamDivergence = { code, source_id: sourceId, repo: root, branch: state.branch, tracking_ref: state.tracking_ref,
-      local: state.head, upstream: state.upstream, previous_upstream: code === 'upstream_unknown' ? null : known, first_seen: same ? prior.first_seen : now, observed_at: now };
+      local: state.head, upstream: state.upstream, previous_upstream: code === 'upstream_unknown' ? null : known, ...(behind && blocked ? { blocked_files: blocked } : {}), first_seen: same ? prior.first_seen : now, observed_at: now };
     await engine.updateSourceConfig(sourceId, { [UPSTREAM_DIVERGENCE_KEY]: observation });
     return divergenceReport(observation);
   } catch {
@@ -248,6 +280,7 @@ export async function readUpstreamDivergence(engine: BrainEngine, sourceId: stri
   return observation ? divergenceReport(observation) : null;
 }
 
+const NO_FILES: BlockedFiles = { local_only: [], edited: [] };
 const short = (sha: string | null) => (sha ?? '').slice(0, 12);
 
 export function divergenceReport(o: UpstreamDivergence, opts?: { refused?: boolean }): UpstreamDivergenceReport {
@@ -255,7 +288,9 @@ export function divergenceReport(o: UpstreamDivergence, opts?: { refused?: boole
   const keeps = opts?.refused
     ? 'This checkout syncs nothing until this is resolved.'
     : `Local HEAD ${short(o.local)} keeps syncing; upstream commits are not imported until this is resolved.`;
-  const message = o.code === 'upstream_rewritten'
+  const message = o.code === 'upstream_blocked_local_files'
+    ? `${where}: the pull has not moved this checkout since ${o.first_seen}: ${blockedReason(o.blocked_files ?? NO_FILES)}. ${keeps}`
+    : o.code === 'upstream_rewritten'
     ? `${where}: the upstream was rewritten (force-pushed): ${short(o.previous_upstream)}, the upstream commit this checkout last contained, is not in the new upstream ${short(o.upstream)}, so the pull cannot fast-forward. ${keeps}`
     : o.code === 'upstream_unknown'
       ? `${where}: local HEAD ${short(o.local)} and upstream ${short(o.upstream)} have diverged and gbrain has no record of the upstream before this fetch, so it cannot tell a force-push from local commits. ${keeps}`
@@ -272,6 +307,12 @@ function followUpSync(o: UpstreamDivergence): Action {
 
 /** The typed next step: a reset bound to the observed commits (ask the user first), or the shared-checkout pull for plain divergence. */
 export function upstreamFix(o: UpstreamDivergence): Action {
+  if (o.code === 'upstream_blocked_local_files') {
+    const files = o.blocked_files ?? NO_FILES;
+    return { ...followUpSync(o), ask_user: true, docs: UPSTREAM_BLOCKED_DOCS,
+      why: `Only the user can decide what happens to these files; gbrain never overwrites them. ${blockedNextStep(files)} The next sync then pulls the upstream and clears this report.`,
+      user_message: `Source ${o.source_id} (${o.repo}) cannot take in its upstream commits: ${blockedReason(files)}. ${blockedNextStep(files)}` };
+  }
   if (o.code === 'upstream_diverged') {
     return { argv: ['gbrain', 'git', 'commit-push', '--pull', '--path', o.repo], consent: [], actor: 'agent', requires_exclusive: false, verify: doctorVerify,
       why: 'Brings the upstream commits in beside the local ones (fast-forward or an in-memory merge under the commit lock); nothing is pushed and no commit is dropped.',
@@ -297,5 +338,5 @@ export function renderUpstreamDivergence(report: UpstreamDivergenceReport): Omit
 
 /** The stderr line a classic sync prints when it records an observation. */
 export function formatUpstreamNotice(report: UpstreamDivergenceReport): string {
-  return `Warning [${report.code}]: ${report.message} Next${report.fix.ask_user ? ' (ask the user first)' : ''}: ${report.fix.argv!.join(' ')}. See ${UPSTREAM_DOCS}.`;
+  return `Warning [${report.code}]: ${report.message} Next${report.fix.ask_user ? ' (ask the user first)' : ''}: ${report.fix.argv!.join(' ')}. See ${report.fix.docs ?? UPSTREAM_DOCS}.`;
 }

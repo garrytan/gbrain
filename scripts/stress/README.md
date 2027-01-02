@@ -71,6 +71,15 @@ PgBouncer fixture (`GBRAIN_PGBOUNCER_URL`) that a workflow step setting
 `GBRAIN_CI_REQUIRE_PGBOUNCER` runs it with, is listed as not stressed with that
 reason; any other run with zero executed tests fails.
 
+A file that only a helper sample picked may also be switched off here: every
+test is recorded as skipped and the file reads a `GBRAIN_TEST_*` or
+`GBRAIN_REAL_*` variable that is not set. The run then reports `nothing ran`
+for it, not a pass, and stresses the next importer of the same helper in its
+place. When the file's iterations are split over shards, each shard needs its
+own replacement. If nothing runs in any replacement either, the run fails. A changed test
+file, a helper's own test and an importer of a narrow helper get no
+replacement: nothing running there is a failure.
+
 ## Isolation and receipts
 
 Each database iteration gets its own database, `CREATE DATABASE … TEMPLATE`
@@ -87,8 +96,7 @@ of them is an unexpected skip and fails. A `postgres-arm` iteration whose fresh
 database served no transaction fails too (the arm never connected), unless
 its test report records every test as skipped and the file's owning job sets
 its `GBRAIN_TEST_REQUIRE_*` variable, runs it through `run-with-receipt.sh`
-and fails that lane on zero executed tests (the Rust addon that job builds,
-say): that file is not stressed. No other skip rule excuses an arm that never
+and fails that lane on zero executed tests: that file is not stressed. No other skip rule excuses an arm that never
 connected. Each
 iteration has a 15-minute wall cap (`GBRAIN_STRESS_ITERATION_TIMEOUT_MS`).
 Seeds: iteration `n` exports `GBRAIN_TEST_SEED=<base>+n-1`; the base is
@@ -106,7 +114,8 @@ group and a dispatch still run 10.
 
 - **Helper fan-in.** A changed helper with at most 25 direct test importers
   stresses all of them. Above 25 it stresses the helper's own tests and 10
-  importers sampled deterministically from the head SHA, and lists the rest;
+  importers sampled deterministically from the head SHA (the next 10 in that
+  order stand by as replacements), and lists the rest;
   their Postgres arms join that night's race hunt. Changed test files are
   never sampled or skipped.
 - **Shards.** Work items (a file's iterations, split when ten exceed the
@@ -187,7 +196,7 @@ gh workflow run ready-check.yml -f pull_request=<number> -f head=<full commit>
   in the full suite.
 - **A broken master.** A file that fails runs once more on the plain master
   commit. The same test failing there doesn't count against the change. New
-  files and files that need the Rust addon don't run there.
+  files don't run there.
 - **Exemptions** work as in the stress gate.
 
 ## Race hunt
@@ -200,10 +209,12 @@ since the previous night that the gate sampled out. The planner starts with
 slow runners within the 65-minute job timeout. If 10 iterations do not fit,
 the planner rotates spare capacity above the 3-iteration floor by day.
 
-If the floor needs more than 12 shards, the planner queues up to 56 shards
-in at most 5 waves (`max-parallel: 12`). This preserves the 1,980 shard-minute
-floor plus one isolated addon shard (2,016 shard-minutes) without increasing
-concurrency. Listed files take that floor
+If the floor needs more than 12 shards, the planner queues up to 96 shards
+in at most 8 waves (`max-parallel: 12`): 3,456 shard-minutes without
+increasing concurrency. The listed arms take 74 shards at the 3-iteration
+floor without cached weights (about 60 with the nightly's); when the list
+outgrows the cap, the slowest files need speeding up or the cap goes up with
+this same arithmetic. Listed files take that floor
 before helper importers, so a widely imported helper never pushes a listed
 arm out. If any files do not fit, the job fails with "race hunt over budget"
 and lists the unrun files. A red

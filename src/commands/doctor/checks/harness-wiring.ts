@@ -37,21 +37,22 @@ import { verifiedStatusMarkers } from '../../../core/serve-http-status-marker.ts
 import { agentProcessMarker } from '../../../core/interaction.ts';
 import { resolveGbrainBin } from '../../../core/gbrain-bin.ts';
 import { enabledPluginLanes } from '../../../core/bootstrap/plugin-lanes.ts';
-import { claudeConfigDir, claudeUserMcpConfigPath, claudeUserSettingsPath, opencodeProjectConfigPath } from '../../../core/bootstrap/host-specs.ts';
+import { claudeConfigDir, claudePluginProvidesName, claudeUserMcpConfigPath, claudeUserSettingsPath, opencodeProjectConfigPath } from '../../../core/bootstrap/host-specs.ts';
 import { readReceipt } from '../../../core/bootstrap/format.ts';
 import { CODEX_PROJECT_CONFIG } from '../../../core/bootstrap/adopted-connections.ts';
 import { resolveGbrainHome } from '../../../core/gbrain-home.ts';
 import type { Action } from '../../../core/agent-output.ts';
 import type { Check } from '../../doctor.ts';
 import { checkError, doctorVerify, infoCheck } from '../check-fix.ts';
-import type { DoctorContext, DoctorEntry } from '../context.ts';
+import { entryChecks, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { VERSION } from '../../../version.ts';
-import { TURN_HOOK_NATIVE_INSPECT, hookLauncherProblem, inspectTurnHook, turnHookFix, type HookLauncherProblem, type TurnHookState } from '../../../core/setup/turn-hook-check.ts';
+import { shellQuote } from '../../../core/shell-quote.ts';
+import { TURN_HOOK_NATIVE_INSPECT, hookLauncherProblem, inspectTurnHook, promptHookWithoutStart, turnHookFix, type HookLauncherProblem, type TurnHookState } from '../../../core/setup/turn-hook-check.ts';
 import { localSetupRecords } from '../../../core/setup/local-receipts.ts';
 import { launcherLaneFindings, setupRerunArgv } from '../../../core/setup/launcher-lanes.ts';
 import { readSetupReceipt } from '../../../core/setup/claude-code.ts';
 import { readCodexSetupReceipt } from '../../../core/setup/codex.ts';
-import { brainFirstTarget, inspectBrainFirst, isBrainFirstHarness, readBrainFirstLedger, renderBrainFirstBlock, sameLedgerPath, type BrainFirstAccess } from '../../../core/setup/brain-first.ts';
+import { brainFirstTarget, inspectBrainFirst, isBrainFirstHarness, readBrainFirstLedger, renderBrainFirstBlock, sameLedgerPath, servedAccess, type BrainFirstAccess } from '../../../core/setup/brain-first.ts';
 import { voiceHintViews, type VoiceHintView } from '../../setup-voice-hint.ts';
 
 export const HARNESS_SMOKE_TIMEOUT_MS = 15_000;
@@ -439,9 +440,9 @@ export function instructionBlockViews(regs: HarnessRegistration[], plugins = ena
     // Codex reads one global file: once a non-empty AGENTS.override.md appears, a block in AGENTS.md is no longer loaded.
     const live = e.harness === 'codex' ? brainFirstTarget('codex') : undefined;
     const path = live && !('error' in live) && dirname(live.path) === dirname(e.path) ? live.path : e.path;
-    return e.status === 'declined'
-      ? { harness: e.harness, path, state: 'opted_out', from: 'ledger' }
-      : { harness: e.harness, path, state: state(inspectBrainFirst(path, renderBrainFirstBlock(e.harness, e.access)).state), from: 'ledger', access: e.access };
+    if (e.status === 'declined') return { harness: e.harness, path, state: 'opted_out', from: 'ledger' };
+    const access = servedAccess(e.harness, e.access);
+    return { harness: e.harness, path, state: state(inspectBrainFirst(path, renderBrainFirstBlock(e.harness, access)).state), from: 'ledger', access };
   });
   for (const harness of [...regs, ...plugins].map((r) => r.harness)) {
     if (views.some((v) => v.harness === harness) || !isBrainFirstHarness(harness)) continue;
@@ -523,10 +524,19 @@ export function withSkillsIndex(check: Check, views: SkillsIndexView[]): Check {
   return { name: NAME, status: 'warn', message, details, fix };
 }
 
+/** Whether two files sit in the same Hermes home; two homes can share one SOUL.md through a link. */
+const sameHermesHome = (a: string, b: string): boolean => sameLedgerPath(dirname(a), dirname(b));
+
+/** Whether `path` is in the Hermes home this process would set up. */
+function inCurrentHermesHome(path: string): boolean {
+  const target = brainFirstTarget('hermes');
+  return !('error' in target) && sameHermesHome(path, target.path);
+}
+
 /** The setup command that rewrites exactly this block: same file, same connection name and surface. A project file needs its own directory, so the user runs it there. */
 function repairArgv(v: InstructionBlockView): Action {
   const access = v.access;
-  const argv = ['gbrain', 'setup', v.harness, '--instructions-only',
+  const argv = [...(v.harness === 'hermes' && !inCurrentHermesHome(v.path) ? ['env', `HERMES_HOME=${dirname(v.path)}`] : []), 'gbrain', 'setup', v.harness, '--instructions-only',
     ...(access?.kind === 'mcp' && access.server !== 'gbrain' ? ['--name', access.server] : []),
     ...(access?.kind === 'mcp' && access.surface ? ['--surface', access.surface] : []),
     ...(access?.kind === 'mcp' && access.serves === 'several' ? ['--serves', 'several'] : []),
@@ -550,7 +560,7 @@ function repairArgv(v: InstructionBlockView): Action {
 export function instructionBlockUpgradeHints(): string[] {
   return instructionBlockViews(readHarnessRegistrations()).filter((v): v is InstructionBlockView & { state: 'missing' | 'stale' } => v.state === 'missing' || v.state === 'stale').map((v) => {
     const fix = repairArgv(v);
-    return fix.argv ? `Brain-first instructions: the ${v.harness} block in ${v.path} ${INSTRUCTION_PROBLEM[v.state]}. Run \`${fix.argv.join(' ')}\` to write only that block (\`--no-instructions\` opts out).` : fix.user_message!;
+    return fix.argv ? `Brain-first instructions: the ${v.harness} block in ${v.path} ${INSTRUCTION_PROBLEM[v.state]}. Run \`${fix.argv.map(shellQuote).join(' ')}\` to write only that block (\`--no-instructions\` opts out).` : fix.user_message!;
   });
 }
 
@@ -558,12 +568,21 @@ export function instructionBlockUpgradeHints(): string[] {
  * The per-turn hook beside every accepted brain-first block on a harness that
  * has one (Claude Code, Codex, OpenClaw, Hermes). Files only, except Hermes's: a
  * command gbrain wrote is run once with the gateway service's PATH, since its
- * files look the same when it cannot start (#13160). The fix names the
- * harness's own inspect command.
+ * files look the same when it cannot start (#13160). Each recorded Hermes home
+ * is read by itself; the current one is also read when no block is recorded or
+ * found there, and listed when it has a gbrain hook. The fix names the harness's
+ * own inspect command.
  */
 export function turnHookViews(views: InstructionBlockView[]): TurnHookState[] {
-  return views.filter((v) => (v.state === 'current' || v.state === 'stale') && TURN_HOOK_NATIVE_INSPECT[v.harness])
-    .map((v) => inspectTurnHook(v.harness, basename(v.path) === 'CLAUDE.local.md' ? { projectDir: dirname(v.path) } : {}));
+  const hooks = views.filter((v) => (v.state === 'current' || v.state === 'stale') && TURN_HOOK_NATIVE_INSPECT[v.harness])
+    .map((v) => inspectTurnHook(v.harness, v.harness === 'hermes' ? { hermesHome: dirname(v.path) } : basename(v.path) === 'CLAUDE.local.md' ? { projectDir: dirname(v.path) } : {}));
+  if (!views.some((v) => v.harness === 'hermes' && (v.state === 'current' || v.state === 'stale' || v.state === 'opted_out') && inCurrentHermesHome(v.path))) {
+    const here = inspectTurnHook('hermes');
+    if (here.state !== 'missing') hooks.push(here);
+  }
+  // Another Hermes home comes last, so a repair that needs no HERMES_HOME goes first.
+  const elsewhere = (h: TurnHookState) => Number(h.harness === 'hermes' && !inCurrentHermesHome(h.source!));
+  return hooks.sort((a, b) => elsewhere(a) - elsewhere(b));
 }
 
 /** An untrusted, failing or outdated per-turn hook, or one missing beside a recorded block, turns an ok wiring into a warn (code turn_hook_not_loaded) whose fix re-runs the install that writes it. */
@@ -571,18 +590,52 @@ export function withTurnHooks(check: Check, views: InstructionBlockView[], hooks
   if (hooks.length === 0) return check;
   const details = { ...(check.details ?? {}), turn_hooks: hooks };
   // Missing beside a block gbrain recorded writing (the ledger) is a failed install; beside an unrecorded default-path block it is only reported.
-  const bad = hooks.find((h) => h.state === 'untrusted' || h.state === 'hook_failed' || h.state === 'outdated' || (h.state === 'missing' && views.some((v) => v.harness === h.harness && v.from === 'ledger')));
+  const beside = (h: TurnHookState) => (v: InstructionBlockView) => v.harness === h.harness && (h.harness !== 'hermes' || sameHermesHome(v.path, h.source!));
+  const bad = hooks.find((h) => h.state === 'untrusted' || h.state === 'hook_failed' || h.state === 'outdated' || (h.state === 'missing' && views.filter(beside(h)).some((v) => v.from === 'ledger')));
   if (!bad) return { ...check, details };
   const message = `${check.message} Per-turn hook: ${bad.detail}, so ${bad.state === 'outdated' ? 'it needs one more setup run' : 'the brain-first rule does not reach each turn'} (check: ${bad.state === 'hook_failed' || bad.state === 'outdated' ? 'gbrain doctor --only harness_wiring' : bad.native_inspect}).`;
   if (check.status !== 'ok') return { ...check, message, details };
-  // Hermes's hook is checked in the current home, so another home's recorded server never goes into its repair.
-  const current = bad.harness === 'hermes' ? brainFirstTarget('hermes') : undefined;
-  const view = views.find((v) => v.harness === bad.harness && (!current || ('path' in current && sameLedgerPath(v.path, current.path))));
-  const rerun = view ? repairArgv(view).argv : current ? ['gbrain', 'setup', 'hermes', '--instructions-only'] : undefined;
+  const view = views.find(beside(bad));
+  // A Hermes hook with no record beside it: its own rule names the access setup has to keep.
+  const unrecorded: InstructionBlockView | undefined = bad.harness === 'hermes' && !view?.access ? { harness: 'hermes', path: bad.source!, state: 'missing', from: 'default_path', access: bad.access } : undefined;
+  const rerun = unrecorded ?? view ? repairArgv((unrecorded ?? view)!).argv : undefined;
   const fix: Action = rerun ? turnHookFix(bad.harness, rerun)
     : { consent: [], actor: 'user', requires_exclusive: false, verify: doctorVerify(NAME), why: turnHookFix(bad.harness, []).why,
       user_message: `The gbrain per-turn hook for ${bad.harness} is not active: ${bad.detail}. From that project directory, run: gbrain setup ${bad.harness} --instructions-only` };
   return { name: NAME, status: 'warn', message, details: { ...details, code: 'turn_hook_not_loaded', turn_hook_reason: bad.state }, fix };
+}
+
+const LOCAL_HOSTS = /^(localhost|127(?:\.\d+){3}|\[::1\])$/;
+
+/**
+ * Claude Code has gbrain's prompt hook but no start hook, on a machine that holds the brain itself: a warn (code
+ * start_hook_missing) naming the command that wires it. That is what `--instructions-only` leaves, which setup itself
+ * offers beside an MCP entry it did not write. A connection to another host only gets a note, because this machine's
+ * hooks read this machine's brain; an install set up with --no-hooks gets nothing.
+ */
+export function withStartHook(check: Check, regs: HarnessRegistration[], hook: TurnHookState | null): Check {
+  if (!hook) return check;
+  const cfg = tryLoadConfig();
+  if (!cfg || cfg.remote_mcp) return check;
+  // silent-read-ok: an unreadable receipt only means the plain setup command is named
+  const receipt = localSetupRecords().filter((r) => r.harness === 'claude-code' && r.status === 'installed').map((r) => { try { return readSetupReceipt(r.path).setup; } catch { return null; } }).find((r) => r);
+  if (receipt?.consent.wiring_scope.value.hooks === 'none') return check;
+  const reg = regs.find((r) => r.harness === 'claude-code');
+  // silent-read-ok: an address that does not parse is not this machine
+  const host = reg?.url ? (() => { try { return new URL(reg.url).hostname; } catch { return ''; } })() : null;
+  const here = host === null || LOCAL_HOSTS.test(host);
+  const details = { ...(check.details ?? {}), start_hook: { state: 'missing', prompt_hook: hook.source ?? hook.detail } };
+  const found = `Start hook: Claude Code has gbrain's prompt hook (${hook.source ?? hook.detail}) but no SessionStart hook, so sessions start without GBrain's first help`;
+  if (!here) return { ...check, message: `${check.message} ${found}; its gbrain server is on ${host}, and hooks read only the brain of this machine.`, details };
+  const argv = reg?.kind === 'http' ? ['gbrain', 'bootstrap', 'harness', '--harness', 'claude-code', '--no-capture', ...(new URL(reg.url!).port ? ['--port', new URL(reg.url!).port] : [])] : receipt ? setupRerunArgv('claude-code', receipt) : ['gbrain', 'setup', 'claude-code'];
+  // Setup takes over a plain hand-written entry; one it cannot take over it refuses, and then it offers only the prompt rule again.
+  const refused = reg?.kind === 'stdio' && !receipt ? " If setup refuses because it did not write the 'gbrain' entry, remove that entry first: claude mcp remove gbrain." : '';
+  const plugin = claudePluginProvidesName(claudeUserSettingsPath(), 'gbrain');
+  const update = plugin ? ` Updating the plugin adds it too: claude plugin marketplace update ${plugin.slice(plugin.indexOf('@') + 1)}, then claude plugin update ${plugin}.` : '';
+  const message = `${check.message} ${found}. To add it, run ${argv.join(' ')}.${refused}${update}`;
+  if (check.status !== 'ok') return { ...check, message, details };
+  return { name: NAME, status: 'warn', message, details: { ...details, code: 'start_hook_missing' },
+    fix: { argv, consent: ['persistent_install'], actor: 'agent', requires_exclusive: false, verify: doctorVerify(NAME), why: `Wires gbrain's SessionStart and prompt hooks in Claude Code; the prompt rule alone never reads the brain.${refused}` } };
 }
 
 /**
@@ -703,7 +756,8 @@ export async function harnessWiringCheck(opts: { smoke: boolean; skillResolver?:
   const regs = readHarnessRegistrations();
   const { skillsIndexViews } = await import('../../../core/setup/skills-block.ts');
   const views = instructionBlockViews(regs);
-  const check = withVoiceHintBlocks(withSkillsIndex(withHookLaunchers(withSurfaceNote(withTurnHooks(withInstructionBlocks(await registrationCheck(opts, regs), views), views, turnHookViews(views)), regs), hookLauncherProblems(views)), skillsIndexViews()), voiceHintViews());
+  const wired = withHookLaunchers(withSurfaceNote(withTurnHooks(withInstructionBlocks(await registrationCheck(opts, regs), views), views, turnHookViews(views)), regs), hookLauncherProblems(views));
+  const check = withVoiceHintBlocks(withSkillsIndex(withStartHook(wired, regs, promptHookWithoutStart(bootstrapReceipt()?.workspace_dir)), skillsIndexViews()), voiceHintViews());
   if (!opts.skillResolver) return check;
   const { describeSkillResolver } = await import('./skill-resolver.ts');
   return { ...check, message: `${check.message} ${describeSkillResolver(opts.skillResolver)}`, details: { ...(check.details ?? {}), skill_resolver: opts.skillResolver } };
@@ -766,7 +820,7 @@ async function registrationCheck(opts: { smoke: boolean }, regs: HarnessRegistra
 }
 
 async function runHarnessWiring(ctx: DoctorContext): Promise<Check[]> {
-  const checks: Check[] = [];
+  const checks: Check[] = entryChecks(ctx);
   const { skillResolverCheck, skillResolverView } = await import('./skill-resolver.ts');
   let skillResolver: SkillResolverView | null = null;
   let resolverError: unknown = null;

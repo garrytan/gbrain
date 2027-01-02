@@ -19,7 +19,10 @@
  * postgres.js singleton. `test` only hits a remote URL and doesn't need
  * a local DB.
  */
-import { loadConfig, toEngineConfig } from '../core/config.ts';
+import { isThinClient, loadConfig, toEngineConfig } from '../core/config.ts';
+import { mountedBrainFlag, resolveBrainId } from '../core/brain-resolver.ts';
+import { HOST_BRAIN_ID, loadRegistry } from '../core/brain-registry.ts';
+import { getCliOptions } from '../core/cli-options.ts';
 import { createEngine } from '../core/engine-factory.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { assertAllowedScopes, hasAnyWorkScope, parseScopeString, storedScopesForCli } from '../core/scope.ts';
@@ -42,6 +45,7 @@ import { assertActiveSourceIds, clientReadsChange, parseCreateSourceFlags, readS
 import { migrateLegacyTokens, parseRescopeTokenArgs, renderLegacyGrantAxis, rescopeLegacyToken, resolveRescopeTarget, type MigrateLegacyResult, type RescopeTokenResult } from '../core/grants/legacy-token.ts';
 import { bindCredential, type BindingPatch, type BindingResult } from '../core/access/members.ts';
 import { bindingLine, checkBindingTarget, takeBindingFlags } from './auth-binding.ts';
+import { paidCallsOffLine } from './config/paid-calls-off-value.ts';
 import { mintToken } from './auth-mint.ts';
 import { assertCredentialScoped, logReadsUnscopedChange } from '../core/access/requester-scope.ts';
 import { exitCliError } from '../cli/cli-error.ts';
@@ -49,17 +53,27 @@ export { listClientRows, renderPrivateFacts };
 import { OperationError } from '../core/ops/contract.ts';
 
 /**
- * Acquire an engine from the active config, run `fn` with a SqlQuery, and
- * disconnect afterward. Loud-fails when no config is present (matches the
- * prior behavior of getDatabaseUrl(requireDb=true) — auth commands need a
- * brain to write to).
+ * Acquire an engine on the brain this command selects (--brain, GBRAIN_BRAIN_ID,
+ * the folder, else the host), run `fn` with a SqlQuery, and disconnect
+ * afterward. Loud-fails when no config is present, and on an unknown or
+ * disabled mount: a named brain never falls back to the host's keys.
  */
 async function withConfiguredSql<T>(
   fn: (sql: SqlQuery, engine: BrainEngine) => Promise<T>,
 ): Promise<T> {
+  const brainId = resolveBrainId(getCliOptions().brain);
+  if (brainId !== HOST_BRAIN_ID) {
+    const { engine } = await loadRegistry().getBrain(brainId);
+    console.error(`Brain: ${brainId}`);
+    try { return await fn(sqlQueryForEngine(engine), engine); } finally { await engine.disconnect(); }
+  }
   const config = loadConfig();
   if (!config) {
     console.error('No GBrain config found. Run `gbrain init` first, or set DATABASE_URL / GBRAIN_DATABASE_URL.');
+    process.exit(1);
+  }
+  if (isThinClient(config) && !config.database_url) {
+    console.error(`This computer uses the brain at ${config.remote_mcp!.mcp_url}, so its keys can't be changed from here. Nothing was changed. Run this on the machine that hosts that brain.`);
     process.exit(1);
   }
   const engineConfig = toEngineConfig(config);
@@ -117,8 +131,8 @@ async function create(name: string, opts: { takesHolders?: string[]; scopes?: st
       if (bound) console.log(`${bindingLine(bound)}\n`);
       console.log(`  ${token}\n`);
       console.log('Save this token — it will not be shown again.');
-      console.log(`Revoke with: gbrain auth revoke "${name}" (or gbrain auth revoke --id <id> from auth list)`);
-      console.log(`Change its grants: gbrain auth rescope --token "${name}" --takes-holders world,garry (or --sources, --operations)`);
+      console.log(`Revoke with: gbrain auth revoke "${name}"${mountedBrainFlag()} (or gbrain auth revoke --id <id>${mountedBrainFlag()} from auth list)`);
+      console.log(`Change its grants: gbrain auth rescope --token "${name}" --takes-holders world,garry${mountedBrainFlag()} (or --sources, --operations)`);
       const grant = { principal: { kind: 'legacy_token' as const, id }, scopes: opts.scopes ?? ['read', 'write', 'admin'], sources: sources ?? { kind: 'default' as const }, readShared: opts.readShared === true };
       if (sources) for (const line of await readSetLines(engine, grant, bound?.member ?? opts.binding?.member ?? null)) console.log(line);
       if (!opts.binding?.mayActFor?.length) writeExposureNotice(sharedTokenNotice({ kind: 'legacy_token', name }, { census: await credentialCensus(engine, grant), serves: await exposureServes(engine) }));
@@ -782,7 +796,7 @@ export function formatRegisterClientOutput(name: string, r: RegisteredClient, pa
   } else {
     lines.push('Public client (PKCE-only) — no secret needed.');
   }
-  lines.push(`Revoke with: gbrain auth revoke-client "${r.clientId}"`);
+  lines.push(`Revoke with: gbrain auth revoke-client "${r.clientId}"${mountedBrainFlag()}`);
   return lines;
 }
 
@@ -885,7 +899,7 @@ async function runRescope(rawArgs: string[], clientParser?: (args: string[]) => 
         }
         const parsedToken = parseRescopeTokenArgs(command.kind === 'bare' ? [command.name, ...command.args] : command.args);
         const shown = await rescopeLegacyToken(engine, parsedToken);
-        printTokenRescope(shown, parsedToken.json);
+        await printTokenRescope(engine, shown, parsedToken.json);
         return shown.changed || parsedToken.json ? undefined : console.log(`  All limits: ${describeTokenLimits((await readStoredToken(engine, { id: shown.id }))!)}`);
       }
       // GBRA-218: the binding is validated before any grant changes and applied after them; it is not a grant axis.
@@ -905,7 +919,7 @@ async function runRescope(rawArgs: string[], clientParser?: (args: string[]) => 
       const result = await rescopeLegacyToken(engine, parsed);
       const bound = await bindCredential(engine, { kind: 'token', id: result.id }, binding.patch, { dryRun });
       auditReadsUnscoped(bound, `token ${result.name}`, dryRun);
-      printTokenRescope(result, parsed.json, bound);
+      await printTokenRescope(engine, result, parsed.json, bound);
     });
   } catch (error) {
     if (error instanceof OperationError) exitCliError(error, 'auth');
@@ -943,6 +957,7 @@ async function rescopeClientWith(engine: BrainEngine, clientId: string, parsed: 
     console.log(`OAuth client grants: ${existing.clientName} (${clientId})`);
     console.log(`  Revision: ${existing.revision}`);
     printClientGrantAxes(existing);
+    for (const line of await paidCallsOffLine(engine, clientId)) console.log(line);
     if (inactive) console.log(`  ${formatInactiveGrantSources(inactive)}`);
     if (bound) { console.log(bindingLine(bound, parsed.dryRun)); return; }
     console.log(`No change made. To change a grant, pass a grant flag, for example: gbrain auth rescope --client ${clientId} --sources default --dry-run`);
@@ -981,7 +996,7 @@ function printClientGrantAxes(grant: ClientGrant, before?: ClientGrant) {
   if (before) for (const line of privateFactsWarning(before.privateFacts, grant.privateFacts)) console.log(line);
 }
 
-function printTokenRescope(result: RescopeTokenResult, json: boolean, bound?: BindingResult) {
+async function printTokenRescope(engine: BrainEngine, result: RescopeTokenResult, json: boolean, bound?: BindingResult) {
   if (json) { console.log(JSON.stringify(bound ? { ...result, binding: bound } : result, null, 2)); return; }
   const verb = !result.changed ? 'grants' : result.dryRun ? 'grant preview' : 'rescoped';
   console.log(`Legacy token ${verb}: ${result.name} (${result.id})`);
@@ -996,6 +1011,7 @@ function printTokenRescope(result: RescopeTokenResult, json: boolean, bound?: Bi
     console.log(`  Private pages: ${ppBefore === ppAfter ? ppAfter : `${ppBefore} -> ${ppAfter}`}`);
   }
   for (const line of privateFactsRescopeLines(result.before.privateFacts, result.after.privateFacts)) console.log(line);
+  for (const line of await paidCallsOffLine(engine, result.id)) console.log(line);
   console.log(`  Grant revision: ${result.revision.before === result.revision.after ? result.revision.after : `${result.revision.before} -> ${result.revision.after}`}`);
   for (const line of readsChangeLines(result.reads, !!result.before.readShared, !!result.after.readShared, `--token ${result.name}`)) console.log(line);
   if (bound) console.log(bindingLine(bound, result.dryRun));

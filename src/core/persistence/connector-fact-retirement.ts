@@ -14,8 +14,10 @@ import type { GBrainConfig } from '../config.ts';
 import { opError, type OperationContext } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { prepareFenceRowRetirement } from '../facts/fence-fact-append.ts';
+import { keptFactSql, type KeepFacts } from '../trust/tier.ts';
 import { withPageTierKept } from '../trust/fence-append.ts';
 import { digest } from './digest.ts';
+import { extractionPendingForPage } from './effect-facts.ts';
 import type { PreparedMutation } from './coordinator.ts';
 import type { WriteRequest } from './model.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
@@ -27,6 +29,8 @@ export interface ConnectorFactRetirementIntent extends Record<string, unknown> {
   /** The exact facts.source value the connector wrote; only rows carrying it are retired. */
   fact_source: string;
   fact_ids: number[];
+  /** Set for facts extracted from a connector page: those a person confirmed by now stay (#13276). */
+  keep?: KeepFacts;
   /** Recorded on each struck fence row. */
   note: string;
 }
@@ -37,7 +41,7 @@ interface OwnedRow { id: number; fact: string; entity_slug: string | null; row_n
 export const factPageSql = (f: string) => `COALESCE(${f}.source_markdown_slug, CASE WHEN ${f}.row_num IS NULL THEN ${f}.entity_slug END)`;
 
 async function ownedRows(db: BrainEngine, row: WriteRequest, intent: ConnectorFactRetirementIntent, lock = false): Promise<OwnedRow[]> {
-  const rows = await db.executeRaw<OwnedRow>(`SELECT id,fact,entity_slug,row_num,source_markdown_slug,source,expired_at FROM facts f WHERE source_id=$1 AND id=ANY($2::int[]) AND source=$3 AND ${factPageSql('f')}=$4 AND expired_at IS NULL ORDER BY id`
+  const rows = await db.executeRaw<OwnedRow>(`SELECT id,fact,entity_slug,row_num,source_markdown_slug,source,expired_at FROM facts f WHERE source_id=$1 AND id=ANY($2::int[]) AND source=$3 AND ${factPageSql('f')}=$4 AND expired_at IS NULL${intent.keep ? ` AND NOT ${keptFactSql(intent.keep, 'f')}` : ''} ORDER BY id`
     + (lock ? ' FOR UPDATE' : ''), [row.source_id, intent.fact_ids, intent.fact_source, row.slug]);
   return rows.map(r => ({ ...r, id: Number(r.id), row_num: r.row_num === null ? null : Number(r.row_num) }));
 }
@@ -61,6 +65,8 @@ export async function prepareConnectorFactRetirement(engine: BrainEngine, row: W
   if (!live.length) return { observedRevision, noop: true, apply: async () => ({ facts_retired: 0 }) };
   const rowNums = live.flatMap(r => r.row_num === null ? [] : [r.row_num]);
   const page = rowNums.length ? await prepareFenceRowRetirement(engine, row, config, row.slug, { rowNum: rowNums, note: intent.note, validUntil: new Date(), facts: live }) : null;
+  // The page's new revision ends a read of it that still waits, so this write queues that read again.
+  const reread = page !== null && await extractionPendingForPage(engine, page.pageId!);
   const key = JSON.stringify(live);
   const validate = async (tx: BrainEngine) => {
     if (JSON.stringify(await ownedRows(tx, row, intent, true)) !== key) throw refusal(row, 'The connector\'s facts changed during preparation.', 'A fact this request retires changed while it was prepared.');
@@ -71,7 +77,7 @@ export async function prepareConnectorFactRetirement(engine: BrainEngine, row: W
       WHERE source_id=$1 AND id=ANY($2::int[]) AND source=$3 AND expired_at IS NULL RETURNING id`, [row.source_id, live.map(r => r.id), intent.fact_source]);
     if (expired.length !== live.length) throw refusal(row, 'The connector\'s facts changed during publication.', 'A fact this request retires changed during publication, so the transaction rolled back.');
     const published = page ? await withPageTierKept(tx, { sourceId: row.source_id, slug: row.slug }, () => page.mutation.apply(tx, preimage ?? null)) : {};
-    return { ...published, facts_retired: live.length, fence_struck: page !== null, fact_ids: live.map(r => r.id) };
+    return { ...published, ...(reread ? { facts_backstop: { queued: true } } : {}), facts_retired: live.length, fence_struck: page !== null, fact_ids: live.map(r => r.id) };
   };
   return page ? { ...page.mutation, observedRevision: page.observedRevision, validate, apply } : { observedRevision, validate, apply };
 }
@@ -81,7 +87,7 @@ export async function prepareConnectorFactRetirement(engine: BrainEngine, row: W
  * throws the refusal (owner_unavailable when the page's checkout has no canonical owner yet).
  */
 export async function retireConnectorFacts(engine: BrainEngine, sourceId: string, slug: string,
-  retire: { factSource: string; factIds: number[]; note: string }): Promise<Record<string, unknown>> {
+  retire: { factSource: string; factIds: number[]; note: string; keep?: KeepFacts }): Promise<Record<string, unknown>> {
   const { initializeLocalPersistence, requestPrincipalForContext } = await import('./page-mutations.ts');
   const { submissionAuthority } = await import('./authority.ts');
   const { admitWrite, getWriteRequest } = await import('./journal.ts');
@@ -102,12 +108,12 @@ export async function retireConnectorFacts(engine: BrainEngine, sourceId: string
   const authority = await submissionAuthority(ctx, CONNECTOR_FACT_RETIREMENT_OPERATION, sourceId, source.incarnation, slug);
   if (target.databaseOnlyReason) authority.databaseOnlyReason = target.databaseOnlyReason;
   const ids = [...retire.factIds].sort((a, b) => a - b);
-  const intent: ConnectorFactRetirementIntent = { kind: CONNECTOR_FACT_RETIREMENT_OPERATION, fact_source: retire.factSource, fact_ids: ids, note: retire.note };
+  const intent: ConnectorFactRetirementIntent = { kind: CONNECTOR_FACT_RETIREMENT_OPERATION, fact_source: retire.factSource, fact_ids: ids, note: retire.note, ...(retire.keep ? { keep: retire.keep } : {}) };
   // A request still under way is joined. One that ended (refused, or committed before these facts were active again) is not
   // the answer to this call, and a fact kept in the database only leaves the page's revision as it was, so it gets a new id.
   let requestId: string, prior: WriteRequest | null;
   for (let attempt = 0; ; attempt++) {
-    const key = digest({ sourceId, slug, factSource: retire.factSource, ids, revision: snapshot?.revision ?? null, ...(attempt ? { attempt } : {}) });
+    const key = digest({ sourceId, slug, factSource: retire.factSource, ids, revision: snapshot?.revision ?? null, ...(retire.keep ? { keep: retire.keep } : {}), ...(attempt ? { attempt } : {}) });
     requestId = key.slice(0, 8) + '-' + key.slice(8, 12) + '-4' + key.slice(13, 16) + '-a' + key.slice(17, 20) + '-' + key.slice(20, 32);
     prior = await getWriteRequest(engine, principal, requestId);
     if (!prior || !isTerminal(prior)) break;

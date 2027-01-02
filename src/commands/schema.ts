@@ -56,7 +56,8 @@ import {
 import type { SchemaPackManifest, PackPrimitive } from '../core/schema-pack/manifest-v1.ts';
 import { PACK_PRIMITIVES } from '../core/schema-pack/manifest-v1.ts';
 import { bundledPackPath } from '../core/schema-pack/bundled-assets.ts';
-import { gbrainPath, loadConfig, configPath, toEngineConfig, isThinClient, type GBrainConfig } from '../core/config.ts';
+import { gbrainPath, loadConfig, saveConfig, configPath, toEngineConfig, isThinClient, type GBrainConfig } from '../core/config.ts';
+import { readConfigFileStrict } from '../core/gbrain-home-guard.ts';
 import { opError } from '../core/ops/contract.ts';
 import { readDbSchemaPack } from '../core/schema-pack/best-effort.ts';
 import { sanitizeTypeForDisplay } from '../core/schema-pack/type-usage.ts';
@@ -403,14 +404,16 @@ function runUse(args: string[]): void {
   // Write to file-plane config (~/.gbrain/config.json schema_pack field).
   // Tier 6 in the resolution chain — tiers 1-5 (per-call, env, DB) can
   // still override this without editing the file.
-  const cfg = loadConfig() ?? { engine: 'pglite' as const };
-  const updated = { ...cfg, schema_pack: packName };
-  const cfgPath = configPath();
-  mkdirSync(dirname(cfgPath), { recursive: true });
-  writeFileSync(cfgPath, JSON.stringify(updated, null, 2) + '\n', 'utf-8');
+  const cfgPath = saveSchemaPack(packName);
   console.log(`✓ Active schema pack set to: ${packName}`);
   console.log(`  Written to: ${cfgPath}`);
   console.log(`\nRun \`gbrain schema active\` to verify resolution.`);
+}
+
+/** Changes `schema_pack` in the config file and nothing else: `loadConfig()` also holds this shell's database address and keys. */
+function saveSchemaPack(packName: string): string {
+  saveConfig({ ...readConfigFileStrict(configPath), schema_pack: packName } as GBrainConfig);
+  return configPath();
 }
 
 function packPathByName(name: string): string | null {
@@ -938,11 +941,7 @@ async function runDowngradeCmd(args: string[]): Promise<void> {
   if (!restoredTo) {
     restoredTo = 'gbrain-base';
   }
-  const cfg = loadConfig();
-  const updated = { ...cfg, schema_pack: restoredTo };
-  const path = configPath();
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, JSON.stringify(updated, null, 2));
+  const path = saveSchemaPack(restoredTo);
   if (json) {
     console.log(JSON.stringify({ schema_version: 1, downgraded_to: restoredTo }, null, 2));
     return;

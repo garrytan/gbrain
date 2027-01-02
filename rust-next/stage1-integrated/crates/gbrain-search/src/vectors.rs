@@ -3,8 +3,9 @@
 //! | File | Holds |
 //! |---|---|
 //! | `vectors` | each vector, at its slot's place, as 16-bit floats |
-//! | `slots` | for each slot: page, item number, `text_lsn`, and the vector's one-bit form |
-//! | `head` | which brain and how many dimensions |
+//! | `slots` | for each slot: page, item number, `text_lsn`, what the vector was made from, and its one-bit form |
+//! | `head` | which store it belongs to and how many dimensions |
+//! | `old-vectors`, `old-slots` | the same two of the store before a rebuild, until the caller has gone through its pages |
 //!
 //! Slots are places on disk, never names: a slot that is given up is filled with zeros before it is used again. The one-bit forms are also
 //! held in memory.
@@ -16,15 +17,22 @@
 use crate::files::{Dir, Handle, f32_at, seal, u32_at, u64_at, unreadable, unseal};
 use crate::quantize::{Code, Piece, Probe, Rotation, dot, from_f16_bytes, pieces, to_f16};
 use crate::{Hit, Pages, best_first, check_put};
-use gbrain_contract::crc32c;
+use gbrain_contract::{crc32c, side_by_side};
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, ErrorKind};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, RwLock};
 
-const MAGIC: &[u8; 8] = b"GBVEC002";
+const MAGIC: &[u8; 8] = b"GBVEC003";
 const HEAD: &str = "head";
-const HEAD_NEW: &str = "head.tmp";
+const SLOTS_FILE: &str = "slots";
+const VECTORS_FILE: &str = "vectors";
+const OLD_SLOTS: &str = "old-slots";
+const OLD_VECTORS: &str = "old-vectors";
+/// What `slots` holds before the first entry. It's on disk before any vector is, so `vectors` beside an empty `slots` is always a loss, never a
+/// first put that didn't finish.
+const STARTED: &[u8] = &[0];
 const SECTOR: usize = 512;
 /// How many vectors go on from the first step to the second, and from the second to the third. More of either finds more of the true nearest
 /// vectors and takes longer.
@@ -34,12 +42,33 @@ const COMPARE: usize = 300;
 const RECENT: usize = 4096;
 /// Slots in a block. A search holds up the puts to one block at a time.
 const SLOTS: usize = 1024;
+/// A copy reads so many slots at a time, and gives them in pieces of this many bytes.
+const COPIED: usize = 1024;
+const PIECE: usize = 64 << 10;
+/// How many vectors one reader compares in full before it takes the next ones.
+const AT_ONCE: usize = 32;
+/// So many blocks are worth a thread of their own.
+const PART: usize = 256;
+/// One vector as it is on the disk, and as numbers.
+type Room = (Vec<u8>, Vec<f32>);
+
+/// What a vector was made from: a hash of the model and the text it was given. The same again needs no new embedding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Origin(pub [u8; 8]);
+
+impl Origin {
+    pub fn of(model: &str, text: &str) -> Self {
+        let hash = Sha256::new().chain_update((model.len() as u64).to_le_bytes()).chain_update(model).chain_update(text).finalize();
+        Self(*hash.first_chunk().unwrap())
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Item {
     number: u32,
     slot: u32,
     sum: u32,
+    origin: Origin,
 }
 
 struct Held {
@@ -80,6 +109,10 @@ impl Block {
         self.used[at / 64] |= 1 << (at % 64);
     }
 
+    fn code(&self, at: usize) -> Code {
+        Code { pieces: self.pieces.iter().skip(at).step_by(SLOTS).copied().collect(), factor: self.factor[at] }
+    }
+
     fn clear(&mut self, at: usize) {
         self.used[at / 64] &= !(1 << (at % 64));
         self.pieces.iter_mut().skip(at).step_by(SLOTS).for_each(|piece| *piece = [0; 4]);
@@ -99,8 +132,17 @@ struct Writer {
     given_up: Vec<(u32, Option<u32>)>,
 }
 
+/// The files of the store before, and where each vector is in them.
+struct Old {
+    vectors: Handle,
+    slots: Handle,
+    slot_of: HashMap<Origin, u32>,
+}
+
 /// The vectors of one embedding column.
 pub struct Vectors {
+    dir: Dir,
+    old: Mutex<Option<Old>>,
     rotation: Rotation,
     vectors: Handle,
     slots: Handle,
@@ -119,11 +161,12 @@ struct Entry {
     number: u32,
     text_lsn: u64,
     sum: u32,
+    origin: Origin,
     code: Code,
 }
 
 impl Entry {
-    const FIXED: usize = 24;
+    const FIXED: usize = 32;
 
     fn write(&self, words: usize) -> Vec<u8> {
         let mut b = Vec::with_capacity(Self::FIXED + words * 8 + 4);
@@ -132,6 +175,7 @@ impl Entry {
         b.extend_from_slice(&self.text_lsn.to_le_bytes());
         b.extend_from_slice(&self.sum.to_le_bytes());
         b.extend_from_slice(&self.code.factor.to_le_bytes());
+        b.extend_from_slice(&self.origin.0);
         self.code.pieces.as_flattened()[..words].iter().for_each(|w| b.extend_from_slice(&w.to_le_bytes()));
         seal(b)
     }
@@ -141,58 +185,91 @@ impl Entry {
         let word = |w: &[u8]| w.as_chunks::<8>().0.first().map_or(0, |w| u64::from_le_bytes(*w));
         let piece = |p: &[u8]| std::array::from_fn(|i| p.get(i * 8..).map_or(0, word));
         let code = Code { pieces: b[Self::FIXED..].chunks(size_of::<Piece>()).map(piece).collect(), factor: f32_at(b, 20) };
-        Some(Self { page: u32_at(b, 0), number: u32_at(b, 4), text_lsn: u64_at(b, 8), sum: u32_at(b, 16), code })
+        let origin = Origin(u64_at(b, 24).to_le_bytes());
+        Some(Self { page: u32_at(b, 0), number: u32_at(b, 4), text_lsn: u64_at(b, 8), sum: u32_at(b, 16), origin, code })
     }
 }
 
-/// Whether the directory `name` holds a column's index and nothing else, or one that was never finished.
-pub fn is_index(dir: &Dir, name: &str) -> io::Result<bool> {
-    if !dir.is_dir(name)? {
-        return Ok(false);
-    }
-    let dir = dir.inside(name)?;
+/// Whose the vectors are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Of {
+    /// The brain's number, which it keeps.
+    pub brain: u128,
+    /// The store's. One that is made again gets a new one, and page numbers mean something else in it.
+    pub made: u128,
+}
+
+/// Puts the files of the store before aside. Cut short by a crash, it goes on where it was.
+fn set_aside(dir: &Dir) -> io::Result<()> {
     let names = dir.names()?;
-    if !names.iter().all(|n| [HEAD, HEAD_NEW, "slots", "vectors"].contains(&n.as_str())) {
-        return Ok(false);
+    let has = |name: &str| names.iter().any(|n| n == name);
+    // Two old ones are from a rebuild whose pages nobody has gone through to the end yet, and hold more than those made since. One alone is
+    // left from a crash.
+    let stay = has(OLD_VECTORS) && has(OLD_SLOTS);
+    let whole = has(VECTORS_FILE) && has(SLOTS_FILE);
+    for (now, old) in [(VECTORS_FILE, OLD_VECTORS), (SLOTS_FILE, OLD_SLOTS)].into_iter().filter(|(now, _)| has(now)) {
+        if !stay && (whole || !has(old)) { dir.rename(now, old) } else { dir.remove(now) }?;
     }
-    let mut magic = [0; MAGIC.len()];
-    let known = names.iter().any(|n| n == HEAD) && dir.file(HEAD)?.read_at(&mut magic, 0).is_ok() && magic[..5] == MAGIC[..5];
-    let empty = |n: &str| Ok::<_, io::Error>(!names.iter().any(|m| m == n) || dir.file(n)?.size()? == 0);
-    Ok(known || empty(HEAD)? && empty("slots")? && empty("vectors")?)
-}
-
-/// Removes a column that `is_index` knows. The file it knows it by goes last.
-pub fn remove(dir: &Dir, name: &str) -> io::Result<()> {
-    dir.remove_dir(name, HEAD)
+    dir.sync()
 }
 
 impl Vectors {
-    /// Opens the index, or starts an empty one if the files are missing, unreadable, or belong to another brain or embedding size.
-    pub fn open(dir: &Dir, brain: u128, dims: usize) -> io::Result<Self> {
+    /// Opens the index, or starts an empty one. These can be the only copies, so if there are vectors for another brain or embedding size, or
+    /// a damaged `head` leaves that open, or `slots` no longer says whose they are, it refuses and changes nothing. If this brain's store was
+    /// made again, the index starts empty, and `take` still finds their vectors until `checked`.
+    pub fn open(dir: &Dir, of: Of, dims: usize) -> io::Result<Self> {
         let rotation = Rotation::new(dims);
         let mut head = MAGIC.to_vec();
-        head.extend_from_slice(&brain.to_le_bytes());
         head.extend_from_slice(&(dims as u32).to_le_bytes());
+        head.extend_from_slice(&of.brain.to_le_bytes());
+        head.extend_from_slice(&of.made.to_le_bytes());
         let head = seal(head);
-        let mut found = vec![0; head.len()];
-        let known = dir.file(HEAD)?.read_at(&mut found, 0).is_ok() && found == head;
-        let used = dir.file(HEAD)?.size()? > 0 || dir.names()?.iter().any(|n| n == "slots" || n == "vectors");
-        if !known {
-            for name in ["slots", "vectors"] {
-                dir.remove(name)?;
+        let mut found = vec![0; dir.size(HEAD)?.min(64) as usize];
+        if !found.is_empty() && let Err(e) = dir.file(HEAD)?.read_at(&mut found, 0) {
+            if !unreadable(&e) {
+                return Err(e);
             }
-            dir.sync()?;
+            found.clear();
+        }
+        let was = unseal(&found).filter(|b| b.len() == 44);
+        let is_ours = was.is_some_and(|b| b[..28] == head[..28]);
+        let (vectors, slots) = (dir.size(VECTORS_FILE)?, dir.size(SLOTS_FILE)?);
+        let old = dir.size(OLD_VECTORS)?.max(dir.size(OLD_SLOTS)?);
+        // What `set_aside` was at when it was cut short is no loss.
+        let is_cut = is_ours && found != head && dir.size(OLD_SLOTS)? > 0;
+        if vectors > 0 && slots == 0 && !is_cut || !is_ours && vectors.max(slots).max(old) > STARTED.len() as u64 {
+            let why = match was {
+                Some(b) if b[..8] != MAGIC[..] => "made by another version".to_owned(),
+                Some(b) if b[12..28] != of.brain.to_le_bytes() => "made for another brain".to_owned(),
+                Some(_) if is_ours => "damaged: its file `slots` is missing or empty".to_owned(),
+                Some(b) => format!("made with {} dimensions, not {dims}", u32_at(b, 8)),
+                None if unseal(&found).is_some() => "made by another version".to_owned(),
+                None => "damaged: its file `head` can't be read".to_owned(),
+            };
+            let what = format!("{} holds embeddings and is {why}. None were changed. To start without them, move it elsewhere", dir.path().display());
+            return Err(io::Error::new(ErrorKind::InvalidInput, what));
+        }
+        if found != head {
+            if is_ours {
+                set_aside(dir)?;
+            }
             dir.replace(HEAD, &head)?;
         }
+        let file = dir.file(SLOTS_FILE)?;
+        if file.size()? == 0 {
+            file.write_at(STARTED, 0)?;
+        }
         let index = Self {
-            vectors: dir.file("vectors")?,
-            slots: dir.file("slots")?,
+            dir: dir.clone(),
+            old: Mutex::default(),
+            vectors: dir.file(VECTORS_FILE)?,
+            slots: file,
             known: RwLock::default(),
             blocks: RwLock::default(),
             writer: Mutex::default(),
             upkeep: Mutex::default(),
             unsure: AtomicBool::new(false),
-            damage: AtomicBool::new(used && !known),
+            damage: AtomicBool::new(false),
             rotation,
         };
         dir.sync()?;
@@ -200,7 +277,46 @@ impl Vectors {
         index.vectors.sync()?;
         index.slots.sync()?;
         index.load()?;
+        index.load_old()?;
         Ok(index)
+    }
+
+    fn load_old(&self) -> io::Result<()> {
+        let names = self.dir.names()?;
+        if ![OLD_SLOTS, OLD_VECTORS].iter().all(|n| names.iter().any(|m| m == n)) {
+            return self.drop_old();
+        }
+        let (slots, vectors) = (self.dir.file(OLD_SLOTS)?, self.dir.file(OLD_VECTORS)?);
+        let read = self.each_slot(&slots, |slot, bytes| Entry::read(bytes).map(|e| (e.origin, slot)))?;
+        let slot_of = read.into_iter().flatten().flatten().collect();
+        *self.old.lock().unwrap() = Some(Old { vectors, slots, slot_of });
+        Ok(())
+    }
+
+    fn drop_old(&self) -> io::Result<()> {
+        *self.old.lock().unwrap() = None;
+        let names = self.dir.names()?;
+        let left: Vec<_> = [OLD_SLOTS, OLD_VECTORS].into_iter().filter(|n| names.iter().any(|m| m == n)).collect();
+        if left.is_empty() {
+            return Ok(());
+        }
+        left.iter().try_for_each(|n| self.dir.remove(n))?;
+        self.dir.sync()
+    }
+
+    /// Whether `take` still has to be asked for every page, because the vectors of the store before may be in nothing else yet.
+    pub fn has_old(&self) -> bool {
+        self.old.lock().unwrap().is_some()
+    }
+
+    /// The caller has gone through all its pages, so nothing of the store before is needed any more.
+    pub fn checked(&self) -> io::Result<()> {
+        if self.old.lock().unwrap().is_some() {
+            // What was taken over has to be safe first.
+            self.flush()?;
+            self.drop_old()?;
+        }
+        Ok(())
     }
 
     fn vector_bytes(&self) -> usize {
@@ -235,41 +351,62 @@ impl Vectors {
         blocks[at].clone()
     }
 
+    /// What `see` makes of every entry of a file of slots, in their order. A cut one is empty. Many are read at once.
+    fn each_slot<T: Send>(&self, file: &Handle, see: impl Fn(u32, &[u8]) -> T + Sync) -> io::Result<Vec<Vec<T>>> {
+        let len = Some(file.size()?).filter(|n| *n != STARTED.len() as u64).unwrap_or(0);
+        // The entries of whole sectors and whole blocks, a few megabytes at a time.
+        let first = |part: usize| part as u32 * 24 * SLOTS as u32;
+        let parts = (0..).take_while(|part| self.entry_at(first(*part)) < len).count();
+        side_by_side(parts, |part| {
+            let (from, to) = (self.entry_at(first(part)), self.entry_at(first(part + 1)).min(len));
+            let mut buf = vec![0; (to - from) as usize];
+            file.read_at(&mut buf, from)?;
+            let slots = (first(part)..).map(|slot| (slot, self.entry_at(slot))).take_while(|(_, at)| *at < to);
+            let entry = |at: u64| buf.get((at - from) as usize..).and_then(|b| b.get(..self.entry_bytes())).unwrap_or(&[]);
+            Ok(slots.map(|(slot, at)| see(slot, entry(at))).collect())
+        })
+    }
+
     fn load(&self) -> io::Result<()> {
+        enum Slot {
+            Unused,
+            Damaged,
+            Of { page: u32, text_lsn: u64, item: Item },
+        }
         let mut w = self.writer.lock().unwrap();
-        let slots_len = self.slots.size()?;
         let mut pages: HashMap<u32, Held> = HashMap::new();
         let mut unused = Vec::new();
-        let mut buf = Vec::new();
-        let mut slot = 0_u32;
-        while self.entry_at(slot) < slots_len {
-            // The entries of whole sectors, a few megabytes at a time.
-            let (from, to) = (self.entry_at(slot), self.entry_at(slot + 3 * 8192).min(slots_len));
-            buf.resize((to - from) as usize, 0);
-            self.slots.read_at(&mut buf, from)?;
-            while self.entry_at(slot) < to {
-                let at = (self.entry_at(slot) - from) as usize;
-                let bytes = buf.get(at..at + self.entry_bytes()).unwrap_or(&[]);
-                if bytes.iter().all(|b| *b == 0) {
-                    unused.push(slot);
-                } else if let Some(e) = Entry::read(bytes) {
-                    let held = pages.entry(e.page).or_insert(Held { text_lsn: e.text_lsn, put: 0, items: Vec::with_capacity(2) });
-                    if held.text_lsn < e.text_lsn {
-                        w.given_up.extend(held.items.drain(..).map(|i| (i.slot, Some(e.page))));
-                        held.text_lsn = e.text_lsn;
-                    }
-                    if held.text_lsn == e.text_lsn && held.items.iter().all(|i| i.number != e.number) {
-                        held.items.push(Item { number: e.number, slot, sum: e.sum });
-                        self.block(slot).write().unwrap().set(slot as usize % SLOTS, e.page, e.number, &e.code);
-                    } else {
-                        w.given_up.push((slot, Some(e.page)));
-                    }
-                } else {
+        let read = self.each_slot(&self.slots, |slot, bytes| {
+            if bytes.iter().all(|b| *b == 0) {
+                return Slot::Unused;
+            }
+            let Some(e) = Entry::read(bytes) else { return Slot::Damaged };
+            // Those given up below are cleared again.
+            self.block(slot).write().unwrap().set(slot as usize % SLOTS, e.page, e.number, &e.code);
+            Slot::Of { page: e.page, text_lsn: e.text_lsn, item: Item { number: e.number, slot, sum: e.sum, origin: e.origin } }
+        })?;
+        let mut slot = 0;
+        for found in read.into_iter().flatten() {
+            match found {
+                Slot::Unused => unused.push(slot),
+                Slot::Damaged => {
                     self.damage.store(true, SeqCst);
                     w.given_up.push((slot, None));
                 }
-                slot += 1;
+                Slot::Of { page, text_lsn, item } => {
+                    let held = pages.entry(page).or_insert(Held { text_lsn, put: 0, items: Vec::with_capacity(2) });
+                    if held.text_lsn < text_lsn {
+                        w.given_up.extend(held.items.drain(..).map(|i| (i.slot, Some(page))));
+                        held.text_lsn = text_lsn;
+                    }
+                    if held.text_lsn == text_lsn && held.items.iter().all(|i| i.number != item.number) {
+                        held.items.push(item);
+                    } else {
+                        w.given_up.push((slot, Some(page)));
+                    }
+                }
             }
+            slot += 1;
         }
         w.end = slot.max(self.vectors.size()?.div_ceil(self.vector_bytes() as u64) as u32);
         unused.extend(slot..w.end);
@@ -280,6 +417,37 @@ impl Vectors {
         pages.shrink_to_fit();
         let highest = pages.keys().max().copied().unwrap_or(0);
         *self.known.write().unwrap() = Known { pages, highest, ..Known::default() };
+        Ok(())
+    }
+
+    /// Gives the files as they are on the disk, each from its start on, by name and piece. Puts, flushes and purges go on between two pieces, so call
+    /// `flush` first. A page that is put meanwhile can be missing. Whoever opens these files with the same store has the rest.
+    pub fn copy<E: From<io::Error>>(&self, mut give: impl FnMut(&'static str, &[u8]) -> Result<(), E>) -> Result<(), E> {
+        let mut head = vec![0; self.dir.size(HEAD)? as usize];
+        self.dir.file(HEAD)?.read_at(&mut head, 0)?;
+        give(HEAD, &head)?;
+        let ends = [self.slots.size()?, self.vectors.size()?];
+        let mut buf = Vec::new();
+        for first in (0..).step_by(COPIED) {
+            let from = [self.entry_at(first), self.vector_at(first)];
+            if from[0] >= ends[0] && from[1] >= ends[1] {
+                return Ok(());
+            }
+            // A slot is filled with zeros and used again only under this lock, so an entry and its vector belong together.
+            let one = self.upkeep.lock().unwrap();
+            let to = [self.entry_at(first + COPIED as u32), self.vector_at(first + COPIED as u32)];
+            let parts = [0, 1].map(|i| (from[i].min(ends[i])..to[i].min(ends[i]), [&self.slots, &self.vectors][i]));
+            buf.clear();
+            for (range, file) in &parts {
+                let was = buf.len();
+                buf.resize(was + (range.end - range.start) as usize, 0);
+                file.read_at(&mut buf[was..], range.start)?;
+            }
+            drop(one);
+            let (slots, vectors) = buf.split_at((parts[0].0.end - parts[0].0.start) as usize);
+            slots.chunks(PIECE).try_for_each(|p| give(SLOTS_FILE, p))?;
+            vectors.chunks(PIECE).try_for_each(|p| give(VECTORS_FILE, p))?;
+        }
         Ok(())
     }
 
@@ -312,16 +480,99 @@ impl Vectors {
     }
 
     /// Adds a page's vectors. A newer `text_lsn` replaces what the page had, an older one changes nothing, and the same one adds to it.
-    pub fn put(&self, page: u32, text_lsn: u64, items: &[(u32, &[f32])]) -> io::Result<()> {
+    pub fn put(&self, page: u32, text_lsn: u64, items: &[(u32, Origin, &[f32])]) -> io::Result<()> {
         check_put(page, text_lsn, items.iter().map(|i| i.0))?;
         let mut ready = Vec::with_capacity(items.len());
-        for (number, vector) in items {
+        for (number, origin, vector) in items {
             let v = self.rotation.unit(vector).ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, format!("page {page}, item {number}: not a vector of this column")))?;
             let bytes: Vec<u8> = v.iter().flat_map(|x| to_f16(*x).to_le_bytes()).collect();
             let sum = crc32c(&bytes);
-            ready.push((Entry { page, number: *number, text_lsn, sum, code: Code::new(&v) }, bytes));
+            ready.push((Entry { page, number: *number, text_lsn, sum, origin: *origin, code: Code::new(&v) }, bytes));
         }
+        self.add(page, text_lsn, ready)
+    }
 
+    /// Puts what a page's new text needs, as far as its last text or the store before had it, and returns the numbers of those that still have
+    /// to be made.
+    pub fn take(&self, page: u32, text_lsn: u64, items: &[(u32, Origin)]) -> io::Result<Vec<u32>> {
+        check_put(page, text_lsn, items.iter().map(|i| i.0))?;
+        let mut ready = Vec::with_capacity(items.len());
+        let mut missing = Vec::new();
+        {
+            // While `known` is held nobody else gets a slot of the page's.
+            let known = self.known.read().unwrap();
+            let held = known.pages.get(&page);
+            let old = self.old.lock().unwrap();
+            for (number, origin) in items {
+                if held.is_some_and(|h| h.text_lsn >= text_lsn && h.items.iter().any(|i| i.number == *number && i.origin == *origin)) {
+                    continue;
+                }
+                let own = held.and_then(|h| h.items.iter().find(|i| i.origin == *origin)).map(|i| {
+                    let code = self.block(i.slot).read().unwrap().code(i.slot as usize % SLOTS);
+                    self.vector_of(&self.vectors, i.slot, Entry { page, number: *number, text_lsn, sum: i.sum, origin: *origin, code })
+                });
+                let old = || {
+                    let old = old.as_ref()?;
+                    let slot = *old.slot_of.get(origin)?;
+                    let mut bytes = vec![0; self.entry_bytes()];
+                    match old.slots.read_at(&mut bytes, self.entry_at(slot)) {
+                        Err(e) if !unreadable(&e) => return Some(Err(e)),
+                        _ => {}
+                    }
+                    let entry = Entry::read(&bytes).filter(|e| e.origin == *origin)?;
+                    Some(self.vector_of(&old.vectors, slot, Entry { page, number: *number, text_lsn, ..entry }))
+                };
+                match own.or_else(old).transpose()?.flatten() {
+                    Some(found) => ready.push(found),
+                    None => missing.push(*number),
+                }
+            }
+        }
+        self.add(page, text_lsn, ready)?;
+        Ok(missing)
+    }
+
+    /// Those of the page that aren't as these, bit for bit, once these are rounded as `put` does it: missing, others, or more.
+    pub fn others(&self, page: u32, items: &[(u32, Origin, &[f32])]) -> io::Result<Vec<u32>> {
+        let known = self.known.read().unwrap();
+        let held = known.pages.get(&page).map_or(&[][..], |h| &h.items);
+        let mut out: Vec<u32> = held
+            .iter()
+            .map(|h| h.number)
+            .filter(|n| items.iter().all(|i| i.0 != *n))
+            .collect();
+        for (number, origin, vector) in items {
+            let v = self.rotation.unit(vector).unwrap_or_default();
+            let bytes: Vec<u8> = v.iter().flat_map(|x| to_f16(*x).to_le_bytes()).collect();
+            let mut there = vec![0; self.vector_bytes()];
+            let same = match held
+                .iter()
+                .find(|h| h.number == *number && h.origin == *origin)
+            {
+                Some(h) => {
+                    self.vectors.read_at(&mut there, self.vector_at(h.slot))?;
+                    there == bytes
+                }
+                None => false,
+            };
+            if !same {
+                out.push(*number);
+            }
+        }
+        out.sort_unstable();
+        Ok(out)
+    }
+
+    /// The vector in `slot` of a file, if it's still the one that `entry` says.
+    fn vector_of(&self, file: &Handle, slot: u32, entry: Entry) -> io::Result<Option<(Entry, Vec<u8>)>> {
+        let mut bytes = vec![0; self.vector_bytes()];
+        match file.read_at(&mut bytes, self.vector_at(slot)) {
+            Err(e) if !unreadable(&e) => Err(e),
+            read => Ok((read.is_ok() && crc32c(&bytes) == entry.sum).then_some((entry, bytes))),
+        }
+    }
+
+    fn add(&self, page: u32, text_lsn: u64, ready: Vec<(Entry, Vec<u8>)>) -> io::Result<()> {
         let mut w = self.writer.lock().unwrap();
         let (old, same) = match self.known.read().unwrap().pages.get(&page) {
             Some(h) if h.text_lsn > text_lsn => return Ok(()),
@@ -330,7 +581,7 @@ impl Vectors {
         };
         let mut kept: Vec<Item> = if same { old.clone() } else { Vec::new() };
         for (entry, bytes) in ready {
-            if kept.iter().any(|i| i.number == entry.number && i.sum == entry.sum) {
+            if kept.iter().any(|i| i.number == entry.number && i.sum == entry.sum && i.origin == entry.origin) {
                 continue;
             }
             let slot = w.free.pop().unwrap_or_else(|| {
@@ -346,7 +597,7 @@ impl Vectors {
             w.waiting.insert(slot, entry.write(self.rotation.width / 64));
             self.block(slot).write().unwrap().set(slot as usize % SLOTS, page, entry.number, &entry.code);
             kept.retain(|i| i.number != entry.number);
-            kept.push(Item { number: entry.number, slot, sum: entry.sum });
+            kept.push(Item { number: entry.number, slot, sum: entry.sum, origin: entry.origin });
         }
         let gone: Vec<Item> = old.into_iter().filter(|o| kept.iter().all(|k| k.slot != o.slot)).collect();
         {
@@ -439,7 +690,7 @@ impl Vectors {
         done
     }
 
-    /// Returns once no file holds a vector of these pages.
+    /// Returns once no file holds a vector of these pages. After a rebuild, the files of the store before still can, until `checked`.
     pub fn purge(&self, pages: &[u32]) -> io::Result<()> {
         let _one = self.upkeep.lock().unwrap();
         self.sure()?;
@@ -458,7 +709,11 @@ impl Vectors {
         self.clear(gone)
     }
 
-    fn read_vector(&self, slot: u32, bytes: &mut [u8], out: &mut [f32]) -> io::Result<()> {
+    fn room(&self) -> Room {
+        (vec![0; self.vector_bytes()], vec![0.0; self.rotation.width])
+    }
+
+    fn read_vector(&self, slot: u32, (bytes, out): &mut Room) -> io::Result<()> {
         self.vectors.read_at(bytes, self.vector_at(slot))?;
         from_f16_bytes(bytes, out);
         Ok(())
@@ -477,24 +732,30 @@ impl Vectors {
         let mut look = self.promising(&query, within, KEEP.max(count * 64).min(slots), COMPARE.max(count * 10).min(slots));
         look.sort_unstable();
 
-        let (mut bytes, mut v) = (vec![0; self.vector_bytes()], vec![0.0; self.rotation.width]);
-        let mut compare = |page: u32, held: &Held, item: &Item| match self.read_vector(item.slot, &mut bytes, &mut v) {
-            Ok(()) if crc32c(&bytes) == item.sum => Ok(Some(Hit { page, text_lsn: held.text_lsn, number: item.number, score: f64::from(dot(&query, &v)) })),
+        let mut room = self.room();
+        let compare = |room: &mut Room, page: u32, held: &Held, item: &Item| match self.read_vector(item.slot, room) {
+            Ok(()) if crc32c(&room.0) == item.sum => Ok(Some(Hit { page, text_lsn: held.text_lsn, number: item.number, score: f64::from(dot(&query, &room.1)), share: 1.0 })),
             Err(e) if !unreadable(&e) => Err(e),
             _ => {
                 self.damage.store(true, SeqCst);
                 Ok(None)
             }
         };
-        let mut hits: Vec<Hit> = Vec::with_capacity(look.len());
-        for (slot, page) in look {
-            // Nothing can take a page's slot while `known` is held, so the vector read is that page's own.
-            let known = self.known.read().unwrap();
-            let held = known.pages.get(&page).filter(|h| h.put <= before);
-            if let Some((held, item)) = held.and_then(|h| Some((h, h.items.iter().find(|i| i.slot == slot)?))) {
-                hits.extend(compare(page, held, item)?);
+        // Where the system doesn't have them in memory, each is a wait for the disk of its own.
+        let some: Vec<&[(u32, u32)]> = look.chunks(AT_ONCE).collect();
+        let read = side_by_side(some.len(), |n| {
+            let (mut room, mut hits) = (self.room(), Vec::with_capacity(AT_ONCE));
+            for (slot, page) in some[n] {
+                // Nothing can take a page's slot while `known` is held, so the vector read is that page's own.
+                let known = self.known.read().unwrap();
+                let held = known.pages.get(page).filter(|h| h.put <= before);
+                if let Some((held, item)) = held.and_then(|h| Some((h, h.items.iter().find(|i| i.slot == *slot)?))) {
+                    hits.extend(compare(&mut room, *page, held, item)?);
+                }
             }
-        }
+            Ok::<_, io::Error>(hits)
+        })?;
+        let mut hits: Vec<Hit> = read.into_iter().flatten().collect();
 
         // Pages purged or put again since the search began count as they are now. `known` stays held, so every hit is from what its page has at
         // this one moment.
@@ -511,7 +772,7 @@ impl Vectors {
         for page in again.into_iter().filter(|p| within.is_none_or(|w| w.contains(*p))) {
             let Some(held) = known.pages.get(&page) else { continue };
             for item in &held.items {
-                hits.extend(compare(page, held, item)?);
+                hits.extend(compare(&mut room, page, held, item)?);
             }
         }
         drop(known);
@@ -531,7 +792,6 @@ impl Vectors {
             }
         }
         let blocks = self.blocks.read().unwrap().clone();
-        let mut first = First::new(query, keep);
         // One bit for each page, because every vector asks.
         let wanted = within.map(|w| {
             let highest = self.known.read().unwrap().highest;
@@ -540,18 +800,23 @@ impl Vectors {
             bits
         });
         let may = |page: u32| wanted.as_ref().map_or(1, |w| w.get(page as usize / 64).map_or(0, |bits| bits >> (page % 64) & 1));
-        for (b, block) in blocks.iter().enumerate() {
-            let block = block.read().unwrap();
-            for (word, used) in block.used.iter().enumerate().filter(|(_, used)| **used != 0) {
-                let from = word * 64;
-                let mut mask = *used;
-                if wanted.is_some() {
-                    mask &= block.page[from..from + 64].iter().enumerate().fold(0, |m, (i, page)| m | may(*page) << i);
+        let part = blocks.len().div_ceil(std::thread::available_parallelism().map_or(1, usize::from)).max(PART);
+        let parts = side_by_side(blocks.len().div_ceil(part), |n| {
+            let mut first = First::new(query, keep);
+            for (b, block) in blocks.iter().enumerate().skip(n * part).take(part) {
+                let block = block.read().unwrap();
+                for (word, used) in block.used.iter().enumerate().filter(|(_, used)| **used != 0) {
+                    let from = word * 64;
+                    let mut mask = *used;
+                    if wanted.is_some() {
+                        mask &= block.page[from..from + 64].iter().enumerate().fold(0, |m, (i, page)| m | may(*page) << i);
+                    }
+                    first.weigh((b * SLOTS + from) as u32, mask, block.pieces[from..from + 64].as_array().unwrap());
                 }
-                first.weigh((b * SLOTS + from) as u32, mask, block.pieces[from..from + 64].as_array().unwrap());
             }
-        }
-        let kept = first.done();
+            Ok::<_, std::convert::Infallible>(first)
+        });
+        let kept = First::best(parts.unwrap_or_else(|never| match never {}), keep);
 
         let probes = Probe::<4>::of(query);
         let mut gathered = vec![[[0; 4]; 64]; probes.len()];
@@ -637,9 +902,19 @@ impl First {
         }
     }
 
-    fn done(mut self) -> Vec<u32> {
-        let (pieces, slots) = (self.pieces, self.slots);
-        self.add(&pieces, &slots, self.waiting);
-        self.kept.into_iter().filter(|(sum, _)| *sum as usize >= self.least).map(|(_, slot)| slot).collect()
+    /// The best of all vectors, when each of `parts` has weighed some of them. What a part left out is worse than `keep` of its own.
+    fn best(mut parts: Vec<Self>, keep: usize) -> Vec<u32> {
+        for p in &mut parts {
+            let (pieces, slots) = (p.pieces, p.slots);
+            p.add(&pieces, &slots, p.waiting);
+        }
+        let mut least = parts.iter().map(|p| p.least).max().unwrap_or(0);
+        let with = |sum: usize| parts.iter().map(|p| p.counts[sum]).sum::<usize>();
+        let mut held: usize = (least..Probe::<3>::LIMIT as usize * 2).map(with).sum();
+        while held - with(least) >= keep {
+            held -= with(least);
+            least += 1;
+        }
+        parts.into_iter().flat_map(|p| p.kept).filter(|(sum, _)| *sum as usize >= least).map(|(_, slot)| slot).collect()
     }
 }

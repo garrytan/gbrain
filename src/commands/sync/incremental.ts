@@ -4,11 +4,13 @@
  * renames, imports, finalize — sharing one `SyncRun`; each drain returns a
  * partial result when the run aborts, which ends the sync.
  */
+import { readSwitch } from '../../core/config-switches.ts';
 import { cliOptsToProgressOptions, getCliOptions } from '../../core/cli-options.ts';
-import { slog } from '../../core/console-prefix.ts';
+import { serr, slog } from '../../core/console-prefix.ts';
 import type { BrainEngine } from '../../core/engine.ts';
 import { recordCompleted } from '../../core/op-checkpoint.ts';
 import { createProgress } from '../../core/progress.ts';
+import { FACTS_PAGES_PER_RUN, openOwedFacts, settleOwedFacts } from '../../core/facts/owed.ts';
 import type { SyncOpts, SyncResult } from '../sync.ts';
 import { sweepUnsyncableModified, runDeletesPhase } from './deletes.ts';
 import { finishWithoutChanges, finalizeIncrementalSync } from './finalize.ts';
@@ -16,8 +18,11 @@ import { legacyHoldFields, openLegacyHolds, type LegacyHolds } from './holds.ts'
 import { runImportsPhase } from './imports.ts';
 import { preflightIncrementalSync } from './preflight.ts';
 import { runRenamesPhase } from './renames.ts';
+import { skippedForSlug } from './slug-collisions.ts';
+import type { SyncSlugCollision } from '../../core/persistence/sync-discovery.ts';
 import { readUpstreamDivergence, type UpstreamResultField } from '../../core/sync-upstream-rewrite.ts';
 import { createSyncRun, abortUnpersistedPin, registerCheckpointCleanup, type SyncPlan } from './sync-run.ts';
+import { NOTHING_RAN, settleUncommittedImports, syncFinished } from './uncommitted-imports.ts';
 import { scanClassicReasons, withReasonNotices } from './reasons.ts';
 
 export async function performSyncInner(engine: BrainEngine, opts: SyncOpts): Promise<SyncResult & UpstreamResultField> {
@@ -25,14 +30,40 @@ export async function performSyncInner(engine: BrainEngine, opts: SyncOpts): Pro
   const holds = await openLegacyHolds(engine, opts.sourceId);
   const result = await runSyncPhases(engine, opts, holds);
   const upstream = opts.sourceId ? await readUpstreamDivergence(engine, opts.sourceId) : null;
-  return { ...result, ...(holds ? await legacyHoldFields(engine, holds) : {}), ...(upstream ? { upstream } : {}) };
+  // #12522: a skipped file is named by every sync until it is imported, also when Git has nothing new.
+  const slugCollisions = result.status === 'partial' ? [] : await namedSkips(engine, holds);
+  return { ...result, ...(holds ? await legacyHoldFields(engine, holds) : {}), ...(slugCollisions.length ? { slugCollisions } : {}), ...(upstream ? { upstream } : {}) };
+}
+
+/** The sync's work is already saved here, so a failed listing is reported and does not fail it. */
+async function namedSkips(engine: BrainEngine, holds: LegacyHolds | null): Promise<SyncSlugCollision[]> {
+  if (!holds?.pageFiles) return [];
+  try {
+    return await skippedForSlug(engine, holds.sourceId, await holds.pageFiles());
+  } catch (error) {
+    serr(`  [sync] could not list files that share a page name (${error instanceof Error ? error.message : String(error)}); check them with gbrain doctor.`);
+    return [];
+  }
+}
+
+const factsOwingRun = (opts: SyncOpts) => ({ sourceId: opts.sourceId ?? 'default', noExtract: opts.noExtract, remote: opts.remote });
+
+/** #13122: a sync that got to its end, also one that found nothing new, offers the pages an earlier one left owed. */
+async function settleEarlierRuns(engine: BrainEngine, opts: SyncOpts, result: SyncResult): Promise<SyncResult> {
+  if (['synced', 'up_to_date', 'blocked_by_failures'].includes(result.status) && !opts.dryRun && !opts.signal?.aborted) {
+    await settleOwedFacts(engine, { ...factsOwingRun(opts), offered: result.pagesAffected, session: slug => ({ sessionId: `sync:${slug}` }) }).catch((err: unknown) => {
+      serr(`  Pages an earlier, stopped sync saved were not queued for fact extraction: ${err instanceof Error ? err.message : String(err)}`);
+    });
+  }
+  return result;
 }
 
 async function runSyncPhases(engine: BrainEngine, opts: SyncOpts, holds: LegacyHolds | null): Promise<SyncResult> {
   const pre = await preflightIncrementalSync(engine, opts, holds);
-  if ('done' in pre) return pre.done;
+  // A connector run settles its own.
+  if ('done' in pre) return pre.connector ? pre.done : settleEarlierRuns(engine, opts, pre.done);
   const plan = await withPassReasons(engine, pre.plan);
-  return withReasonNotices(await runPlannedPhases(engine, plan), plan.reasons, plan.opts.sourceId);
+  return withReasonNotices(await settleEarlierRuns(engine, opts, await runPlannedPhases(engine, plan)), plan.reasons, plan.opts.sourceId);
 }
 
 /** GBRA-217: the pass's one reason-trailer scan over `last_commit..pin`, when it imports or renames files. */
@@ -49,7 +80,10 @@ async function runPlannedPhases(engine: BrainEngine, plan: SyncPlan): Promise<Sy
   const swept = await sweepUnsyncableModified(engine, plan);
 
   const unchanged = await finishWithoutChanges(engine, plan, swept);
-  if (unchanged) return unchanged;
+  if (unchanged) {
+    await settleUncommittedImports(plan.uncommitted, NOTHING_RAN);
+    return unchanged;
+  }
 
   const combinedChanges = totalChanges + (plan.upgradeRechunk?.pagesAffected.length ?? 0);
   const noEmbed = opts.noEmbed || opts.embedDeferred === true || combinedChanges > 100;
@@ -74,6 +108,10 @@ async function runPlannedPhases(engine: BrainEngine, plan: SyncPlan): Promise<Sy
 
   registerCheckpointCleanup(run);
 
+  // Whether a larger range changed few enough pages to read them for facts is known only at its end, so it records none.
+  const { added, modified, renamed } = plan.filtered;
+  if (added.length + modified.length + renamed.length <= FACTS_PAGES_PER_RUN) run.owed = await openOwedFacts(engine, factsOwingRun(opts));
+
   // Per-file progress on stderr so agents see each step of a big sync.
   // Phases: sync.deletes, sync.renames, sync.imports.
   const progress = createProgress(cliOptsToProgressOptions(getCliOptions()));
@@ -83,17 +121,22 @@ async function runPlannedPhases(engine: BrainEngine, plan: SyncPlan): Promise<Sy
   // NOTE: none of the phase calls below may run inside engine.transaction().
   // importFromContent opens its own per-file transaction and PGLite
   // transactions are not reentrant (#132 — see imports.ts).
-  return (await runDeletesPhase(run, plan, progress))
-    ?? (await runRenamesPhase(run, plan, progress, noEmbed))
-    ?? (await runImportsPhase(run, plan, progress, noEmbed))
-    ?? (await finalizeIncrementalSync(run, plan, { noEmbed, typeWarningsEnabled, start }));
+  await plan.uncommitted?.begin();
+  let result: SyncResult | undefined;
+  try {
+    return result = (await runDeletesPhase(run, plan, progress))
+      ?? (await runRenamesPhase(run, plan, progress, noEmbed))
+      ?? (await runImportsPhase(run, plan, progress, noEmbed))
+      ?? (await finalizeIncrementalSync(run, plan, { noEmbed, typeWarningsEnabled, start }));
+  } finally {
+    await settleUncommittedImports(plan.uncommitted, { processed: path => run.completed.has(path), finished: syncFinished(result) });
+  }
 }
 
 async function readTypeWarningsEnabled(engine: BrainEngine): Promise<boolean> {
   let typeWarningsEnabled = true;
   try {
-    const v = await engine.getConfig('schema.type_warnings');
-    typeWarningsEnabled = !(v === 'false' || v === '0' || v === 'off');
+    typeWarningsEnabled = await readSwitch(engine, 'schema.type_warnings', true);
   } catch { /* config unavailable → default on */ }
   return typeWarningsEnabled;
 }

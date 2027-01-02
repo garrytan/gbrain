@@ -37,6 +37,10 @@ import {
   homeDirInWorktreeEntry,
   defaultSourcePathEntry,
 } from './checks/local-audits.ts';
+import { spendHookEntry } from './checks/spend-hook.ts';
+import { custodyEntry } from './checks/custody.ts';
+import { onePasswordEntry } from './checks/onepassword-sync.ts';
+import { chatAppsEntry } from './checks/chat-apps.ts';
 import { mountPathBoundaryEntry } from './checks/mount-path-boundary.ts';
 import { relayParentCardsEntry } from './checks/relay-parent-cards.ts';
 import {
@@ -46,11 +50,12 @@ import {
   connectionEntry,
   connectionGateEntry,
 } from './checks/db-connection.ts';
+import { rustEngineEntry } from './checks/rust-engine.ts';
 import { ipcSocketPathEntry } from './checks/local-ipc.ts';
-import { rustEngineAddonEntry } from './checks/rust-engine-addon.ts';
 import { functionSearchPathEntry } from './checks/function-search-path.ts';
 import { guardLedgerChecksEntry } from './checks/guard-ledger-checks.ts';
 import { ownerOnlyMarksTriggersEntry } from './checks/owner-only-marks-triggers.ts';
+import { shadowLeftoversEntry } from './checks/shadow-leftovers.ts';
 import { postgresTlsEntry } from './checks/postgres-tls.ts';
 import { databaseEncodingEntry } from './checks/database-encoding.ts';
 import { schemaFunctionBodiesEntry } from './checks/schema-function-bodies.ts';
@@ -129,11 +134,13 @@ import { runtimeBuildSkewEntry } from './checks/runtime-build-skew.ts';
 import { cliSocketRefusalsEntry } from './checks/cli-socket-refusals.ts';
 import { gitConvergenceEntry } from './checks/git-convergence.ts';
 import { gitWriterEntry } from './checks/git-writer.ts';
+import { backupStillOnEntry } from './checks/backup-still-on.ts';
 import { foreignWritersEntry } from './checks/foreign-writers.ts';
 import { retrievalFeedbackEntry } from './checks/retrieval-feedback.ts';
 import { transcriptSecretExposureEntry } from './checks/transcript-secrets.ts';
 import { secretStoreEntry } from './checks/secret-store.ts';
 import { autoChronicleEntry } from './checks/auto-chronicle.ts';
+import { configSwitchWordsEntry } from './checks/config-switch-words.ts';
 import { factsDrainEntry } from './checks/facts-drain.ts';
 import { wakeshiftEntry } from './checks/wakeshift.ts';
 import { wakeshiftOpenclawEntry } from './checks/wakeshift-openclaw.ts';
@@ -198,6 +205,7 @@ import { guestSourceEntry } from './checks/guest-source.ts';
 import { originTwinsEntry } from './checks/origin-twins.ts';
 import { slugPathMismatchEntry } from './checks/slug-path-mismatch.ts';
 import { renameIdentityDowngradesEntry } from './checks/rename-identity-downgrades.ts';
+import { timelineCutEntry } from './checks/timeline-cut.ts';
 import { legacySlugSpellingsEntry } from './checks/legacy-slug-spellings.ts';
 import { unindexedFilesEntry } from './checks/unindexed-files.ts';
 import { syncLandingGapsEntry } from './checks/landing-gaps.ts';
@@ -206,8 +214,10 @@ import { derivedOriginParkedEntry, purgeParkedPagesEntry } from './checks/purge-
 import { purgeMirrorEntry } from './checks/purge-mirror.ts';
 import { derivationPurgeSweepsEntry } from './checks/derivation-purge-sweeps.ts';
 import { missingRecordedFilesEntry } from './checks/missing-recorded-files.ts';
+import { storedFilePointersEntry } from './checks/stored-file-pointers.ts';
 import { uncommittedSyncDeletionsEntry } from './checks/uncommitted-sync-deletions.ts';
 import { overwrittenEditsEntry } from './checks/overwritten-edits.ts';
+import { lateTextEntry } from './checks/late-text.ts';
 import { rowsBehindEntry } from './checks/rows-behind.ts';
 import { managedSyncMovementEntry } from './checks/managed-sync-movement.ts';
 import { managedSyncLatencyEntry } from './checks/managed-sync-latency.ts';
@@ -228,7 +238,7 @@ import {
 } from './checks/ops-sections.ts';
 import { STOP_DOCTOR, cheapTier, type DoctorContext, type DoctorEntry, type DoctorTier } from './context.ts';
 import {
-  BUDGET_EXPIRED, DoctorBudgetError, budgetExpired, type BudgetExpired, ENTRY_BUDGET_KEY, ENTRY_BUDGET_MS_DEFAULT, budgetUnknownCheck, entryRunsAt,
+  BUDGET_EXPIRED, DoctorBudgetError, budgetExpired, type BudgetExpired, type BudgetLimit, ENTRY_BUDGET_KEY, ENTRY_BUDGET_MS_DEFAULT, budgetUnknownCheck, entryRunsAt,
   isBudgetUnknown, opsNotApplicableCheck, raceBudget, startDeferredDeadline,
 } from './budget.ts';
 import { StatementDeadlineError, deadlineBoundEngine, withStatementDeadline, type StatementDeadline } from '../../core/statement-deadline.ts';
@@ -255,7 +265,12 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   stubGuardEntry,
   extractionBacklogsEntry,
   homeDirInWorktreeEntry,
+  // Local owner only; nothing for a remote caller or a restricted member, and never recorded in the brain.
+  custodyEntry,
+  onePasswordEntry,
+  chatAppsEntry,
   mountPathBoundaryEntry,
+  spendHookEntry,
   relayParentCardsEntry,
   defaultSourcePathEntry,
   embeddingKeySourceEntry,
@@ -263,9 +278,10 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   harnessWiringDoctorEntry,
   agentContractEntry,
   pgliteDataDirEntry,
-  rustEngineAddonEntry,
   ipcSocketPathEntry,
   projectionResidentEntry,
+  rustEngineEntry,
+  lateTextEntry,
   offlineConnectionEntry,
   dbChecksGateEntry,
   connectionEntry,
@@ -313,6 +329,7 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   functionSearchPathEntry,
   guardLedgerChecksEntry,
   ownerOnlyMarksTriggersEntry,
+  shadowLeftoversEntry,
   databaseEncodingEntry,
   schemaVersionEntry,
   schemaFunctionBodiesEntry,
@@ -369,6 +386,7 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   commitNotifierEntry,
   gitConvergenceEntry,
   gitWriterEntry,
+  backupStillOnEntry,
   foreignWritersEntry,
   decideHealthEntry,
   learningNoteEntry,
@@ -381,6 +399,7 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   unlinkedFactsEntry,
   edgeValidityEntry,
   autoChronicleEntry,
+  configSwitchWordsEntry,
   factsDrainEntry,
   wakeshiftEntry,
   wakeshiftOpenclawEntry,
@@ -415,6 +434,7 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   originTwinsEntry,
   slugPathMismatchEntry,
   renameIdentityDowngradesEntry,
+  timelineCutEntry,
   legacySlugSpellingsEntry,
   purgeParkedPagesEntry,
   derivedOriginParkedEntry,
@@ -422,6 +442,7 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   purgeMirrorEntry,
   derivationPurgeSweepsEntry,
   missingRecordedFilesEntry,
+  storedFilePointersEntry,
   unindexedFilesEntry,
   overwrittenEditsEntry,
   rowsBehindEntry,
@@ -485,6 +506,11 @@ export function doctorCheckNames(): Set<string> {
   return new Set(DOCTOR_CHECK_REGISTRY.flatMap((e) => e.emits));
 }
 
+/** What a remote caller may ask for and be told about: not the checks that only the owner of this machine ever gets. */
+export function remoteCheckNames(): Set<string> {
+  return new Set(DOCTOR_CHECK_REGISTRY.filter((e) => !e.ownerOnly).flatMap((e) => e.emits));
+}
+
 /** #6696 B1: every check an ops-tier entry can emit (what `--tier ops` and `run_doctor` `tier: ops` report). */
 export function opsCheckNames(): Set<string> {
   return new Set(DOCTOR_CHECK_REGISTRY.filter((e) => e.tier === 'ops').flatMap((e) => e.emits));
@@ -521,8 +547,11 @@ function selected(entry: DoctorEntry, only: ReadonlySet<string> | null | undefin
 function onlyResult(checks: Check[], only: ReadonlySet<string>, unrun: ReadonlySet<string>, stopped: boolean): Check[] {
   const missing = [...only].filter((n) => !checks.some((c) => c.name === n));
   const kept = checks.filter((c) => only.has(c.name) || (stopped && missing.length > 0 && c.name === 'connection'));
+  const rustNext = checks.some((c) => c.name === 'connection' && c.details?.engine === 'rust-next');
   for (const name of missing) {
-    if (stopped) {
+    if (rustNext) {
+      kept.push(infoCheck(name, 'This check is for a brain in a database. This one is on the opt-in Rust engine.', 'not_applicable'));
+    } else if (stopped) {
       kept.push({ name, status: 'warn', message: 'Not run: the database checks stopped early (see the connection check).', details: { health: 'unknown' }, fix_unavailable_reason: 'check_errored' });
     } else if (unrun.has(name)) {
       kept.push({ name, status: 'warn', message: 'Not run: no entry checked this name with the selected options.', details: { health: 'unknown', exact: false }, fix_unavailable_reason: 'check_errored' });
@@ -553,8 +582,9 @@ function onlyResult(checks: Check[], only: ReadonlySet<string>, unrun: ReadonlyS
  * entry reads through the run's deadline-bound engine with that deadline in
  * its async context, so its statements stop at it (src/core/statement-deadline.ts).
  * An entry past its budget, or whose statement was refused or cancelled at its
- * deadline (even when the check caught the error), reports each check it emits
- * as an unknown naming the budget that limited it; an ops entry that is not
+ * deadline (even when the check caught the error), keeps the checks it finished
+ * before that (`entryChecks`, #14701) and reports each other check it emits as an
+ * unknown naming the budget that limited it; an ops entry that is not
  * applicable on PGLite reports `not_applicable`. Every check carries its
  * entry's `elapsed_ms`. `entries` defaults to the registry.
  */
@@ -573,7 +603,8 @@ export function runDoctorRegistry(ctx: DoctorContext, entries: readonly DoctorEn
     const preLaneReserveMs = dbLaneAt >= 0 && ctx.deadline?.deadlineAt != null ? Math.floor((ctx.deadline.deadlineAt - startedAt) / 2) : 0;
     const checks: Check[] = [];
     const unrun = new Set(ctx.only);
-    let entryBudgetMs: number | null = null;
+    // #14435: read before the first entry, so the entries before the connection lane are bounded by it too.
+    const entryBudgetMs: number | null = ctx.engine && !ctx.fastMode && !ctx.connectionFailed && gateAt >= 0 ? await readEntryBudget(ctx) : null;
     for (const entry of entries) {
       if (!selected(entry, ctx.only) || (!CONNECTION_LANE.has(entry) && !entryRunsAtPriority(entry, ctx.priority ?? 'all'))) continue;
       const applies = entry.appliesTo?.(ctx) !== false;
@@ -587,12 +618,8 @@ export function runDoctorRegistry(ctx: DoctorContext, entries: readonly DoctorEn
         if (applies) checks.push(...emitted.map(opsNotApplicableCheck));
         continue;
       }
-      if (entryBudgetMs === null && ctx.engine && !ctx.fastMode && !ctx.connectionFailed && gateAt >= 0 && entries.indexOf(entry) > gateAt) {
-        entryBudgetMs = await readEntryBudget(ctx);
-      }
       const overallOnly = cheapTier(tier) || (!!ctx.only && ctx.deadline?.explicit === true);
-      const budgetMs = entryBudget(ctx, overallOnly, CONNECTION_LANE.has(entry) ? null : entryBudgetMs, started, entries.indexOf(entry) < dbLaneAt ? preLaneReserveMs : 0);
-      const limit = budgetMs !== null && ctx.deadline?.deadlineAt != null && (overallOnly || entryBudgetMs === null || started + budgetMs >= ctx.deadline.deadlineAt) ? 'overall' : 'entry';
+      const { ms: budgetMs, limit } = entryBudget(ctx, overallOnly, CONNECTION_LANE.has(entry) ? null : entryBudgetMs, started, entries.indexOf(entry) < dbLaneAt ? preLaneReserveMs : 0);
       if (budgetMs !== null && budgetMs <= 0) {
         if (!applies) continue;
         checks.push(...emitted.map((n) => budgetUnknownCheck(n, 0, ctx.deadline?.budgetMs ?? 0, 'overall')));
@@ -601,16 +628,25 @@ export function runDoctorRegistry(ctx: DoctorContext, entries: readonly DoctorEn
       }
       const scope: StatementDeadline = { startedAt: started, deadlineAt: budgetMs === null ? null : started + budgetMs, expired: false, memo, runDeadlineAt: ctx.deadline?.deadlineAt ?? null };
       ctx.entryDeadlineAt = scope.deadlineAt ?? undefined;
+      const finished: Check[] = [];
+      ctx.keepFinished = (done) => {
+        const now = Date.now();
+        if (scope.expired || (scope.deadlineAt !== null && now >= scope.deadlineAt)) return;
+        finished.push(...done.map((c) => (c.elapsed_ms === undefined ? { ...c, elapsed_ms: now - started } : c)));
+      };
       const run = withStatementDeadline(scope, () => entry.run(ctx))
         .catch((error: unknown): BudgetExpired => { if (error instanceof StatementDeadlineError || scope.expired) return BUDGET_EXPIRED; throw error; });
       const result = budgetMs === null ? await run : await raceBudget(run, budgetMs);
       ctx.entryDeadlineAt = undefined;
+      ctx.keepFinished = undefined;
       const elapsed = Date.now() - started;
       if (budgetExpired(result) || (scope.expired && result !== STOP_DOCTOR)) {
         if (!applies) continue;
         const shown = limit === 'overall' ? ctx.deadline?.budgetMs ?? budgetMs ?? 0 : budgetMs ?? 0;
-        checks.push(...emitted.map((n) => budgetUnknownCheck(n, elapsed, shown, limit)));
-        if (lastKnown && !CONNECTION_LANE.has(entry)) outcomes.push({ entry, state: 'expired', checks: [], elapsed_ms: elapsed });
+        const kept = [...finished];
+        const measured = new Set(kept.map((c) => c.name));
+        checks.push(...kept, ...emitted.filter((n) => !measured.has(n)).map((n) => budgetUnknownCheck(n, elapsed, shown, limit)));
+        if (lastKnown && !CONNECTION_LANE.has(entry)) outcomes.push({ entry, state: 'expired', checks: kept, elapsed_ms: elapsed });
         continue;
       }
       if (result === STOP_DOCTOR) {
@@ -661,12 +697,13 @@ async function withLastKnown(engine: BrainEngine, checks: Check[], outcomes: Ent
   return unmeasured ? [...applied.checks, unmeasured] : applied.checks;
 }
 
-/** The time this entry may take: the per-entry budget (unless only the overall deadline applies) clipped to the overall deadline less `reservedMs`; null: unbounded. */
-function entryBudget(ctx: DoctorContext, overallOnly: boolean, perEntry: number | null, now: number, reservedMs: number): number | null {
+/** The time this entry may take: the per-entry budget (unless only the overall deadline applies) clipped to the overall deadline less `reservedMs`, with the budget that bound it; null: unbounded. */
+function entryBudget(ctx: DoctorContext, overallOnly: boolean, perEntry: number | null, now: number, reservedMs: number): { ms: number | null; limit: BudgetLimit } {
   const overall = ctx.deadline?.deadlineAt != null ? ctx.deadline.deadlineAt - reservedMs - now : null;
   const own = overallOnly ? null : ctx.entryBudgetOverrideMs ?? perEntry;
-  if (overall === null) return own;
-  return own === null ? overall : Math.min(own, overall);
+  if (own === null) return { ms: overall, limit: 'overall' };
+  if (overall !== null && overall <= own) return { ms: overall, limit: 'overall' };
+  return { ms: own, limit: 'entry' };
 }
 
 /** Bound of the budget-config read (clipped to the overall deadline); past it the default applies. */

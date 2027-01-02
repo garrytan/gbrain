@@ -223,7 +223,19 @@
       },
       {
         "category": "ops",
+        "name": "custody"
+      },
+      {
+        "category": "ops",
+        "name": "onepassword_sync"
+      },
+      {
+        "category": "ops",
         "name": "mount_path_boundary"
+      },
+      {
+        "category": "ops",
+        "name": "spend_hook"
       },
       {
         "category": "ops",
@@ -275,15 +287,35 @@
       },
       {
         "category": "ops",
-        "name": "rust_engine_addon"
-      },
-      {
-        "category": "ops",
         "name": "ipc_socket_path"
       },
       {
         "category": "brain",
         "name": "text_projection_readiness"
+      },
+      {
+        "category": "ops",
+        "name": "rust_saves"
+      },
+      {
+        "category": "ops",
+        "name": "rust_files"
+      },
+      {
+        "category": "ops",
+        "name": "rust_embeddings"
+      },
+      {
+        "category": "ops",
+        "name": "rust_upkeep"
+      },
+      {
+        "category": "ops",
+        "name": "rust_backup"
+      },
+      {
+        "category": "brain",
+        "name": "late_text_kept"
       },
       {
         "category": "ops",
@@ -527,6 +559,10 @@
       },
       {
         "category": "ops",
+        "name": "shadow_leftovers"
+      },
+      {
+        "category": "ops",
         "name": "database_encoding"
       },
       {
@@ -632,10 +668,6 @@
       {
         "category": "brain",
         "name": "timeline_history"
-      },
-      {
-        "category": "brain",
-        "name": "privacy_label_ignored"
       },
       {
         "category": "brain",
@@ -1075,6 +1107,10 @@
       },
       {
         "category": "brain",
+        "name": "backup_still_on"
+      },
+      {
+        "category": "brain",
         "name": "foreign_writers"
       },
       {
@@ -1131,7 +1167,7 @@
       },
       {
         "category": "brain",
-        "name": "auto_chronicle_default_on"
+        "name": "config_switch_words"
       },
       {
         "category": "brain",
@@ -1275,6 +1311,10 @@
       },
       {
         "category": "brain",
+        "name": "timeline_cut_by_file"
+      },
+      {
+        "category": "brain",
         "name": "legacy_slug_spellings"
       },
       {
@@ -1300,6 +1340,10 @@
       {
         "category": "brain",
         "name": "missing_recorded_files"
+      },
+      {
+        "category": "brain",
+        "name": "stored_file_pointers"
       },
       {
         "category": "brain",

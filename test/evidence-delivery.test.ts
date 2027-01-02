@@ -11,6 +11,7 @@
  * the property half drives `deliverEvidence` through a stub engine that only
  * answers `getChunkWindows`; the op half runs the real ops on PGLite.
  */
+import { withConfig } from './helpers/long-page-fixture.ts';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -607,6 +608,23 @@ describe('explicit budget: the cap', () => {
     expect(lead.delivery.dropped_reasons).toEqual({ breadth_cap: 3 });
   });
 
+  test('breadth_capped prices its target window in one pass, not one recount per line', async () => {
+    const lines = Array.from({ length: 1200 }, (_, i) => `**${i % 2 ? 'assistant' : 'user'}:** ok ${i}`);
+    const chunks = Array.from({ length: 20 }, (_, i) => lines.slice(i * 60, i * 60 + 60).join('\n'));
+    const page: FakePage = { page_id: 1, slug: 'chat/c1', title: 'Chat 1', chunks, body: chunks.join('\n') };
+    // selectionCost measures every selected piece's bytes, so the calls count its work without a clock.
+    const measure = Buffer.byteLength;
+    let calls = 0;
+    Buffer.byteLength = ((...args: Parameters<typeof measure>) => { calls++; return measure(...args); }) as typeof measure;
+    try {
+      const { results } = await deliverEvidence(fakeEngine([page]), [hitFor(page, 10)], capPlan(60_000, 'breadth_capped', 20), {});
+      expect(results[0].chunk_text).toBe(page.body!);
+    } finally {
+      Buffer.byteLength = measure;
+    }
+    expect(calls).toBeLessThan(lines.length * 20);
+  });
+
   test('depth_first takes each session whole when it fits, else the largest window, else skips it', async () => {
     const pages = [chatPage(1, 60), chatPage(2, 60), chatPage(3, 60)];
     const hits = pages.map(p => hitFor(p, 1));
@@ -816,7 +834,7 @@ function sansTimings(meta: Record<string, any> | null): Record<string, any> {
 }
 
 describe('ops', () => {
-  test('omitted return_unit with no conversation hit is exactly the chunk response', async () => {
+  test('omitted return_unit with no conversation hit is exactly the chunk response', () => withConfig(engine, { 'search.long_page_unit': 'off' }, async () => {
     lastMeta = null;
     const rows = await op('search').handler(ctxOf(), { query: 'pricing' }) as SearchResult[];
     expect(rows.length).toBeGreaterThan(0);
@@ -827,9 +845,9 @@ describe('ops', () => {
     const chunk = await op('search').handler(ctxOf(), { query: 'pricing', return_unit: 'chunk' }) as SearchResult[];
     expect(JSON.stringify(rows)).toBe(JSON.stringify(chunk));
     expect(JSON.stringify(sansTimings(offMeta))).toBe(JSON.stringify(sansTimings(lastMeta)));
-  });
+  }));
 
-  test('omitted return_unit delivers conversation pages whole and keeps other hits as their chunks', async () => {
+  test('omitted return_unit delivers conversation pages whole and keeps other hits as their chunks', () => withConfig(engine, { 'search.long_page_unit': 'off' }, async () => {
     lastMeta = null;
     const chunk = await op('search').handler(ctxOf(), { query: 'narwhal', return_unit: 'chunk' }) as SearchResult[];
     const rows = await op('search').handler(ctxOf(), { query: 'narwhal' }) as SearchResult[];
@@ -845,11 +863,11 @@ describe('ops', () => {
       .toEqual(chunk.filter(r => r.slug !== 'chat/session-1'));
     const typed = await op('search').handler(ctxOf(), { query: 'quokka' }) as SearchResult[];
     expect(typed.every(r => r.delivered === undefined)).toBe(true);
-  });
+  }));
 
   test('auto detects conversations by type or slug, deterministically', () => {
     const at = (type: string, slug: string) => conversationSignal({ type, slug });
-    for (const t of ['conversation', 'transcript', 'chat', 'meeting', 'slack', 'slack-thread', 'imessage', 'Conversation']) expect(at(t, 'notes/x')).toBe('conversation_type');
+    for (const t of ['conversation', 'transcript', 'chat', 'meeting', 'slack', 'slack-thread', 'imessage', 'whatsapp', 'signal', 'Conversation']) expect(at(t, 'notes/x')).toBe('conversation_type');
     expect(at('note', 'chat/s-1')).toBe('conversation_slug');
     expect(at('note', 'conversations/sessions/2026-01-01-codex-abc')).toBe('conversation_slug');
     for (const [t, slug] of [['note', 'notes/chat'], ['email', 'emails/a'], ['code', 'src/chat.ts'], ['person', 'people/meeting-maker']]) expect(at(t, slug)).toBeNull();
@@ -900,7 +918,7 @@ describe('ops', () => {
     const text = formatResultsExplain(rows, { delivery: lastMeta!.delivery } as never);
     expect(text).toContain('evidence: auto — ');
     expect(text).toContain('evidence: page (conversation_slug)');
-    expect(text).toContain('evidence: chunk (not_conversation)');
+    expect(text).toContain('evidence: chunk (matching_passages)');
   });
 
   test('every unit delivers through search with delivered + delivery meta', async () => {

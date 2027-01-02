@@ -12,7 +12,7 @@ import { spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { restClient, type GitHubClient } from '../lib/gh-issue.ts';
-import { READY_DOCS, stressNeedsAddon } from './plan.ts';
+import { READY_DOCS } from './plan.ts';
 
 const ROOT = resolve(import.meta.dir, '..', '..');
 const SHA = /^[0-9a-f]{40}$/;
@@ -55,7 +55,6 @@ export function runOnMaster(root: string, out: string, base: string): MasterRuns
   const work: string[] = [];
   for (const file of failed) {
     if (!existsSync(join(tree, file))) runs[file] = { notRun: 'the file is new' };
-    else if (stressNeedsAddon(file)) runs[file] = { notRun: 'it needs the Rust addon, which is built only for the change' };
     else work.push(file);
   }
   if (!work.length) return runs;

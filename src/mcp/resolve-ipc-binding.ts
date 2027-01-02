@@ -7,7 +7,7 @@
  * rather than opening a second (impossible) connection. Engine-uniform
  * since #4245: Postgres brains listen too (the hook lane is engine-free by
  * design, so IPC through a serve is its only DB path there) — socket +
- * secret key off hash12(database_url) under ~/.gbrain/run via
+ * secret are named after the database under ~/.gbrain/run via
  * resolveSocketPathForConfig.
  *
  * Pre-#4474 this block lived inline in the STDIO path (src/mcp/server.ts)
@@ -37,16 +37,21 @@ import {
   resolveSocketPathForConfig,
   startResolveIpcServer,
   ensureIpcSecretForConfig,
+  IPC_NAMINGS,
+  type IpcNaming,
   type IpcHandlers,
   type IpcServerOpts,
   type TurnContextRequest,
 } from '../core/context/resolve-ipc.ts';
-import { resolveEntitiesToPointers, logDeliveredReflexPointers } from '../core/context/retrieval-reflex.ts';
+import { resolveEntitiesToPointers, logDeliveredReflexPointers, resolveKnownPages } from '../core/context/retrieval-reflex.ts';
 import { lexicalArmsEnabled } from '../core/context/reflex.ts';
 import { VOLUNTEER_MAX_PAGES_CAP } from '../core/context/volunteer.ts';
 import { assembleTurnContext, TURN_CONTEXT_DEFAULT_MAX_BYTES, type TurnContextResult } from '../core/context/turn-context.ts';
 import { recordLiveTurnContextEpisodeFireAndForget } from '../core/episodes/live-hooks.ts';
 import { getCorrectionMode } from '../core/memory-moment/correction-mode.ts';
+import { withHookSession } from '../core/context/own-session.ts';
+import { markPrivate } from '../core/context/own-notes.ts';
+import { PRIVATE_NOTES_MARK } from '../core/context/turn-context-envelope.ts';
 import { classifyOpenClawSessionKeyClass } from '../core/context/session-scope.ts';
 import { observeCorrectionShadow } from '../core/memory-moment/shadow-observer.ts';
 
@@ -148,7 +153,6 @@ import { logBriefDeliveryFireAndForget, logTurnContextDeliveryFireAndForget } fr
 import { persistenceSocketPathForConfig, startPersistenceIpcServer, type PersistenceIpcProvider, type PersistenceIpcBinding } from '../core/persistence/ipc.ts';
 import { residentPersistenceConfig } from '../core/persistence/local-client.ts';
 import { findIpcPathTooLong, ipcPathTooLongMessage } from '../core/context/ipc-path-too-long.ts';
-import { rustOwnerServesPersistence } from '../core/rust-engine/owner-ipc/client.ts';
 
 /** The resolve hook's client timeout (resolve-ipc.ts CLIENT_TIMEOUT_MS). */
 const RESOLVE_CLIENT_TIMEOUT_MS = 250;
@@ -176,7 +180,6 @@ function isRemotePostgresEngine(
       // so a mounted remote engine never outlasts a local-host hook's client timeout.
       return cfg?.engine ? isRemotePostgresConfig(cfg) : isRemotePostgresUrl(engine.connectedDatabaseUrl ?? cfg?.database_url);
     case 'pglite':
-    case 'rust':
       return false;
     default: {
       const unreachable: never = engine.kind;
@@ -214,9 +217,9 @@ function defaultRebindDelayMs(): number {
  * leads the text. Off, this is the legacy assembly exactly. Always assembles
  * against the serve's OWN registered source [CX2-10].
  */
-export function turnContextWithBrief(engine: BrainEngine, sourceId: string, req: TurnContextRequest, clock: BriefClock = turnBriefClock(), turnBudgetMs?: number, startedAtMs?: number): Promise<TurnContextResult> {
+export function turnContextWithBrief(engine: BrainEngine, sourceId: string, req: TurnContextRequest, clock: BriefClock = turnBriefClock(), turnBudgetMs?: number, startedAtMs?: number, lane?: import('../core/onboard/first-session.ts').FirstSessionLane): Promise<TurnContextResult> {
   const reqStartedAt = startedAtMs ?? Date.now();
-  return withEngineScope(engine, () => assembleScopedTurn(engine, sourceId, req, clock, turnBudgetMs, reqStartedAt));
+  return withEngineScope(engine, () => withHookSession(engine, req.ownSession, lane, (own, _unsure, worldTools) => assembleScopedTurn(engine, sourceId, req, clock, own, turnBudgetMs, reqStartedAt, worldTools)));
 }
 
 function structuredSessionKeyFromId(sessionId: string | undefined): string | null {
@@ -228,7 +231,7 @@ function structuredSessionKeyFromId(sessionId: string | undefined): string | nul
   return null;
 }
 
-async function assembleScopedTurn(engine: BrainEngine, sourceId: string, req: TurnContextRequest, clock: BriefClock, turnBudgetMs?: number, reqStartedAt: number = Date.now()): Promise<TurnContextResult> {
+async function assembleScopedTurn(engine: BrainEngine, sourceId: string, req: TurnContextRequest, clock: BriefClock, own: boolean, turnBudgetMs?: number, reqStartedAt: number = Date.now(), worldTools = false): Promise<TurnContextResult> {
   const briefOn = await briefEnabled(engine);
   const innerDeadlineAt = typeof turnBudgetMs === 'number' && turnBudgetMs > 0
     ? reqStartedAt + Math.max(50, turnBudgetMs - 100)
@@ -239,6 +242,8 @@ async function assembleScopedTurn(engine: BrainEngine, sourceId: string, req: Tu
     window: req.window ?? [],
     priorContextText: req.priorContextText,
     sessionId: req.sessionId,
+    ownSession: own,
+    toolsReadWorldOnly: worldTools,
     ownerSession: { remote: false, ...(structuredKey ? { sessionKey: structuredKey } : {}) },
     maxBytes: briefOn ? Math.max(1024, (req.maxBytes ?? TURN_CONTEXT_DEFAULT_MAX_BYTES) - BRIEF_MAX_BYTES - 2) : req.maxBytes,
     // Per-request config read: `gbrain serve` is long-running, and the
@@ -269,6 +274,8 @@ async function assembleScopedTurn(engine: BrainEngine, sourceId: string, req: Tu
           clock,
         ),
       );
+  // The brief isn't checked note by note, so in the owner's own session it counts as private (own-notes.ts).
+  if (own && result.brief && !result.text.startsWith(PRIVATE_NOTES_MARK)) result.text = markPrivate(result.text);
   if (!shuttingDownShadowEngines.has(engine) && prompt.trim().length > 0) {
     const isRemote = isRemotePostgresEngine(engine as BrainEngine & { connectedDatabaseUrl?: string });
     const baseModeTimeout = isRemote ? 150 : 20;
@@ -369,8 +376,7 @@ export async function bindResolveIpcForServe(
     // never hold either delegation-capable socket ahead of a read-write serve.
     const readSocket = opts.lean ? resolveSocketPathForConfig(socketCfg, 'read', defaultSource) : null;
     const resolveSocket = readSocket ?? resolveSocketPathForConfig(socketCfg, 'resolve', defaultSource);
-    const legacySocket = readSocket ?? resolveSocketPathForConfig(socketCfg);
-    if (!resolveSocket || !legacySocket) return NULL_BINDING;
+    if (!resolveSocket) return NULL_BINDING;
 
     // #6573: a socket path the OS cannot bind (even after the per-user
     // run-dir fallback) is reported once, typed, and never retried.
@@ -379,10 +385,7 @@ export async function bindResolveIpcForServe(
       if (problem) process.stderr.write(`[resolve-ipc] ${ipcPathTooLongMessage(problem)}\n`);
       return problem !== null;
     };
-    // A Rust brain's serve owner publishes the same socket in its store directory (rust-engine/owner-ipc/), but only
-    // once its engine reports persistence_journal: the provider runs SQL, which the Rust engine does not have yet.
-    const rustOwner = (owner?.engine as string | undefined) === 'rust' && rustOwnerServesPersistence(engine.capabilities);
-    if (persistenceProvider && (owner?.engine === 'pglite' || rustOwner)) {
+    if (persistenceProvider && owner?.engine === 'pglite') {
       const persistenceSocket = persistenceSocketPathForConfig(owner);
       if (persistenceSocket && !tooLong(persistenceSocket)) {
         try { persistence = await startPersistenceIpcServer(persistenceSocket, persistenceProvider); }
@@ -395,11 +398,12 @@ export async function bindResolveIpcForServe(
     // [S3#6] turn_context requires the shared secret from the config-keyed
     // path (created 0600 here if absent). If the secret can't be
     // provisioned, turn_context stays fail-closed ('unauthorized') while
-    // the secret-free resolve kind keeps working.
-    let ipcSecret: string | undefined;
-    try {
-      ipcSecret = ensureIpcSecretForConfig(socketCfg) ?? undefined;
-    } catch { /* turn_context disabled; resolve unaffected */ }
+    // the secret-free resolve kind keeps working. Each naming has its own
+    // secret, and a socket accepts only the one kept under its own name.
+    const secretFor = (naming: IpcNaming): string | undefined => {
+      try { return ensureIpcSecretForConfig(socketCfg, naming) ?? undefined; }
+      catch { return undefined; /* turn_context disabled; resolve unaffected */ }
+    };
 
     // Serve-delegated sync kinds — built in their OWN try/catch so a
     // runner import/registration failure can never take resolve /
@@ -462,7 +466,7 @@ export async function bindResolveIpcForServe(
       resolve: (req) =>
         withoutEventLoopTurns(engine, RESOLVE_CLIENT_TIMEOUT_MS, () => withRequestConfigSnapshot(engine, () =>
           withEngineScope(engine, () =>
-            resolveEntitiesToPointers(
+            Array.isArray(req.slugs) ? resolveKnownPages(engine, defaultSource, req.slugs.filter((s) => typeof s === 'string')) : resolveEntitiesToPointers(
               engine,
               defaultSource,
               req.candidates ?? [],
@@ -492,7 +496,7 @@ export async function bindResolveIpcForServe(
         return withoutEventLoopTurns(engine, TURN_CONTEXT_CLIENT_TIMEOUT_MS, () => withRequestConfigSnapshot(engine, async () => {
           const rememberCallable = typeof opts.rememberCallable === 'function' ? opts.rememberCallable() : opts.rememberCallable ?? true;
           const pressurePromise = readPressureGate(engine, rememberCallable);
-          const context = await turnContextWithBrief(engine, defaultSource, req, turnBriefClock(), turnContextBudgetMs, reqStartedAt);
+          const context = await turnContextWithBrief(engine, defaultSource, req, turnBriefClock(), turnContextBudgetMs, reqStartedAt, opts.firstSessionLane);
           if (context.bounded_memory?.outcome === 'opaque_unknown') {
             // silent-read-ok: discard in-flight pressure probe after opaque_unknown short-circuit
             pressurePromise.catch(() => undefined);
@@ -520,7 +524,7 @@ export async function bindResolveIpcForServe(
       ...(opts.lean ? {} : { policy_hook: async (req: Parameters<NonNullable<IpcHandlers['policy_hook']>>[0]) => (await import('../core/policy/hook-serve.ts')).policyHookOnServe(engine, cfg, req, new Date(), defaultSource) }),
     };
     const publisher = opts.lean ? null : (await import('../core/policy/served.ts')).startServedPublisher(engine, { config: cfg });
-    const serverOpts: IpcServerOpts = {
+    const serverOpts: Omit<IpcServerOpts, 'secret'> = {
       // The IPC resolve path IS the ambient reflex channel. Logging happens
       // at DELIVERY (post-write), not inside the resolver — a block the
       // client's 250ms budget abandoned was never injected, and counting it
@@ -573,7 +577,6 @@ export async function bindResolveIpcForServe(
         }
       },
       boundSourceId: defaultSource,
-      secret: ipcSecret,
       turnContextBudgetMs,
       contextPackBudgetMs,
     };
@@ -584,16 +587,25 @@ export async function bindResolveIpcForServe(
     // dead. Bind attempts and close() run one at a time per serve; a bind
     // that completes after close() is closed at once. Persistence is never
     // re-set-up here.
-    const slots = [resolveSocket, ...(legacySocket === resolveSocket ? [] : [legacySocket])]
-      .filter(path => !tooLong(path))
-      .map(path => ({ path, server: null as Server | null, timer: undefined as ReturnType<typeof setTimeout> | undefined }));
+    // The sockets under the names earlier releases use (`url-text`) come last, for a hook or plugin not upgraded yet.
+    const kinds: Array<(naming: IpcNaming) => string | null> = readSocket
+      ? [naming => resolveSocketPathForConfig(socketCfg, 'read', defaultSource, naming)]
+      : [naming => resolveSocketPathForConfig(socketCfg, 'resolve', defaultSource, naming), naming => resolveSocketPathForConfig(socketCfg, 'resolve', undefined, naming)];
+    const namingOf = new Map<string, IpcNaming>();
+    for (const naming of IPC_NAMINGS) for (const kind of kinds) {
+      const path = kind(naming);
+      if (path && !namingOf.has(path)) namingOf.set(path, naming);
+    }
+    const slots = [...namingOf]
+      .filter(([path]) => !tooLong(path))
+      .map(([path, naming]) => ({ path, secret: secretFor(naming), server: null as Server | null, timer: undefined as ReturnType<typeof setTimeout> | undefined }));
     const rebindDelayMs = opts.rebindDelayMs ?? defaultRebindDelayMs;
     let closed = false;
     let lifecycle: Promise<void> = Promise.resolve();
     const serialized = (step: () => Promise<void>): Promise<void> => (lifecycle = lifecycle.then(step, step));
     const bind = async (slot: (typeof slots)[number], retry: boolean): Promise<void> => {
       if (closed || slot.server) return;
-      const server = await startResolveIpcServer(slot.path, handlers, serverOpts).catch(() => null);
+      const server = await startResolveIpcServer(slot.path, handlers, { ...serverOpts, secret: slot.secret }).catch(() => null);
       if (closed) { try { server?.close(); } catch { /* noop */ } return; }
       if (!server) { schedule(slot); return; }
       slot.server = server;

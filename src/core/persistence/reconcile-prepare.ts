@@ -6,6 +6,7 @@ import type { GBrainConfig } from '../config.ts';
 import { importFromContent, type ParsedPage } from '../import-file.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import { alignWithStored } from './align-stored.ts';
+import { keepStoredFlushStart } from '../trim-body.ts';
 import { hasRepeatedFactsFenceMarker, parseAllFactsFencesFor, parseFactsFenceFor, renderFactsTable, replaceOrInsertFactsFence, restoreHiddenFactRows, settleRepeatedHiddenRows, type ParsedFact } from '../facts-fence.ts';
 import { fenceRewriteWarnings } from '../fence-shared.ts';
 import { isInt4RowRef } from '../facts/supersede-resolve.ts';
@@ -144,7 +145,8 @@ function preservePrivateFacts(incoming: string, stored: string, section: string,
   if (merged && rowCounter) for (const f of merged.merged) if (f.rowNum > rowCounter.max) rowCounter.max = f.rowNum;
   return merged ? replaceOrInsertFactsFence(incoming, renderFactsTable(merged.merged)) : incoming;
 }
-export async function prepareReconcileResult(engine: BrainEngine, state: ReconcileState, decisions: ReconcileDecision[]) {
+/** `screening`: for a preview or a check before admission. A page stored in segments is not staged, so nothing is written and `ready` cannot be applied. */
+export async function prepareReconcileResult(engine: BrainEngine, state: ReconcileState, decisions: ReconcileDecision[], opts: { screening?: boolean } = {}) {
   const merged = mergeReconcile(state.file, reconcileCanonical(state.snapshot.page, state.snapshot.tags), decisions);
   if (merged.conflicts.length) return { ...merged, ready: undefined };
   const result = merged.result;
@@ -180,7 +182,7 @@ export async function prepareReconcileResult(engine: BrainEngine, state: Reconci
     filename: basename(state.path).replace(/\.mdx?$/i, ''), noEmbed: true, remote: false, preserveGateMarkers: true, allowEmptyOverwrite: true,
     overrideTier: (await ownerSourceGateInput(engine, state.pins.source_id, result.frontmatter)).tier,
     prepareFrontmatter: page => stabilizeSafetyAssessments(page.frontmatter, state.snapshot.page.frontmatter, state.pins.assessment_at),
-    prepare: async prepared => { ready = prepared; return prepared.result; }, holdNoncanonicalPrivate: true,
+    prepare: async prepared => { ready = prepared; return prepared.result; }, screening: opts.screening, holdNoncanonicalPrivate: true,
   });
   if (imported.refusal?.code === 'visibility_noncanonical') throw privateRequestRefusal(state.pins, result.frontmatter);
   if (imported.refusal?.code === 'readers_noncanonical') throw readersNoncanonicalRefusal(state.pins, misspelledReaderKeys(content, result.frontmatter));
@@ -268,7 +270,7 @@ export async function prepareReconcileMutation(engine: BrainEngine, row: WriteRe
       const scanStateTransferred = final ? await transferLegacyAtomPageState(tx, state.snapshot, final) : false;
       const reading = reconcileFileReading(readFileSync(state.path, 'utf8'), state.importPath, final?.page ?? state.snapshot.page);
       const file = parseMarkdown(reading.content, row.slug);
-      if (final) alignWithStored(file, final.page, reading.inferred);
+      if (final) alignWithStored(file, final.page, reading.inferred), keepStoredFlushStart(file, final.page);
       if (!sameCanonicalImport(final, prepared.result) || digest(reconcileCanonical(file, file.tags)) !== artifact.result_digest) {
         throw opError('storage_error', 'Reconciliation canonical readback did not match the reviewed result.',
           `After publishing, ${row.slug} in source ${row.source_id} read back differently from the reviewed result, so the database change rolled back and the owner's recovery restores the file. Inspect request ${row.request_id}'s receipt before anything else and do not apply the preview again until it is terminal.`,

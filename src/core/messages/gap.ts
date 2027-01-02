@@ -1,14 +1,19 @@
 /**
- * Notices that this machine's disk was put back to an older copy. What arrived since that copy and was on no page yet, as
- * messages of groups the owner hasn't written in, is gone then: the app delivers each message once. The brain's database
- * keeps the time of the collector's last report; when it knows a later one than the queue's file, the file is an old copy.
+ * Notices messages that are gone for good, and says from when to when.
+ *
+ * What arrived and was on no page yet is only in the queue's file, as messages of groups the owner hasn't written in, and
+ * the app delivers each message once. When the file was lost or put back to an older copy, the time of the collector's last
+ * report shows it: the brain keeps it too, and knows a later one. What the brain lost (save.ts) comes from the queue again,
+ * except for messages that were on their page for so long that the queue has forgotten them.
  */
 import type { MessageQueue } from './queue.ts';
 
 const SHOWN_FOR_MS = 30 * 86_400_000;
 /** From the last report the file knew at a start to the first one after it; null until that has come. */
 interface Start { from: number; to: number | null }
+interface Gap { from: number; to: number; noticed: number }
 const starts = (queue: MessageQueue): Start[] => JSON.parse(queue.get('starts') ?? '[]') as Start[];
+const gapOf = (queue: MessageQueue): Gap | null => JSON.parse(queue.get('gap') ?? 'null') as Gap | null;
 
 /** Writes down what the file knew before anything is collected; stays until `compareReports` has looked at it. */
 export function noteStart(queue: MessageQueue): void {
@@ -19,24 +24,41 @@ export function noteStart(queue: MessageQueue): void {
 
 /** The first good report after a start: from here on messages arrive again. */
 export function noteReport(queue: MessageQueue, now: number): void {
+  if (!queue.get('first_ok_at')) queue.set('first_ok_at', String(now));
   const before = starts(queue);
   const last = before.at(-1);
   if (last?.to === null) queue.set('starts', JSON.stringify([...before.slice(0, -1), { from: last.from, to: now }]));
 }
 
-/** Compares with the database's time of the last report, and returns the one it should keep now; null: none yet. */
-export function compareReports(queue: MessageQueue, known: number | null): number | null {
-  // The start in whose silence that report falls: the file didn't know it any more. An old copy brings its own old
-  // starts along, and those ended before it.
-  const gap = known === null ? undefined : starts(queue).find(({ from, to }) => from < known && (to === null || known < to));
-  // Its end isn't known before the collector is connected again, and the database's time is needed until then.
-  if (gap?.to === null) return null;
-  if (gap) queue.set('gap', JSON.stringify(gap));
+/** Adds a time in which messages are missing; until the owner has had time to see it, it grows with every new one. */
+function noteGap(queue: MessageQueue, from: number, to: number, now: number): void {
+  const before = possibleGap(queue, now) ? gapOf(queue)! : null;
+  queue.set('gap', JSON.stringify({ from: Math.min(from, before?.from ?? from), to: Math.max(to, before?.to ?? to), noticed: now } satisfies Gap));
+}
+
+/** Messages that were on a page of the brain and are neither there nor in the queue any more. */
+export const noteLost = (queue: MessageQueue, { first, last }: { first: number; last: number }, now: number): void => noteGap(queue, first, last, now);
+
+/** Compares with the last report the brain knows, and returns the one it should keep now; null: none yet. */
+export function compareReports(queue: MessageQueue, saved: { report: number | null; queues: Record<string, number> } | null, now: number = Date.now()): number | null {
+  const known = saved?.report ?? null;
+  const own = Number(queue.get('last_ok_at')) || null;
+  if (known !== null) {
+    // A new file, where there was one before: it starts in the silence after that one's last report.
+    const first = Number(queue.get('first_ok_at')) || null;
+    if (!Object.hasOwn(saved!.queues, queue.queueId) && !starts(queue).length && (first === null || first > known)) queue.set('starts', JSON.stringify([{ from: known - 1, to: first } satisfies Start]));
+    // The start in whose silence that report falls: the file didn't know it any more. An old copy brings its own old
+    // starts along, and those ended before it.
+    const gap = starts(queue).find(({ from, to }) => from < known && (to === null || known < to));
+    // Its end isn't known before the collector is connected again, and the brain's time is needed until then.
+    if (gap?.to === null) return known;
+    if (gap) noteGap(queue, gap.from, gap.to!, now);
+  }
   queue.set('starts', null);
-  return Number(queue.get('last_ok_at')) || null;
+  return own;
 }
 
 export function possibleGap(queue: MessageQueue, now: number = Date.now()): { from: string; to: string } | null {
-  const gap = JSON.parse(queue.get('gap') ?? 'null') as { from: number; to: number } | null;
-  return gap && gap.to > now - SHOWN_FOR_MS ? { from: new Date(gap.from).toISOString(), to: new Date(gap.to).toISOString() } : null;
+  const gap = gapOf(queue);
+  return gap && gap.noticed > now - SHOWN_FOR_MS ? { from: new Date(gap.from).toISOString(), to: new Date(gap.to).toISOString() } : null;
 }

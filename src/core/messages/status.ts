@@ -5,11 +5,13 @@
  */
 import { noteReport, possibleGap } from './gap.ts';
 import type { MessageQueue } from './queue.ts';
-import type { MessageApp } from './types.ts';
+import type { Connection, MessageApp } from './types.ts';
 
 export type MessageState = 'off' | 'working' | 'failing' | 'needs_you';
 
 export interface MessageConnection {
+  /** The app, or `<app>:<name>` for another number. */
+  id: Connection;
   app: MessageApp;
   state: MessageState;
   account_label: string | null;
@@ -20,13 +22,15 @@ export interface MessageConnection {
   unsaved_messages: number;
   /** Groups the owner has written nothing in; their messages stay in the queue until he does (`messages.<app>.groups`). */
   held_groups: number;
+  /** Messages that arrived before the time the owner chose for the pages to begin (`messages.<app>.pages_from`); they stay in the queue. */
+  kept_back: { until: string; messages: number } | null;
   /** Messages of those groups may be missing from this time, because the machine was put back to an older copy. */
   possible_gap: { from: string; to: string } | null;
   problem: { code: string; message: string; since: string } | null;
 }
 
 /** Problems that only the owner can end; anything else GBrain retries by itself. */
-const OWNER_PROBLEMS: ReadonlySet<string> = new Set(['logged_out', 'login_outdated', 'full_disk_access', 'mac_locked_out', 'other_brain']);
+const OWNER_PROBLEMS: ReadonlySet<string> = new Set(['logged_out', 'login_outdated', 'full_disk_access', 'mac_locked_out', 'other_brain', 'not_linked_here', 'turned_away']);
 
 const iso = (ms: number | string | null | undefined): string | null => (ms === null || ms === undefined ? null : new Date(Number(ms)).toISOString());
 
@@ -91,8 +95,10 @@ export function messageConnection(queue: MessageQueue): MessageConnection {
   const collecting = own ? JSON.parse(own) as { code: string; message: string; since: number } : null;
   const saving = queue.saveProblem();
   // Also once it is off: what has arrived still has to reach its pages.
+  const until = queue.pagesFrom;
   const problem = collecting ?? (saving && { code: 'save_failed', message: saving.message, since: saving.since });
   return {
+    id: queue.connection,
     app: queue.app,
     state: !on ? 'off' : !problem ? 'working' : OWNER_PROBLEMS.has(problem.code) ? 'needs_you' : 'failing',
     account_label: queue.get('account_label'),
@@ -102,6 +108,7 @@ export function messageConnection(queue: MessageQueue): MessageConnection {
     off_since: iso(queue.get('off_since')),
     unsaved_messages: queue.unsavedCount(),
     held_groups: queue.heldGroups(),
+    kept_back: until === null ? null : { until, messages: queue.keptBack() },
     possible_gap: possibleGap(queue),
     problem: problem && { code: problem.code, message: problem.message, since: iso(problem.since)! },
   };

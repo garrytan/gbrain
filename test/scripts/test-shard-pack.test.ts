@@ -101,6 +101,20 @@ describe('scripts/test-shard-pack.sh', () => {
     for (const s of ['7', '8']) expect(r.stdout).toContain(`::error title=unit shard ${s}/18 failed::`);
   });
 
+  test('a fast pass passes --fast-pass, names itself in its output, and its tests never inherit the switch', () => {
+    const root = fixture();
+    writeFileSync(join(root, 'scripts/test-shard.sh'), '#!/usr/bin/env bash\necho "args $* switch=${GBRAIN_SHARD_PACK_FAST_PASS-unset}"\nexit "$FIXTURE_CODE"\n');
+    const fast = pack(root, ['16', '3'], { GBRAIN_SHARD_PACK_FAST_PASS: '1', FIXTURE_CODE: '1' });
+    expect(fast.code).toBe(1);
+    expect(fast.stdout).toContain('=== fast pass shard 3/16 exited 1 ===\nargs --fast-pass 3 16 switch=unset\n');
+    expect(fast.stdout).toContain('::error title=fast pass shard 3/16 failed::');
+    expect(fast.stdout).toContain('artifact fast-pass-log-3');
+    expect(fast.stdout).not.toContain('timings-unit');
+    expect(readFileSync(join(fast.out, '3', 'unit.log'), 'utf8')).toStartWith('fast pass (3)\tcapture\t');
+    const plain = pack(root, ['16', '4'], { FIXTURE_CODE: '0' });
+    expect(plain.stdout).toContain('=== unit shard 4/16 exited 0 ===\nargs 4 16 switch=unset\n');
+  });
+
   test('refuses a shard outside the partition and a missing output directory', () => {
     const root = fixture();
     const outside = pack(root, ['18', '18', '19']);

@@ -1,7 +1,7 @@
 import { hnswEfSearchFor, HNSW_EF_SEARCH_DEFAULT } from '../vector-index.ts';
 import { remainingVectorBudget, type VectorPoolAttempt } from './vector-pool.ts';
 import { HNSW_ITERATIVE_SCAN_DEFAULT, type HnswIterativeScanMode } from './hnsw-iterative-scan.ts';
-import { HNSW_ORDERED_POOL_SETTINGS, INDEX_WALK_SETTINGS, JOINED_STATEMENT_SETTINGS, type VectorSearchStatement } from './vector-statement.ts';
+import { BITS_WALK_SETTINGS, DATED_SCAN_SETTINGS, HNSW_ORDERED_POOL_SETTINGS, INDEX_WALK_SETTINGS, JOINED_STATEMENT_SETTINGS, type VectorSearchStatement } from './vector-statement.ts';
 
 /**
  * `walkOverfetch` (the statement's `indexWalkOverfetch`, set only for the
@@ -10,20 +10,22 @@ import { HNSW_ORDERED_POOL_SETTINGS, INDEX_WALK_SETTINGS, JOINED_STATEMENT_SETTI
  * an iterative one past it orders less exactly (recall@50 0.96 against 0.995).
  * `joined` (an attempt that runs the joined statement, `sql`, of a statement
  * with an index walk) adds JOINED_STATEMENT_SETTINGS. `hnswOrdered` (Postgres,
- * on the same attempts) adds HNSW_ORDERED_POOL_SETTINGS.
+ * on the same attempts) adds HNSW_ORDERED_POOL_SETTINGS. `datedScan` (an attempt
+ * that scores every chunk inside the dates) adds DATED_SCAN_SETTINGS. `bitsWalk`
+ * (a walk over the sign-bit index) adds BITS_WALK_SETTINGS.
  */
 
 /**
- * Which statement a Postgres attempt runs and which settings it adds: `walk` runs `indexWalkSql`; `joined` (the
+ * Which statement a Postgres attempt runs and which settings it adds: `walk` runs `indexWalkSql` or `filteredWalkSql`; `joined` (the
  * joined statement's ANN attempt behind an index walk) adds HNSW_ORDERED_POOL_SETTINGS; `materialOff` adds
  * JOINED_STATEMENT_SETTINGS on those attempts and on the joined ANN attempts of a statement with
  * `dateFilterMaterialOff`. Scope scans and the exact fallback add neither.
  */
 export function vectorAttemptFlags(
-  shape: Pick<VectorSearchStatement, 'indexWalkSql' | 'scopeScanSql' | 'dateFilterMaterialOff'>,
-  { exact, indexWalk, scopeScan }: Pick<VectorPoolAttempt, 'exact' | 'indexWalk' | 'scopeScan'>,
+  shape: Pick<VectorSearchStatement, 'indexWalkSql' | 'filteredWalkSql' | 'scopeScanSql' | 'dateFilterMaterialOff'>,
+  { exact, indexWalk, filteredWalk, scopeScan }: Pick<VectorPoolAttempt, 'exact' | 'indexWalk' | 'filteredWalk' | 'scopeScan'>,
 ): { walk: boolean; joined: boolean; materialOff: boolean } {
-  const walk = !!indexWalk && !!shape.indexWalkSql;
+  const walk = (!!indexWalk && !!shape.indexWalkSql) || (!!filteredWalk && !!shape.filteredWalkSql);
   const joinedAnn = !walk && !(scopeScan && shape.scopeScanSql) && !exact;
   const joined = joinedAnn && !!shape.indexWalkSql;
   return { walk, joined, materialOff: joined || (joinedAnn && shape.dateFilterMaterialOff) };
@@ -42,13 +44,16 @@ export function vectorScanSettings(
   walkOverfetch?: number,
   joined = false,
   hnswOrdered = false,
+  datedScan = false,
+  bitsWalk = false,
 ): Record<string, string> {
   const window = walkOverfetch ? candidateLimit * walkOverfetch : candidateLimit;
-  const settings: Record<string, string> = { 'hnsw.ef_search': String(hnswEfSearchFor(window)), ...(walkOverfetch ? INDEX_WALK_SETTINGS : {}), ...(joined ? JOINED_STATEMENT_SETTINGS : {}), ...(hnswOrdered ? HNSW_ORDERED_POOL_SETTINGS : {}) };
+  const settings: Record<string, string> = { 'hnsw.ef_search': String(hnswEfSearchFor(window)), ...(walkOverfetch ? INDEX_WALK_SETTINGS : {}), ...(joined ? JOINED_STATEMENT_SETTINGS : {}), ...(hnswOrdered ? HNSW_ORDERED_POOL_SETTINGS : {}), ...(datedScan ? DATED_SCAN_SETTINGS : {}) };
   if (iterative) {
     settings['hnsw.iterative_scan'] = iterativeMode;
     settings['hnsw.max_scan_tuples'] = String(maxScanTuples);
   }
+  if (bitsWalk) Object.assign(settings, BITS_WALK_SETTINGS);
   if (deadline !== undefined) settings.statement_timeout = String(remainingVectorBudget(deadline));
   return settings;
 }

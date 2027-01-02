@@ -80,13 +80,6 @@ export const WAVE_CHECKS: readonly WaveCheckSpec[] = [
     run: async (engine, scope) => { const { derivedVisibilityCheck } = await import('./checks/derived-visibility.ts'); return perSource(scope, id => derivedVisibilityCheck(engine, id)); },
   },
   {
-    id: 'privacy_label_ignored', resolution: 'operator', registration: 'wave',
-    count: d => Number(d.pages ?? 0),
-    impact: 'Some pages carry an access or confidentiality value gbrain does not read as private, so the label does not hide them from remote callers or keep them out of git',
-    instruction: 'List the pages with `gbrain list --where <key>=<value> --json` on the brain host and add `visibility: private` to each page that should stay private; gbrain rewrites no label itself.',
-    run: async (engine, scope) => (await import('./checks/privacy-label-ignored.ts')).privacyLabelIgnoredCheck(engine, scope.sourceIds),
-  },
-  {
     id: 'safe_index_pending', resolution: 'repair', registration: 'wave',
     count: d => Number(d.pages_pending ?? 0),
     impact: 'Some pages are below the safe-chunk index version and are withheld from remote search',
@@ -311,6 +304,7 @@ export const WAVE_CHECKS: readonly WaveCheckSpec[] = [
       || d.outcome === 'halfvec_deferred_dsm'
       || d.outcome === 'halfvec_retry_exhausted'
       || d.outcome === 'halfvec_fallback'
+      || d.outcome === 'bits_not_built'
       ? 1 : 0
     ),
     impact: 'Vector search on the active embedding column does not use its HNSW index, so vector candidates can time out and hybrid search falls back to keyword hits',
@@ -504,7 +498,7 @@ export function checkHealthUnknown(check: Check): boolean {
 export interface WaveFinding { spec: WaveCheckSpec; check: Check; state: 'ok' | 'finding' | 'unknown' }
 
 /** Run wave checks; a throwing check becomes an unknown finding instead of aborting the rest. */
-export async function runWaveChecks(engine: BrainEngine, opts: WaveScope & { only?: WaveCheckSpec['registration']; ids?: ReadonlySet<string>; remote?: boolean } = {}): Promise<WaveFinding[]> {
+export async function runWaveChecks(engine: BrainEngine, opts: WaveScope & { only?: WaveCheckSpec['registration']; ids?: ReadonlySet<string>; remote?: boolean; onFinding?: (finding: WaveFinding) => void } = {}): Promise<WaveFinding[]> {
   const specs = WAVE_CHECKS.filter(spec => (!opts.only || spec.registration === opts.only) && (!opts.ids || opts.ids.has(spec.id)) && (!opts.remote || !spec.hostOnly));
   const findings: WaveFinding[] = [];
   for (const spec of specs) {
@@ -515,7 +509,9 @@ export async function runWaveChecks(engine: BrainEngine, opts: WaveScope & { onl
         details: { health: 'unknown' } };
     }
     check = { ...check, name: spec.id };
-    findings.push({ spec, check, state: checkHealthUnknown(check) ? 'unknown' : check.status === 'ok' ? 'ok' : 'finding' });
+    const finding: WaveFinding = { spec, check, state: checkHealthUnknown(check) ? 'unknown' : check.status === 'ok' ? 'ok' : 'finding' };
+    findings.push(finding);
+    opts.onFinding?.(finding);
   }
   return findings;
 }

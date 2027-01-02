@@ -18,6 +18,10 @@
  * stretch ran on through the next read, and the batch's last stretch through the first freeze: 55-62 ms here before the
  * fix, 32-48 ms after. Each read and the hand-off now start on a timer turn of their own. The third probe checks each seam
  * for that turn; it fails at all three seams before the fix, and at each one alone when only its pause is removed.
+ *
+ * The fourth probe checks the turns between the first freeze's reads the same way. It used to bound the longest stretch by
+ * MAX_LAG_MS, which also counted whatever else the thread ran in that stretch: CI read 116 ms once, and one full collection
+ * costs about 80 ms here. The first two probes keep that bound over the same window.
  */
 import { afterEach, describe, expect, spyOn } from 'bun:test';
 import { execFileSync } from 'node:child_process';
@@ -125,35 +129,41 @@ describe('GBRA-133 PR 2b: a first sync builds its batch in linear time', () => {
     } finally { clearInterval(ticker); engine.executeRaw = raw; slugSpy.mockRestore(); adoptSpy.mockRestore(); compareSpy.mockRestore(); }
   }, { setup }), 300_000);
 
-  isolatedTest(import.meta.path, `with ${FREEZE_READ_CPU_MS} ms of CPU per Git read, the first freeze still yields within ${MAX_LAG_MS} ms`, () => managedBrain(async ({ engine }) => {
+  isolatedTest(import.meta.path, `with ${FREEZE_READ_CPU_MS} ms of CPU per Git read, the first freeze starts each read on a timer turn of its own`, () => managedBrain(async ({ engine }) => {
     // GBRA-133: the first freeze reads the file, its pinned blob and its pinned content one synchronous call after another
-    // (Git children for the pinned reads). Each read here costs FREEZE_READ_CPU_MS more of this thread's CPU, so a freeze
-    // that runs its reads as one stretch holds timers past the bound on any machine, and one that yields between them never
-    // does. The filter driver and HEAD reads are wrapped too; with holds on the filter driver is read by the screen after the freeze's
-    // last own turn, and this fixture (a clean checkout) never reaches the HEAD read.
+    // (Git children for the pinned reads). Each read here costs FREEZE_READ_CPU_MS of this thread's CPU, past the loop's
+    // budget, so the freeze must take a timer turn before the next one; a counter that ticks on every turn (1 ms interval)
+    // sees it, whatever else the thread ran. The filter driver and HEAD reads are wrapped too; with holds on the filter
+    // driver is read by the screen after the freeze's last own turn, and this fixture (a clean checkout) never reaches the
+    // HEAD read.
+    let turns = 0, after = -1;
+    const ticker = setInterval(() => { turns++; }, 1);
     const resolve = syncCore.resolveSlugForPath;
-    let slugs = 0, reads = 0;
+    let slugs = 0;
     const slugSpy = spyOn(syncCore, 'resolveSlugForPath').mockImplementation(((...args: Parameters<typeof resolve>) => {
       if (window.open) slugs++;
       return resolve(...args);
     }) as typeof resolve);
-    const slow = <T extends (...args: never[]) => unknown>(fn: T) => ((...args: Parameters<T>) => {
-      if (window.open && slugs >= PATHS) { reads++; spinCpuMs(FREEZE_READ_CPU_MS); }
+    const reads: { read: string; turned: boolean }[] = [];
+    const slow = <T extends (...args: never[]) => unknown>(read: string, fn: T) => ((...args: Parameters<T>) => {
+      if (!window.open || slugs < PATHS) return fn(...args);
+      reads.push({ read, turned: turns > after });
+      spinCpuMs(FREEZE_READ_CPU_MS);
+      after = turns;
       return fn(...args);
     }) as unknown as T;
     const { pinnedBlob, pinnedContent, pinnedFilterDriver } = syncScreen, { readSyncFile } = syncDiscovery, { headCommittedBytes } = syncPageFault;
     const spies = [
-      spyOn(syncScreen, 'pinnedBlob').mockImplementation(slow(pinnedBlob)),
-      spyOn(syncScreen, 'pinnedContent').mockImplementation(slow(pinnedContent)),
-      spyOn(syncScreen, 'pinnedFilterDriver').mockImplementation(slow(pinnedFilterDriver)),
-      spyOn(syncDiscovery, 'readSyncFile').mockImplementation(slow(readSyncFile)),
-      spyOn(syncPageFault, 'headCommittedBytes').mockImplementation(slow(headCommittedBytes)),
+      spyOn(syncScreen, 'pinnedBlob').mockImplementation(slow('pinnedBlob', pinnedBlob)),
+      spyOn(syncScreen, 'pinnedContent').mockImplementation(slow('pinnedContent', pinnedContent)),
+      spyOn(syncScreen, 'pinnedFilterDriver').mockImplementation(slow('pinnedFilterDriver', pinnedFilterDriver)),
+      spyOn(syncDiscovery, 'readSyncFile').mockImplementation(slow('readSyncFile', readSyncFile)),
+      spyOn(syncPageFault, 'headCommittedBytes').mockImplementation(slow('headCommittedBytes', headCommittedBytes)),
     ];
     try {
-      const maxLag = await batchBuildLag(engine, () => true);
-      expect(reads).toBeGreaterThanOrEqual(3);
-      expect(maxLag).toBeDefined();
-      expect(Math.round(maxLag!)).toBeLessThan(MAX_LAG_MS);
-    } finally { slugSpy.mockRestore(); for (const spy of spies) spy.mockRestore(); }
+      await batchBuildLag(engine, () => true);
+      expect(reads.length).toBeGreaterThanOrEqual(3);
+      expect(reads).toEqual(reads.map(r => ({ ...r, turned: true })));
+    } finally { clearInterval(ticker); slugSpy.mockRestore(); for (const spy of spies) spy.mockRestore(); }
   }, { setup }), 300_000);
 });

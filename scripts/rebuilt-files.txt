@@ -15,7 +15,6 @@ docs/guides/error-codes.md
 docs/guides/harness-adapters.md
 docs/mcp/TOOL_REFERENCE.md
 docs/reference/error-codes-catalog.md
-internal/docs/designs/rust-engine/status.md
 internal/docs/eval/METRIC_GLOSSARY.md
 llms-full.txt
 llms.txt
@@ -29,6 +28,7 @@ src/core/behavior-changes.generated.ts
 src/core/cli-flag-registry.generated.ts
 src/core/operation-loaders.generated.ts
 src/core/operation-manifest.generated.ts
+src/core/payments/browser-program.generated.ts
 src/core/pglite-fresh-schema.generated.ts
 src/core/pglite-schema.generated.ts
 src/core/schema-embedded.generated.ts
@@ -37,7 +37,6 @@ src/core/schema-migrations/registry.generated.ts
 src/core/skills/bundled-skills.generated.ts
 src/relay-session/relay-session-digests.generated.ts
 src/relay/relay-digests.generated.ts
-src/shadow/adapter-digests.generated.ts
 test/fixtures/goldens/cli/tools-json.json
 test/fixtures/goldens/exports/error-codes.json
 test/fixtures/goldens/exports/runtime.json

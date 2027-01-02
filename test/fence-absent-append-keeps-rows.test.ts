@@ -7,7 +7,7 @@
  * section) stays withdrawn.
  * Managed brain, repo-less (a plain content root) and Git-backed; PGLite, and Postgres from test/postgres-unit-arms.txt.
  */
-import { describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -26,6 +26,10 @@ import { durableGitRepo } from './helpers/git-publication.ts';
 import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
 import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
+import { __runPhantomRequestsForTests } from '../src/core/persistence/prepared-maintenance.ts';
+
+beforeAll(() => { __runPhantomRequestsForTests(true); });
+afterAll(() => { __runPhantomRequestsForTests(false); });
 
 type Storage = 'repo-less' | 'git';
 const STORAGES: Storage[] = ['repo-less', 'git'];

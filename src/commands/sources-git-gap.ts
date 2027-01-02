@@ -26,6 +26,7 @@ import { resolveSourceId } from '../core/source-resolver.ts';
 import { sourceMirrorReadOnly } from '../core/persistence/mirror-read-only.ts';
 import { isSourceDbOnlySlug } from '../core/persistence/source-storage.ts';
 import { GIT_HOLD_OP, readSyncImportProvenances } from '../core/persistence/sync-holds.ts';
+import { countWithdrawalFiles, type WithdrawalFileCounts } from '../core/facts/withdrawal-files.ts';
 import { DERIVED_LINK_SOURCES } from '../core/persistence/twin-merge.ts';
 import { scannerSlugRootMode, scannerSourcePath } from '../core/write-through.ts';
 import { compareInlineExportFile, compareSegmentedExportBlob, DECLARED_CLASSES, declaredDatabaseOnly, DIRECTION_EVIDENCE, ignoredPaths, readBlobs, readDirectionEvidence, readHeadTree, worktreeBlobOid,
@@ -100,6 +101,8 @@ export interface GitGapCensus {
     links: { total: number; by_link_source: Record<string, number> };
     timeline_on_pages_without_file: { undeclared: number; declared: number };
   };
+  /** Forgotten facts: with a committed file, waiting for the next sync to write one, and kept in the database, by reason; null when Git cannot answer. */
+  withdrawals: WithdrawalFileCounts | null;
   holds: Record<string, number>;
   parked_effects: Array<{ kind: string; code: string; targets: number }>;
   sample: GitGapSample[];
@@ -140,7 +143,7 @@ function emptyCensus(sourceId: string, root: string | null, head: HeadTree | nul
     worktree: root ? zeros(WORKTREE_STATES) : null,
     rows_without_git_home: { facts_unfenced: 0, facts_fence_page_missing: 0, facts_on_pages_without_file: { undeclared: 0, declared: 0 },
       links: { total: 0, by_link_source: {} }, timeline_on_pages_without_file: { undeclared: 0, declared: 0 } },
-    holds: {}, parked_effects: [], sample: [],
+    withdrawals: null, holds: {}, parked_effects: [], sample: [],
     next: `Nothing changed. This release only reports the gap; converting a source to git-canonical arrives in a later release (${GIT_GAP_DOCS}).` };
 }
 
@@ -218,6 +221,7 @@ export async function censusGitGap(engine: BrainEngine, sourceId: string, opts: 
     await tx.executeRaw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
     await countSourceRows(tx, census);
   });
+  census.withdrawals = await countWithdrawalFiles(engine, sourceId, root);
   return census;
 }
 
@@ -447,6 +451,9 @@ export function describeGitGap(census: GitGapCensus): string {
     + `fenced on a page without a file ${rows.facts_on_pages_without_file.undeclared} (+${rows.facts_on_pages_without_file.declared} declared); `
     + `links ${rows.links.total} (${counts(rows.links.by_link_source)}); timeline rows on a page without a file ${rows.timeline_on_pages_without_file.undeclared} `
     + `(+${rows.timeline_on_pages_without_file.declared} declared).`);
+  const forgotten = census.withdrawals;
+  lines.push(forgotten ? `Forgotten facts: ${forgotten.in_git} with a file in Git, ${forgotten.to_commit} for the next sync to write, kept in the database: ${counts(forgotten.kept_in_database)}.`
+    : 'Forgotten facts: Git could not list their files.');
   lines.push(`Open sync holds: ${counts(census.holds)}. Parked effect targets: ${census.parked_effects.map(p => `${p.kind} ${p.code} ${p.targets}`).join(', ') || 'none'}.`);
   for (const item of census.sample) {
     lines.push(`  ${item.state}${item.declared ? ` (${item.declared})` : ''}${item.evidence ? ` (${item.evidence})` : ''}: ${item.slug} (${item.path})${item.fields ? ` fields ${item.fields.join(', ')}` : ''}${item.worktree ? ` worktree ${item.worktree}` : ''}`);

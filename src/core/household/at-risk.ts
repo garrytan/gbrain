@@ -11,7 +11,7 @@
  * caller sees is decided only at read time, below.
  *
  * Every read is per caller (R2-B, R2-H, R2-Q): candidates are filtered by the caller's source scope, the caller's
- * readers, quarantine and the push path's world-only rule before the scan cap counts them, so tombstones and records the
+ * readers, quarantine and the push path's private-notes rule before the scan cap counts them, so tombstones and records the
  * caller cannot read never use it up or reveal a count; their states are recomputed against today's date in
  * brain.timezone (so a due date ages with no write and no autopilot); the urgent ones pass the canonical page trust
  * verdict (eligibility/activation.ts: the caller's floor and flagged-memory rule over the effective tier, a guest
@@ -27,10 +27,11 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';
+import { brainToday } from '../effective-date.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
-import { appliesRemoteReadPolicy, callerReadersAllow, isPrivacyPrivatePage, PRIVACY_ALIASES, resolveExcludePrivatePages, withoutCallerAccess } from '../search/private-visibility.ts';
+import { appliesRemoteReadPolicy, callerIsOwner, callerReadersAllow, isPrivacyPrivatePage, PRIVACY_ALIASES, resolveExcludePrivatePages, withoutCallerAccess } from '../search/private-visibility.ts';
 import { HOUSEHOLD_TYPE, readHouseholdRecord, type HouseholdRecord } from './record.ts';
-import { assessHouseholdRecord, calendarDay, rankAssessments, type HouseholdAssessment } from './assess.ts';
+import { assessHouseholdRecord, rankAssessments, type HouseholdAssessment } from './assess.ts';
 import { HOUSEHOLD_GROUPS, PLACEMENT, stalePlacements, teamOf } from './placement.ts';
 import { proactiveEligibility } from '../eligibility/registry.ts';
 import { pageActivationVerdicts, pageKey } from '../eligibility/activation.ts';
@@ -108,13 +109,6 @@ async function readSet(engine: Pick<BrainEngine, 'getConfig'>): Promise<Candidat
   } catch { return null; } // silent-read-ok: a torn or older cache reads as missing and is rebuilt
 }
 
-/** The brain's calendar day now, in brain.timezone (UTC when unset or unknown). */
-export async function brainToday(engine: Pick<BrainEngine, 'getConfig'>, now = Date.now()): Promise<string> {
-  const zone = (await engine.getConfig('brain.timezone'))?.trim();
-  if (zone) { try { return calendarDay(now, zone); } catch { /* unknown zone: UTC */ } }
-  return calendarDay(now, 'UTC');
-}
-
 export interface DigestOptions {
   /** Sources the caller may read (the pack's source); null reads every source in the cache. */
   sourceIds: readonly string[] | null;
@@ -123,9 +117,10 @@ export interface DigestOptions {
   /**
    * World-only: leave out private pages (visibility, privacy aliases, pinned questions). On the push path the local hook
    * speaks for the owner, so readable_by-restricted records the owner reads are shown and private ones never are; a
-   * remote caller's page reads also apply its own private-page floor.
+   * remote caller's page reads also apply its own private-page floor. `unless_own` leaves out only the private records the
+   * brain owner's current access record does not read (readable_by, folder rules), and all of them for anyone else.
    */
-  excludePrivate: boolean;
+  excludePrivate: boolean | 'unless_own';
   /** The caller's trust floor and flagged-page rule; quarantined pages never count. */
   eligibility?: ReadEligibility;
   /** The calendar day to assess on (default today in brain.timezone). */
@@ -135,6 +130,9 @@ export interface DigestOptions {
 /** The at-risk digest for one caller, computed at read time from the candidate cache. */
 export async function atRiskDigest(engine: BrainEngine, opts: DigestOptions): Promise<AtRiskDigest> {
   const asOf = opts.asOf ?? await brainToday(engine);
+  const own = opts.excludePrivate === 'unless_own' && callerIsOwner();
+  const leftOut = (page: Parameters<typeof isPrivacyPrivatePage>[0], slug: string) => opts.excludePrivate !== false && isPrivacyPrivatePage(page)
+    && !(own && callerReadersAllow(page.frontmatter ?? {}, slug));
   try {
     let set = await readSet(engine);
     if (!set || set.watermark !== await withoutCallerAccess(() => watermark(engine))) {
@@ -145,7 +143,7 @@ export async function atRiskDigest(engine: BrainEngine, opts: DigestOptions): Pr
     if (set.partial) return { state: 'incomplete', code: 'household_scale', as_of: asOf };
     const sources = opts.sourceIds ? new Set(opts.sourceIds) : null;
     const readable = set.candidates.filter(c => (!sources || sources.has(c.source_id)) && (!opts.allow || opts.allow(c.fm, c.slug))
-      && c.fm[QUARANTINE_KEY] === undefined && !(opts.excludePrivate && isPrivacyPrivatePage({ type: HOUSEHOLD_TYPE, frontmatter: c.fm })));
+      && c.fm[QUARANTINE_KEY] === undefined && !leftOut({ type: HOUSEHOLD_TYPE, frontmatter: c.fm }, c.slug));
     if (readable.length > AT_RISK_CANDIDATE_CAP) return { state: 'incomplete', code: 'household_scale', as_of: asOf };
     const urgent = rankAssessments(readable.flatMap((c) => {
       const read = readHouseholdRecord({ slug: c.slug, source_id: c.source_id, title: c.slug, frontmatter: c.fm });
@@ -166,7 +164,8 @@ export async function atRiskDigest(engine: BrainEngine, opts: DigestOptions): Pr
       const page = await engine.getPage(c.slug, { sourceId: c.source_id, ...(opts.allow && opts.excludePrivate ? { excludePrivate: true } : {}) });
       if (!page || page.deleted_at || page.type !== HOUSEHOLD_TYPE) continue;
       const fm = page.frontmatter ?? {};
-      if (fm[QUARANTINE_KEY] !== undefined || (opts.excludePrivate && isPrivacyPrivatePage(page))) continue;
+      if (fm[QUARANTINE_KEY] !== undefined || leftOut(page, page.slug)) continue;
+      if (own && isPrivacyPrivatePage(page) && !await engine.getPage(page.slug, { sourceId: c.source_id, excludePrivate: true })) continue;
       if (opts.allow && !opts.allow(fm, page.slug)) continue;
       const read = readHouseholdRecord({ slug: page.slug, source_id: c.source_id, title: page.title, frontmatter: fm, tags: (page as { tags?: string[] }).tags });
       if (!read.record || read.record.status === 'archived') continue;
@@ -222,7 +221,7 @@ export async function atRiskForPack(ctx: OperationContext, sources: readonly str
   const digest = await atRiskDigest(ctx.engine, {
     sourceIds: sources?.length ? sources : [ctx.sourceId ?? 'default'],
     allow: remote ? (fm, slug) => callerReadersAllow(fm, slug) : null,
-    excludePrivate: remote ? await resolveExcludePrivatePages(ctx.engine, ctx.remote) : !includePrivate,
+    excludePrivate: remote ? await resolveExcludePrivatePages(ctx.engine, ctx.remote) && 'unless_own' : !includePrivate,
     eligibility,
   });
   const rendered = renderAtRiskSection(digest);
@@ -231,11 +230,14 @@ export async function atRiskForPack(ctx: OperationContext, sources: readonly str
     : { state: digest.state, code: digest.code, as_of: digest.as_of, text: rendered!.text };
 }
 
-/** The owner's at_risk block for a local session (hook section, OpenClaw lane), or null when it is off or nothing needs the owner. */
-export async function atRiskOwnerSection(engine: BrainEngine, sourceId: string): Promise<{ text: string; fallback: string } | null> {
+/**
+ * The owner's at_risk block for a local session (hook section, OpenClaw lane), or null when it is off or nothing needs the owner.
+ * `ownSession` (own-session.ts) adds the private records the owner's own credential reads.
+ */
+export async function atRiskOwnerSection(engine: BrainEngine, sourceId: string, opts: { ownSession?: boolean } = {}): Promise<{ text: string; fallback: string } | null> {
   if (!await atRiskSectionEnabled(engine)) return null;
   const eligibility = await proactiveEligibility({ engine }, 'context_pack');
-  const digest = await atRiskDigest(engine, { sourceIds: [sourceId], allow: null, excludePrivate: true, eligibility });
+  const digest = await atRiskDigest(engine, { sourceIds: [sourceId], allow: null, excludePrivate: opts.ownSession === true ? 'unless_own' : true, eligibility });
   return renderAtRiskSection(digest);
 }
 

@@ -38,7 +38,7 @@
 import { createHash, type Hash } from 'node:crypto';
 import { lstat, open, type FileHandle } from 'node:fs/promises';
 import { constants } from 'node:fs';
-import { basename, resolve } from 'node:path';
+import { basename } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import type { ImportResult } from '../import-file.ts';
 import type { PreparedContentImport } from '../persistence/prepared-import.ts';
@@ -59,8 +59,9 @@ import { assertSourceFilePath, assertSourceFilesystemActive } from '../minions/s
 import { assertUnmanagedCanonicalWriter } from '../persistence/maintenance.ts';
 import { maintenanceAttribution, maintenanceTransaction, ownerSourceGateInput, trustMarkerChanged, writeTrustOfGate } from '../persistence/attribution.ts';
 import { assertImportBase } from '../page-state/import-guard.ts';
+import { keepLeftOutLabels } from '../persistence/label-edit.ts';
 import { stabilizeSafetyAssessments } from '../persistence/reconcile-safety.ts';
-import { collidingSlugOwner, decideImportIdentity, fileOriginUri } from '../import-identity.ts';
+import { assertKeepsOtherFolder, slugCollisionSkip, decideImportIdentity, fileOriginUri, importRootOf } from '../import-identity.ts';
 import { classifyStoredType } from '../schema-pack/type-usage.ts';
 import { addPageTags } from '../page-state/tags.ts';
 import { computeEffectiveDate, fallbackCreatedAt } from '../effective-date.ts';
@@ -72,11 +73,12 @@ import { logSlugFallback } from '../audit-slug-fallback.ts';
 import { extractCodeRefs } from '../link-extraction.ts';
 import { hasMalformedPathSegment, slugifyCodePath, slugifyPath } from '../sync.ts';
 import { addCodeReferenceLinks } from '../engine-sql/links.ts';
-import { isEmbedSkipped } from '../embed-skip.ts';
+import { isEmbedSkipped, keepOwnerEmbedSkip } from '../embed-skip.ts';
 import { sanitizeText } from '../batch-rows.ts';
 import { applySegmentedBody, sealSegmentedPage, segmentedLivePage } from '../persistence/segmented-apply.ts';
 import { buildSegmentedProjection } from './projection.ts';
-import { prepareSegmentedBody, segmentWriteScope, utf8Prefix, type SegmentedStagingOwner } from './ingest.ts';
+import { sameStart } from '../trim-body.ts';
+import { prepareSegmentedBody, segmentWriteScope, storedStart, utf8Prefix, type SegmentedStagingOwner } from './ingest.ts';
 import { readGarbageCollector } from './segment-blocks.ts';
 import type { JsonObject } from './types.ts';
 
@@ -101,6 +103,7 @@ type StreamedImportOptions = {
   history?: import('../page-state/versions.ts').VersionHistory;
   /** GST-4056: the channel of this write, stored as the page's content author; default the content's own `ingested_via`. */
   content_author?: string | null;
+  keepOtherFolders?: boolean;
   /**
    * A page write of the file's content (`gbrain put|capture --file` on the trusted local CLI), not a file import: the
    * file records no origin (no source_path or file source_uri), no other file's slug claim applies, the staging is a
@@ -131,8 +134,8 @@ type StreamedImportOptions = {
 /** The write gate's input for a streamed page: the tier it assesses and the write's origin. */
 export type StreamedGateInput = Awaited<ReturnType<typeof ownerSourceGateInput>>;
 
-/** A coordinated streamed import ready to publish: no parsed body strings exist, only the page's frontmatter. */
-export type StreamedPreparedImport = Omit<PreparedContentImport, 'parsedPage'> & { frontmatter: Record<string, unknown> };
+/** A coordinated streamed import ready to publish: no parsed body strings exist, only the page's type and frontmatter. */
+export type StreamedPreparedImport = Omit<PreparedContentImport, 'parsedPage'> & { type: string; frontmatter: Record<string, unknown> };
 
 /** Today's refusal of a file over the single-string ceiling, naming the step that needs the whole body. */
 function hold(slug: string, size: number, reason: string): ImportResult {
@@ -396,13 +399,13 @@ async function importScanned(engine: BrainEngine, input: { file: FileHandle; bom
     { slug, sourceId, stripped: false, writeGate, bodyBytes, defaultBytesBlock: input.policy.maxBytes });
   const existing = opts.coordinated ? opts.coordinated.snapshot?.page ?? null : await engine.getPage(slug, { sourceId, includeDeleted: true });
   if (existing?.deleted_at) return hold(slug, size, 'restoring a deleted page rewrites its body through the inline writer');
+  // A page write, unlike a file import, replaces the page: it keeps the labels its text leaves out.
+  if (existing && opts.content) keepLeftOutLabels(parsed, existing.frontmatter, !writer);
   if (existing) stabilizeSafetyAssessments(parsed.frontmatter, existing.frontmatter);
-  const sourceRoot = resolve(input.filePath, ...relativePath.split(/[\\/]/).map(() => '..'));
-  const collisionOwner = opts.content ? null : collidingSlugOwner(existing, slug, sourceRoot, relativePath);
-  if (collisionOwner) {
-    process.stderr.write(`[import] slug collision: ${relativePath} and ${collisionOwner} both map to ${slug} in source ${sourceId}; keeping ${collisionOwner}. Rename one file to import both.\n`);
-    return { slug, status: 'skipped', chunks: 0, skip_reason: 'slug_collision' };
-  }
+  if (writer) keepOwnerEmbedSkip(parsed.frontmatter, existing?.frontmatter);
+  const sourceRoot = importRootOf(input.filePath, relativePath);
+  const collision = opts.content ? null : slugCollisionSkip(existing, slug, sourceId, sourceRoot, relativePath);
+  if (collision) return collision;
   if (parsed.typeExplicit !== true && existing && !opts.coordinated?.moved) parsed.type = existing.type;
   resolveParsedSubtype(parsed, existing);
   if (parsed.type === 'household' || (existing && !existing.deleted_at && existing.type === 'household') || parsed.frontmatter.household_role !== undefined || existing?.frontmatter?.household_role !== undefined) {
@@ -451,12 +454,14 @@ async function importScanned(engine: BrainEngine, input: { file: FileHandle; bom
   if (fenced) { await abort(); return hold(slug, size, 'facts and takes fences are normalized and checked against withdrawals over the whole body'); }
   const hash = prepared.body.content_hash;
   if (existing && !existing.deleted_at && !opts.forceRechunk && existing.content_hash === hash && existing.text_projection_revision === existing.knowledge_revision
-    && isEmbedSkipped(existing.frontmatter) === isEmbedSkipped(parsed.frontmatter) && !trustMarkerChanged(existing.frontmatter, parsed.frontmatter)) {
+    && isEmbedSkipped(existing.frontmatter) === isEmbedSkipped(parsed.frontmatter) && !trustMarkerChanged(existing.frontmatter, parsed.frontmatter)
+    && sameStart({ compiled_truth: prepared.body.truth_lead, timeline: prepared.body.timeline_lead }, await storedStart(engine, Number(existing.id)))) {
     await abort();
     const skipped: ImportResult = { slug, status: 'skipped', chunks: 0, ...(typeWarning ? { type_warning: typeWarning } : {}) };
-    return opts.coordinated ? opts.coordinated.prepare({ slug, observedRevision: opts.coordinated.snapshot?.revision ?? null, noop: true, result: skipped, frontmatter: parsed.frontmatter,
+    return opts.coordinated ? opts.coordinated.prepare({ slug, observedRevision: opts.coordinated.snapshot?.revision ?? null, noop: true, result: skipped, type: parsed.type, frontmatter: parsed.frontmatter,
       validate: async () => {}, apply: async () => {} }) : skipped;
   }
+  if (opts.keepOtherFolders) try { assertKeepsOtherFolder(existing, slug, sourceId, sourceRoot, relativePath); } catch (error) { await abort(); throw error; }
   const identity = opts.coordinated?.moved || opts.content ? { kind: 'none' as const }
     : await decideImportIdentity(engine, { sourceId, slug, hash, frontmatterId: null, sourcePath: relativePath, sourceRoot, body: { title: parsed.title, compiled_truth: '', timeline: '' } });
   if (identity.kind === 'shared_hash') process.stderr.write(`[import] WARNING: ${relativePath} shares content_hash with ${identity.dupSlug} in source ${sourceId}. Indexing both.\n`);
@@ -469,7 +474,7 @@ async function importScanned(engine: BrainEngine, input: { file: FileHandle; bom
   const meta = { type: parsed.type, title: parsed.title, frontmatter: parsed.frontmatter as JsonObject, page_kind: 'markdown' as const,
     effective_date: effectiveDate, effective_date_source: effectiveDateSource, import_filename: filename,
     ...(opts.content ? { source_path: null, source_kind: null, source_uri: null, ingested_via: null, ...opts.content.provenance }
-      : { source_path: relativePath, source_kind: null, source_uri: fileOriginUri(existing?.source_uri, sourceRoot, relativePath), ingested_via: null }),
+      : { source_path: relativePath, source_kind: null, source_uri: fileOriginUri(existing?.source_uri, sourceRoot, relativePath, opts.keepOtherFolders !== undefined), ingested_via: null }),
     content_author: opts.content_author !== undefined ? opts.content_author : opts.content?.provenance?.ingested_via ?? null };
   const refs = prepared.body.body_flags.has_protected ? [] : [...codeRefs.refs.values()];
   const apply = async (tx: BrainEngine, preimage?: PageSnapshot | null) => {
@@ -498,7 +503,7 @@ async function importScanned(engine: BrainEngine, input: { file: FileHandle; bom
     ...(disposition.gate ? { gate: disposition.gate } : {}), ...(typeWarning ? { type_warning: typeWarning } : {}) };
   if (opts.coordinated) {
     let applied: { pageId: number; complete: boolean } | null = null;
-    return opts.coordinated.prepare({ slug, observedRevision: opts.coordinated.snapshot?.revision ?? null, noop: false, contentHash: hash, result: imported, frontmatter: parsed.frontmatter,
+    return opts.coordinated.prepare({ slug, observedRevision: opts.coordinated.snapshot?.revision ?? null, noop: false, contentHash: hash, result: imported, type: parsed.type, frontmatter: parsed.frontmatter,
       validate: async () => {
         const now = await lstat(input.filePath);
         if (now.size !== size || now.mtimeMs !== input.stat.mtimeMs) throw opError('source_changed', 'The input file changed after import preparation.',

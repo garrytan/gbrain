@@ -29,8 +29,9 @@ import { connectorIdentity } from '../persistence/connector-identity.ts';
 import { ConnectorHoldSession, connectorHoldsResult } from '../connectors/connector-hold-session.ts';
 import { heldItems } from '../connectors/item-holds.ts';
 import { connectorDbCursorKey, readConnectorDbCursor, writeConnectorDbCursor } from '../connectors/db-cursor.ts';
-import { resolveApiToken } from '../connectors/credentials.ts';
+import { connectorSignInWorked, resolveApiToken, takeOverSignIn } from '../connectors/credentials.ts';
 import { connectorRender } from '../connectors/connector-text.ts';
+import { withStoredLabels } from '../connectors/owner-labels.ts';
 import {
   afterConnectorPublish, closeCoverageWindow, connectorDryRunResult, deleteConnectorPage, openCoverageWindow, publishConnectorPage, runScoped,
   type ConnectorPublishCtx, type CoverageWindow, type PublishSummary,
@@ -183,15 +184,19 @@ function earliestWindowStart(state: IMessageState, cfg: IMessageSourceConfig, ru
 
 async function readChatCatalog(engine: BrainEngine, sourceId: string, cfg: IMessageSourceConfig, activeSince: string,
   opts: Pick<SyncOpts, 'full' | 'signal'>, helper: IMessageHelper | undefined) {
+  const own = !helper;
   try {
     if (!helper) {
       const port = await helperPort(engine);
       if (port === null) throw helperNotRunning(sourceId, null, `config ${IMESSAGE_HELPER_PORT_KEY} is not set`);
+      await takeOverSignIn('imessage');
       const key = resolveApiToken('imessage', cfg.tokenEnv);
       if (!key) throw imessageAuthRequired(sourceId, cfg);
       helper = imessageHelper({ sourceId, port, token: key.token });
     }
-    return { helper, ...await helper.threads(activeSince, opts.signal), unreachable: null };
+    const found = await helper.threads(activeSince, opts.signal);
+    if (own) await connectorSignInWorked('imessage');
+    return { helper, ...found, unreachable: null };
   } catch (error) {
     if (!opts.full || !(error instanceof OperationError) || error.code !== 'apple_helper_not_running') throw error;
     return { helper, threads: [] as IMessageThread[], complete: false, unreachable: error };
@@ -285,10 +290,11 @@ async function runIMessageSyncInner(engine: BrainEngine, sourceId: string, cfg: 
   }
 
   /** Queues a day page; the run commits every queued file at once, then imports the rows (applyOp). */
-  const publishDay = (thread: IMessageThread, chatKey: string, day: string, messages: IMessageMessage[], fp: string) => {
+  const publishDay = async (thread: IMessageThread, chatKey: string, day: string, messages: IMessageMessage[], fp: string) => {
     const relPath = imessagePagePath(chatKey, day);
     ops.push({ op: 'write', key: `${chatKey}/${day}`, chatKey, day, relPath, fp,
-      markdown: connectorRender(renderIMessageDay({ thread, chatKey, day, timezone: cfg.timezone, messages, ...(ownerStamp ? { owner: ownerStamp } : {}) }), { path: relPath, imessage_chat: chatKey }) });
+      markdown: await withStoredLabels(engine, sourceId, connectorRender(renderIMessageDay({ thread, chatKey, day, timezone: cfg.timezone, messages, ...(ownerStamp ? { owner: ownerStamp } : {}) }),
+        { path: relPath, imessage_chat: chatKey }), slugifyPath(relPath)) });
   };
 
   /** `positive`: the helper reported the day empty inside a window it read (a listed chat), not a guess from an unlisted one. */
@@ -318,7 +324,7 @@ async function runIMessageSyncInner(engine: BrainEngine, sourceId: string, cfg: 
     const start = slackDayStartMs(day, cfg.timezone);
     const end = slackDayStartMs(nextSlackDay(day), cfg.timezone);
     const messages = (await readMessages(thread, new Date(start).toISOString())).filter(m => Date.parse(m.timestamp) < end && dayOf(m) === day);
-    if (shownMessages(messages).length) publishDay(thread, chatKey, day, messages, imessageDayFingerprint(thread, day, messages));
+    if (shownMessages(messages).length) await publishDay(thread, chatKey, day, messages, imessageDayFingerprint(thread, day, messages));
     else if (state.chats[chatKey]!.days[day]) deleteDay(chatKey, day, true);
   };
 

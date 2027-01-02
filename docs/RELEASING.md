@@ -1,14 +1,11 @@
 # Releasing & contributing (gbrain)
 
-The full release + contributor process. CLAUDE.md keeps the ship-critical IRON RULES
-inline (the Version-locations table, branch=workspace, post-ship `/document-release`,
-the Privacy + Responsible-disclosure rules, PR-title-version-first, never-hand-roll-ship)
-and points here for everything else. **Before any ship, read this in full. Use `/ship` —
-never hand-roll a release.**
+The full release + contributor process. [AGENTS.md](../AGENTS.md#land-a-change) says how an
+ordinary change lands. **For a release, read this in full and use `/ship` — never hand-roll a release.**
 
 ## Pre-ship requirements
 
-Before shipping (/ship) or reviewing (/review), always run the full test suite.
+Before a release (/ship) or reviewing (/review), always run the full test suite.
 Two equivalent paths:
 
 **Path A — local CI gate (recommended, v0.23.1+):**
@@ -113,13 +110,16 @@ re-check, and a "Next step for the agent" block plus a JSON block.
   the same job opens a new incident; a passed review-by date asks for a fix again.
 - **Closing:** nightly-watch closes the issue only when a later scheduled run is
   green with complete evidence and every previously failing job executed. A
-  skipped job never closes it.
+  skipped job never closes it. A run id inside a job's name doesn't count, and a
+  job that was renamed counts as executed when the whole run passed and has a new
+  job for each one gone since the red run.
 - **Re-check after a fix:** `gh workflow run <workflow>.yml --ref master`, then
   `gh workflow run nightly-watch.yml -f run_id=<that scheduled run id>` to preview
   (`-f dry_run=true`) or apply the issue update.
 - **Dependency advisories:** pull requests block on `bun audit` only when they change
   `bun.lock`, `admin/bun.lock`, `patches/` or a package.json dependency field, or
-  carry the `dependency-audit` label; pushes and the nightly run always block, so a
+  carry the `dependency-audit` label. A `release/*` pull request always blocks, on
+  `bun audit` and on the OSV scan. Pushes and the nightly run always block, so a
   new upstream advisory shows up as one red nightly instead of every open PR.
 
 ## Master-red issues
@@ -204,7 +204,7 @@ reader of the log should see.
 **The release PR.** The merge lane runs `gstack-release-stamp open`. On a
 fresh worktree of `origin/master` it sets VERSION to master's PATCH + 1,
 runs `bun scripts/release-restamp.ts --stamp-only <version>` (every required row
-of the CLAUDE.md "Version locations" table plus the plugin, variant and
+of the ["Version locations"](#version-locations) table plus the plugin, variant and
 template stamp lines; no fetch, no merge, no commit) and
 `bun scripts/build-behavior-changes.ts`, which dates each pending
 `behavior-changes.d` marker with the new version, in the order the fold
@@ -263,6 +263,28 @@ one array in `src/core/behavior-change-notice.ts`, which also raised that
 file's line in `scripts/module-size-limits.tsv`; those two lines were the
 second-largest source of master conflicts after the stamps. Rows in their
 own files, which the release never edits or deletes, touch neither line.
+
+## Version locations
+
+`VERSION` is the single source of truth. Only the release PR writes these; its
+title and version-bump commits read `vMAJOR.MINOR.PATCH.MICRO <type>(<scope>): <summary> (#ref)`.
+
+**Version format is mandatory: `MAJOR.MINOR.PATCH.MICRO`** (four numeric segments, no leading `v`). Historical 3-segment versions in `git log` and migration filenames (`skills/migrations/v0.21.0.md`, `src/commands/migrations/v0_21_0.ts`, migration tests) stay historical. Conflict recovery: [version-recovery.md](contributing/version-recovery.md).
+
+**Required (every release must update every row):**
+
+| File | Format / notes |
+|---|---|
+| `VERSION` | Single source of truth: bare `MAJOR.MINOR.PATCH.MICRO` (no leading `v`). |
+| `package.json` | `"version": "X.Y.Z.W"` — cross-checked against `VERSION` by CI. |
+| `CHANGELOG.md` | `## [X.Y.Z.W] - YYYY-MM-DD` header + upgrade block. |
+| `TODOS.md` | Inline `vX.Y.Z.W` refs only when filing new follow-up entries. |
+| `openclaw.plugin.json` | `"version": "X.Y.Z.W"` (`test/openclaw-plugin-manifest.test.ts`). |
+| `.codex-plugin/plugin.json` + `.claude-plugin/plugin.json` | `"version": "X.Y.Z.W"` (`test/codex-plugin-manifest.test.ts`). |
+| `BOOTSTRAP_FOR_AGENTS.md` | `<!-- gbrain-runbook-stamp: X.Y.Z.W -->` (`scripts/check-bootstrap-tag.sh`). |
+| `templates/bootstrap/template-repo/` | Regenerate via `bun run scripts/generate-template-repo.ts --out templates/bootstrap/template-repo` (`scripts/check-bootstrap-templates.sh`). |
+
+**Auto-derived (refresh with their generators):** `plugin/` + `plugin-variants/` (`scripts/check-plugin-tree.sh`), `plugins/gbrain-context-engine/` (`bun run build:openclaw-plugin`), `bun.lock` (`bun install`), and `llms.txt` / `llms-full.txt` (`bun run build:llms`).
 
 ## CHANGELOG + VERSION are branch-scoped
 
@@ -340,7 +362,7 @@ and the commit it would make, and changes nothing.
    `bun.lock`) resolve mechanically; any other conflict stops with the file
    list.
 4. Sets VERSION to master's `MAJOR.MINOR.(PATCH+1).0` and rewrites every
-   required row of the CLAUDE.md "Version locations" table: VERSION,
+   required row of the ["Version locations"](#version-locations) table: VERSION,
    `package.json`, the three plugin manifests, the BOOTSTRAP runbook stamp,
    the CHANGELOG entry (re-stamped on top of master's entries with today's
    date), branch-added TODOS lines naming the old version, and every
@@ -806,23 +828,26 @@ between the commit it tested and the release commit.
   run id>`), which gates the same commit; otherwise land the repair and open
   the next release.
 - **Cancelled or skipped run:** nothing is published and the job fails with
-  `gh run rerun <id>`. Master push runs are keyed by commit, so a newer push
-  no longer cancels them; and between releases many master commits share one
-  VERSION, so the gate never follows to a later commit.
+  `gh run rerun <id>`. Between releases many master commits share one VERSION,
+  so the gate never follows to a later commit.
+- **Title the release pull request `v<VERSION> release`.** `Test` and
+  `E2E Tests` run one at a time on `master` pushes: one run finishes, one more
+  waits, and a newer push replaces the waiting one. A commit whose subject
+  starts with `v0.`, `v1.` or `Release v` is keyed by its own SHA, so nothing
+  replaces its runs. So is a re-run.
 - **Backfill:** `gh workflow run release.yml --ref master` gates and publishes
   master HEAD's VERSION only while HEAD is the release commit (the
   first-parent commit that last changed VERSION): between releases a later
   commit carries the same VERSION with unreleased changes, so the gate then
   refuses and names the re-run of the release commit's push Release run.
   Other refs are refused.
-- **Release dry run (Rust engine addon and gbrain binaries):**
-  `gh workflow run release.yml --ref <branch> -f addon_dry_run=true`
-  builds both addons from that branch, writes the manifest and installs the
-  packaged addon on each platform with the real installer. It also runs the
-  `build` job from that branch: the darwin-arm64 and linux-x64 gbrain binaries
-  are compiled and pass every smoke step, then each runs from an empty
-  directory with a fresh home, as a downloaded install does (`--version`,
-  `init --pglite --no-embedding`, `doctor --json`). It publishes nothing:
+- **Release dry run (gbrain binaries, Rust engine):**
+  `gh workflow run release.yml --ref <branch> -f dry_run=true` runs the `build`
+  and `engine` jobs from that branch: the darwin-arm64 and linux-x64 gbrain binaries are
+  compiled and pass every smoke step, then each runs from an empty directory
+  with a fresh home, as a downloaded install does (`--version`,
+  `init --pglite --no-embedding`, `doctor --json`). The Rust engine's four
+  programs are built and tried on their platforms. It publishes nothing:
   ci-gate and every publishing job are skipped, no attestation is made, and it
   runs in its own concurrency group. Without the input the dispatch is the
   backfill above.
@@ -859,6 +884,13 @@ before this guard landed still run the older unconditional pushes and must be
 repaired with an asset-only `gh release upload` instead of re-running the
 workflow.
 
+The plugin job pushes two branches in one atomic push: `codex-plugin`, the
+plugin tree Claude Code clones, and `codex-plugin-git`, the same tree as a git
+repository made of plain files (`scripts/assemble-plugin-git.sh`), which Codex
+clones from raw.githubusercontent.com. The checks above read `codex-plugin`;
+the other branch only moves with it. Never delete `codex-plugin-git`: every
+Codex plugin updates from it.
+
 `latest-stable` is the alpha channel's ref: the alpha update check follows it,
 and so does anyone who pins it by hand. New users start on the `stable` tag
 instead ([Stable channel promotion](#stable-channel-promotion)): the README paste
@@ -893,7 +925,8 @@ notes with a short summary of the behaviour changes since the previous stable
 (`upgradeSummary()` in `src/core/upgrade-summary.ts`, the same summary
 `gbrain post-upgrade` prints, left out when it alone would not fit), then every
 CHANGELOG entry since it, newest first; the oldest entries drop with a link to the full CHANGELOG once the notes would pass
-GitHub's 125,000-character limit. A rollback keeps the notes.
+GitHub's 125,000-character limit. When the newest entry alone is too
+long, its beginning stays and the link leads to the rest. A rollback keeps the notes.
 
 A forward promotion never moves Latest to an older release than the one it
 marks now, because binaries released before this rule download
@@ -1073,11 +1106,32 @@ gh workflow run promote-stable.yml -f version=<VERSION> \
   that already names the current stable makes the run a no-op refusal.
   Every later promotion, manual or scheduled, writes the record itself.
 
+- **Workflow files.** The run pushes `stable` with GitHub's own token. For every
+  file in `.github/workflows/` that differs between the release and master,
+  GitHub looks something up, and it refuses the push after about 5 seconds with
+  "Unable to determine if workflow can be created or updated due to timeout".
+  Measured on December 25, 2026, with pushes like a promotion's: up to 4
+  differing files worked every time, 5 worked 2 of 8 times, and 7 or more never
+  worked. The run logs the number before it pushes, tries again up to twice
+  after exactly this refusal, and changes nothing if it stays refused. So while
+  a published release waits for stable, merge a workflow change only if at most
+  4 files differ afterwards:
+
+  ```sh
+  git fetch origin master --tags
+  git diff --name-only v<version> origin/master -- .github/workflows
+  ```
+
+  Past that, promote the next release instead. A rollback has the same limit,
+  so an old release with many differing files cannot become stable again this way.
+
 <a id="daily-stable-check"></a>
 ### Daily stable check
 
-`.github/workflows/stable-daily.yml` (`scripts/stable-daily.ts`) runs at 05:17 and 13:17 UTC
-and keeps stable between one day and one week behind what matters:
+`.github/workflows/stable-daily.yml` (`scripts/stable-daily.ts`) runs at 05:17, 13:17, 15:17,
+16:17, 17:17, 18:17, 19:17 and 21:17 UTC and keeps stable between one day and one week behind
+what matters. The later runs move stable the same day when the last move, made after 13:17,
+still held the 13:17 run back:
 
 - **Reason first.** It acts only when a merged PR labelled `stable:important` is in a
   published release but not in stable, or stable is more than 7 days old and
@@ -1255,6 +1309,20 @@ that cell's 600,000-page brain the way a remote MCP caller sees it:
   result at all, is checked on the fixed bars alone. The p95 bar
   is 3 s, not 2 s, because on good builds the slowest searches (four-word
   queries, whose title arm takes about 1.3 s) already sit near 2 s.
+- **Slow machine or slow code.** When the 2 ms cell misses a bar, and nothing
+  but speed failed, the gate checks out the last release that passed and
+  measures it on the same machine and the same brain: old, new, new, old, about
+  10 minutes per failing arm. The run passes, marked "slow machine", only when
+  the old release misses the same bar in both of its readings and the new one is
+  at most 15% slower: in nine of ten searches one by one (each at the better of
+  its two times), at p50 and at p95. A p95 above 4,500 ms always fails. It
+  also fails, as it did before this comparison existed, when the old release
+  can't be installed, fails a search on this brain or gives only partial results,
+  and when a migration lies between the two releases: the old one can still
+  search the migrated brain, so a migration that slows every search would look
+  like a slow machine. The report names both releases' numbers. A slow-machine run
+  can promote its release, but never serves as the comparison for a later one,
+  so small slowdowns can't add up unseen.
 
 The 2 ms cell blocks: a failure turns the soak run red with a message naming
 the arm, the numbers, the slowest timed part and the last release's numbers,
@@ -1267,7 +1335,8 @@ holds every reading.
 the soak on the same tag once GitHub recovers, or, to release on the fixed bars
 alone, re-dispatch it with `search_gate_override` set to the reason, as below.
 
-**A failure you believe is noise** (the second reading failed too, so rare):
+**A failure you believe is noise** (the second reading failed too, and the
+comparison on the same machine didn't put it down to the machine, so rare):
 look at `search-gate-calls.jsonl` first. Then either re-dispatch the soak on
 the same tag (`gh workflow run production-soak.yml --ref v<VERSION>`) and let a
 clean run qualify the release, or, when the slowdown is known and accepted,
@@ -1330,11 +1399,16 @@ Invariants:
   Adding a platform means updating BOTH plus the version job's completeness
   check (which lists the archives too); `test/release-workflow.test.ts` pins
   all of it.
+- **The Rust engine's programs.** `gbrain-engine-<platform>-<arch>.zst`, for Mac and
+  Linux on arm64 and x64, are what `src/core/rust-next/program.ts` fetches for whoever chose that
+  engine. The `engine` job builds each on its own platform (`scripts/release-engine-build.ts`, on
+  Linux in an image with glibc 2.28), makes a brain with it, moves that over and back
+  (`scripts/release-engine-smoke.ts`), and attests it. A release waits for all four. The Mac ones
+  are signed ad hoc, which is enough for a file that gbrain fetches: macOS only asks about files
+  that a browser marked. To offer them as a download in a browser, they would need an Apple Developer ID and notarization.
 - **Idempotent + self-repairing.** The version job skips when a release for
   `v<VERSION>` already exists with all expected assets (a subset check: an
-  extra asset, such as `gbrain-eval-gates.pin.json`, which
-  `.github/workflows/eval-gates-pin.yml` attaches after the release, does not
-  make it incomplete); a partial release
+  extra asset does not make it incomplete); a partial release
   (tag but no release, or missing assets) is completed on re-run. Racing
   master pushes queue via the `release` concurrency group — a skipped
   intermediate version is fine, latest is what matters.
@@ -1556,20 +1630,46 @@ flipping the repo-wide "send secrets to fork PRs" toggle, both broaden
 secret distribution to every fork PR from that account or any fork. Moving
 the branch keeps secret scope tight to just the one PR being shipped.
 
-## OpenClaw plugin on ClawHub (manual, not released yet)
+## OpenClaw plugin on ClawHub
 
 [`packages/openclaw-plugin`](../packages/openclaw-plugin/README.md) is the
-plugin OpenClaw users install from ClawHub as `@gbrain/gbrain`. `release.yml`
-does not publish it. The first release and every later one need the owner's
-explicit go. Publish only once the stable release contains the plugin's own commit:
-the plugin installs stable, and an older `gbrain call` still refuses `query`,
-`search` and `recall` beside a program with other provider keys. From a clean
-checkout of the release tag:
+plugin OpenClaw users install from ClawHub as `@gbrain/gbrain`.
+`.github/workflows/publish-openclaw.yml` publishes it for each version that
+becomes Stable. The plugin installs the stable GBrain, so no other version goes there.
+
+- **When.** Each time a daily stable check or a promotion by hand ends, it looks
+  whether ClawHub lacks the current Stable. If so, it starts a second run on that
+  version's `v<version>` tag, which packs the plugin from that commit, looks
+  again, and hands the archive to ClawHub. A release that has no
+  `publish-openclaw.yml` of its own is skipped.
+- **What it never publishes.** A version that isn't Stable, a rollback, or a
+  version older than ClawHub's latest. A version that is there already from the
+  same commit is left alone. From another commit, or when ClawHub can't be read,
+  the run fails. After a rollback ClawHub keeps the newer plugin, which installs
+  the older Stable; withdraw it on ClawHub if the plugin itself is the problem.
+- **Stable never waits.** It starts only after the promotion has ended, so
+  a failure can't stop, delay or undo one.
+- **Try again.** The next stable check does it by itself. At once:
+  `gh workflow run publish-openclaw.yml --ref v<version> -f dry_run=false`.
+  GitHub's "Re-run failed jobs" publishes nothing, because it skips the second look.
+- **Stop it.** Set the repository variable `OPENCLAW_AUTO_PUBLISH=off`. Taking away
+  the connection on ClawHub stops it from that side too.
+- **Try it without publishing.** `gh workflow run publish-openclaw.yml --ref <branch or tag>`
+  packs that ref and runs ClawHub's checks on it (`dry_run` is on by default).
+- **Sign-in.** No key is stored. ClawHub is connected to `garrytan/gbrain` and
+  `publish-openclaw.yml`, without an environment, and checks GitHub's short-lived
+  token for that run. Only the job with ClawHub's own reusable workflow can ask for
+  one. That workflow is pinned to a full commit: read it again before you move the pin.
+  A ClawHub organization admin makes or removes the connection
+  (`clawhub package trusted-publisher set|delete @gbrain/gbrain`).
+
+By hand, from a clean checkout of the stable release's tag:
 
 ```bash
+bun install --frozen-lockfile --ignore-scripts
 bun scripts/pack-openclaw-plugin.ts /tmp/gbrain-plugin   # writes /tmp/gbrain-plugin/package and a .tgz; publishes nothing
 clawhub package validate /tmp/gbrain-plugin/package
-clawhub package publish <that .tgz>                      # only with the go; validate leaves reports in the folder
+clawhub package publish <that .tgz>                      # only with the owner's go; validate leaves reports in the folder
 ```
 
 ClawHub takes three-part versions, so GBrain `A.B.C.D` is published as

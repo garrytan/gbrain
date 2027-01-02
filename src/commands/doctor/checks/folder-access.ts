@@ -19,7 +19,7 @@
 import type { Check } from '../../doctor.ts';
 import type { BrainEngine } from '../../../core/engine.ts';
 import { agentFix, checkError, doctorVerify, infoCheck } from '../check-fix.ts';
-import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
+import { connectedEngine, entryChecks, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { classifyRulebook } from '../../../core/access/folder-rules.ts';
 import { appliedRules, coverageRows, getRevision, readAccessStore } from '../../../core/access/policy.ts';
 import { isGitWorkTree, sourcePolicyRoot } from '../../../core/access/policy-git.ts';
@@ -150,7 +150,7 @@ async function runFolderAccess(ctx: DoctorContext): Promise<Check[]> {
       checkError('access_policy_store_mismatch', 'read folder access policy inventory', error),
     ];
   }
-  const checks: Check[] = [];
+  const checks: Check[] = entryChecks(ctx);
   checks.push({ name: 'access_policy_pending', ...await guarded('access_policy_pending', pending, engine, sources) });
   checks.push({ name: 'access_policy_widening_held', ...await guarded('access_policy_widening_held', held, engine, sources) });
   checks.push({ name: 'access_policy_invalid', ...await guarded('access_policy_invalid', invalid, engine, sources) });

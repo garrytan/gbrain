@@ -224,7 +224,7 @@ async function runCycleFreshnessMaintenance(
         source_id: sourceId,
         brain_dir: brainDir,
         cycle_status: report.status,
-        phases: report.phases.map((p) => ({ phase: p.phase, status: p.status })),
+        phases: report.phases.map((p) => ({ phase: p.phase, status: p.status, ...(Array.isArray(p.details?.changed) ? { changed: p.details.changed } : {}) })),
         held_phases: held,
       },
     });
@@ -304,6 +304,15 @@ Not auto-applied:
   const { isPostgresEngineKind } = await import('../core/vector-index.ts');
   if (isPostgresEngineKind(engine.kind)) {
     try {
+      const { advanceBitsIndexBuild, bitsBuildNotice, BITS_QUIET_REASONS } = await import('../core/postgres-engine/vector-bits-build.ts');
+      const bits = await advanceBitsIndexBuild(engine, { dryRun: opts.dryRun, onStart: ({ bytes, minutes }) => process.stderr.write(`${bitsBuildNotice(bytes, minutes, 'is building')}\n`) });
+      if (bits.status === 'would_build') {
+        actions.push({ name: 'vector_bits', status: 'would_apply', message: `Would build the fast search index: about ${Math.ceil(bits.estimated_bytes! / 1048576)} MB, about ${bits.estimated_minutes} min; searches and saves go on.`, details: { ...bits } });
+      } else if (bits.built) {
+        actions.push({ name: 'vector_bits', status: 'applied', message: 'Built the fast search index; searches use it within a minute.', details: { ...bits } });
+      } else if (bits.reason && !BITS_QUIET_REASONS.has(bits.reason)) {
+        actions.push({ name: 'vector_bits', status: 'skipped', message: `The fast search index was not built (${bits.reason}); searches use the old index.`, details: { ...bits } });
+      }
       const { VECTOR_HALFVEC_STATE_KEY } = await import('../core/search/vector-halfvec-index.ts');
       const hvState = await engine.getConfig(VECTOR_HALFVEC_STATE_KEY);
       if (hvState !== 'ready' && hvState !== 'opted_out' && hvState !== 'failed_exhausted') {
@@ -322,7 +331,7 @@ Not auto-applied:
         }
       }
     } catch (error) {
-      actions.push({ name: 'vector_halfvec', status: 'blocked', message: `Postgres halfvec HNSW build failed: ${error instanceof Error ? error.message : String(error)}` });
+      actions.push({ name: 'vector_index', status: 'blocked', message: `Postgres vector index build failed: ${error instanceof Error ? error.message : String(error)}` });
     }
   }
   actions.push(await reportSkillHealth());
@@ -385,6 +394,7 @@ async function runUnattendedCli(engine: BrainEngine, opts: MaintainOptions): Pro
   for (const step of outcome.record?.steps ?? []) {
     if (outcome.status !== 'ran') break;
     console.log(`  ${step.status}: ${step.name} (${step.scope})${step.code ? ` ${step.code}` : step.reason ? ` ${step.reason}` : ''}`);
+    for (const page of step.changed ?? []) console.log(`      changed ${page}`);
   }
   if (outcome.status === 'skipped' && outcome.code) printNotice(outcome.code, outcome.message, outcome.fix);
   return outcome;
@@ -442,7 +452,7 @@ async function runPurgeCli(engine: BrainEngine, opts: MaintainOptions): Promise<
     return;
   }
   const previewed = new Set(pages.map((p) => `${p.source_id}/${p.slug}`));
-  const result = await purgeDeletedPagesCoordinated(engine, retention, { automatic: true, only: (p) => previewed.has(`${p.source_id}/${p.slug}`), ...(opts.allowBulkPurge ? { allowBulkPurge: true } : {}) });
+  const result = await purgeDeletedPagesCoordinated(engine, retention, { automatic: true, byOrder: true, only: (p) => previewed.has(`${p.source_id}/${p.slug}`), ...(opts.allowBulkPurge ? { allowBulkPurge: true } : {}) });
   if (result.error) setCliExitVerdict(1);
   if (opts.json) { console.log(JSON.stringify({ mode: 'applied', purged: result.count, slugs: result.slugs, blocked: result.blocked, deferred: result.deferred, ...(result.error ? { error: result.error } : {}) }, null, 2)); return; }
   console.log(`Purged ${result.count} page(s).${result.blocked.length ? ` ${result.blocked.length} blocked; see --json.` : ''}`);

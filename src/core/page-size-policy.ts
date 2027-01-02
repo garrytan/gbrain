@@ -39,9 +39,14 @@ export function isLargePageBytes(bytes: number): boolean {
   return bytes > PAGE_INLINE_MAX_BYTES;
 }
 
-/** SQL twin of isLargePageBytes(pageBodyBytes(page)) over a `pages` row aliased `alias`: `body_bytes` of a segmented page, else its body columns' bytes. */
+/** SQL twin of pageBodyBytes(page) over a `pages` row aliased `alias`: `body_bytes` of a segmented page, else its body columns' bytes. */
+export function pageBodyBytesSql(alias: string): string {
+  return `(CASE WHEN ${alias}.body_storage = 'segmented' THEN ${alias}.body_bytes ELSE octet_length(${alias}.compiled_truth) + octet_length(COALESCE(${alias}.timeline, '')) END)`;
+}
+
+/** SQL twin of isLargePageBytes(pageBodyBytes(page)) over a `pages` row aliased `alias`. */
 export function largePageBodyFilter(alias: string): string {
-  return `(CASE WHEN ${alias}.body_storage = 'segmented' THEN ${alias}.body_bytes ELSE octet_length(${alias}.compiled_truth) + octet_length(COALESCE(${alias}.timeline, '')) END) > ${PAGE_INLINE_MAX_BYTES}`;
+  return `${pageBodyBytesSql(alias)} > ${PAGE_INLINE_MAX_BYTES}`;
 }
 
 /**
@@ -49,15 +54,25 @@ export function largePageBodyFilter(alias: string): string {
  * `pages` row aliased `page`: the row is held or capped and still applies.
  * The budget meters large pages only, so a row left on a page edited down to
  * the inline threshold or under no longer applies, except a conversation-archive
- * hold (archive_backfill, archive_open_day; GST-2768) or an imported call's hold (call_import; GST-2731), which apply at any size. The one rule the embedding
+ * hold (archive_backfill, archive_open_day; GST-2768), the hold after an outdated size mark (old_size_mark) or an imported call's hold (call_import; GST-2731), or a page whose writer has paid model calls off (paid_calls_off, alone or with the hold it found; paid-calls-off.ts), which apply at any size. The one rule the embedding
  * queue, the held list (`gbrain embed --held`) and the held count (doctor
  * `partial_embedding`) share.
  */
 export function budgetRowAppliesFilter(budget: string, page: string): string {
-  return `${budget}.state <> 'open' AND (${largePageBodyFilter(page)} OR ${budget}.reason IN ('archive_backfill', 'archive_open_day', 'call_import'))`;
+  return `${budget}.state <> 'open' AND (${largePageBodyFilter(page)} OR ${budget}.reason IN ('archive_backfill', 'archive_open_day', 'old_size_mark', 'call_import', 'paid_calls_off', 'paid_calls_off:upgrade_backfill', 'paid_calls_off:archive_backfill', 'paid_calls_off:old_size_mark'))`;
 }
 
 /** SQL over a `pages` row aliased `alias`: the page has a held or capped budget row that still applies (budgetRowAppliesFilter). */
 export function pageBudgetLimitedFilter(alias: string): string {
   return `EXISTS (SELECT 1 FROM page_embedding_budget peb WHERE peb.page_id = ${alias}.id AND ${budgetRowAppliesFilter('peb', alias)})`;
+}
+
+/**
+ * SQL over a `pages` row aliased `alias`: an embed run may send this page's text, so its chunks without a vector are
+ * work left to do. Not so for a page marked `embed_skip` and one held for approval or at its spend cap. The one rule
+ * the embed queue (`staleChunkWhere`), the price it asks for, a migration's completion check and every coverage number
+ * share: a page counted as missing that no run embeds makes the first refuse work that fits and the rest never finish.
+ */
+export function embeddablePageFilter(alias: string): string {
+  return `NOT (COALESCE(${alias}.frontmatter, '{}'::jsonb) ? 'embed_skip') AND NOT ${pageBudgetLimitedFilter(alias)}`;
 }

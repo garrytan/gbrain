@@ -20,7 +20,8 @@
  * delivery slices only.
  */
 
-/** Bump whenever deterministic noise-skip rules narrow so prior noise_skipped incremental records reopen automatically. */
+/** Bump whenever deterministic noise-skip rules narrow so prior noise_skipped incremental records reopen automatically.
+ * That reads every scrubbed page again, one paid model pass each, so keeping slash-command text (#13131) did not bump it. */
 export const AGENT_NOISE_SCRUBBER_RULES_VERSION = 1;
 
 export type AgentNoiseScrubberMode = 'on' | 'off' | 'shadow';
@@ -135,6 +136,9 @@ const CLAUDE_HARNESS_TAGS: readonly string[] = [
   'command-message',
   'command-args',
 ];
+
+const COMMAND_ARGS_OPEN = '<command-args>';
+const COMMAND_ARGS_CLOSE = '</command-args>';
 
 const IMAGE_BOILERPLATE_PREFIX = 'To send an image back, prefer the message tool';
 const IMAGE_BOILERPLATE_END = 'Keep caption in the text body.';
@@ -420,10 +424,24 @@ export function findEnvelopeExclusionSpans(text: string, opts?: EnvelopeScrubOpt
       matchClaudeHarnessTagAt(text, pos);
     if (!match || match.end <= pos) break;
     const spanStart = spans.length === 0 && probe > 0 ? 0 : pos;
+    if (text.startsWith(COMMAND_ARGS_OPEN, pos)) {
+      // #13131: what a person types after a slash command is their own text: only the tags around it go.
+      const argsStart = pos + COMMAND_ARGS_OPEN.length, argsEnd = text.indexOf(COMMAND_ARGS_CLOSE, argsStart);
+      if (argsEnd > argsStart && text.slice(argsStart, argsEnd).trim()) {
+        spans.push({ start: spanStart, end: argsStart, kind: match.kind },
+          { start: argsEnd, end: match.end < text.length ? argsEnd + COMMAND_ARGS_CLOSE.length : match.end, kind: match.kind });
+        break;
+      }
+    }
     spans.push({ start: spanStart, end: match.end, kind: match.kind });
     pos = match.end;
   }
   return spans;
+}
+
+/** #13131: whether a turn is a slash command with text typed after it. Builds from 0.60.817.0 to 0.60.894.0 dropped that text. */
+export function holdsCommandText(text: string): boolean {
+  return findEnvelopeExclusionSpans(text).some((s) => text.slice(s.start, s.end).endsWith(COMMAND_ARGS_OPEN));
 }
 
 /** Remove sorted non-overlapping exclusion spans from text. Returns exact input on empty spans. */

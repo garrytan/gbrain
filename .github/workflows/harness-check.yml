@@ -45,6 +45,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '40'
   HARNESS_EVALS_PIN: 331dbc3f037e74d1963b74496ce54cd119493dd7
 
 jobs:
@@ -89,7 +91,7 @@ jobs:
           # Non-runtime paths formerly under workflow-level paths-ignore (removed because keyless
           # is a required check on master). Keep root-only `[^/]+\.md$` so nested Markdown under
           # `skills/` or `templates/` still runs the full keyless harness check.
-          ignore_re='^(docs/|rust/|rust-next/|internal/|changelog\.d/|behavior-changes\.d/|test/|tests/|spec/|benchmarks/|recipes/|[^/]+\.md$|llms\.txt$|llms-full\.txt$)'
+          ignore_re='^(docs/|rust-next/|internal/|changelog\.d/|behavior-changes\.d/|test/|tests/|spec/|benchmarks/|recipes/|[^/]+\.md$|llms\.txt$|llms-full\.txt$)'
           run=true
           skip_count=0
           reason="non-pull_request event (${EVENT:-unset}); failing open"
@@ -129,7 +131,7 @@ jobs:
           echo "harness-check scope: run=$run ($reason)"
           echo "run=$run" >> "$GITHUB_OUTPUT"
           if [ "$run" = false ]; then
-            echo "::notice::harness-check skipped: $reason (docs/rust/internal/changelog/test/markdown only)"
+            echo "::notice::harness-check skipped: $reason (docs/rust-next/internal/changelog/test/markdown only)"
             {
               echo "## harness-check: skipped (non-runtime paths only)"
               echo
@@ -149,6 +151,9 @@ jobs:
             scripts/ci-bun-install.ts
             scripts/ci-bounded-run.ts
           sparse-checkout-cone-mode: false
+      - name: Wait before the second checkout attempt
+        if: steps.gate.outputs.run == 'true' && steps.scope.outputs.run == 'true' && steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.gate.outputs.run == 'true' && steps.scope.outputs.run == 'true' && steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -171,7 +176,8 @@ jobs:
           # Only the pinned commit, one level deep: a full partial clone took about 115 s of this job (GST-4289).
           git init -q "$RUNNER_TEMP/harness-evals"
           git -C "$RUNNER_TEMP/harness-evals" remote add origin https://github.com/garrytan/harness-evals
-          git -c "$extraheader" -C "$RUNNER_TEMP/harness-evals" fetch -q --depth 1 origin "$PIN"
+          fetch() { git -c "$extraheader" -C "$RUNNER_TEMP/harness-evals" fetch -q --depth 1 origin "$PIN"; }
+          fetch || { sleep 30; fetch; }
           git -C "$RUNNER_TEMP/harness-evals" checkout -q --detach FETCH_HEAD
           echo "harness-evals at $(git -C "$RUNNER_TEMP/harness-evals" rev-parse HEAD) (VERSION $(cat "$RUNNER_TEMP/harness-evals/VERSION"))"
       - name: Compute exact key for public upstream Docker base images

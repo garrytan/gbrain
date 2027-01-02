@@ -58,6 +58,7 @@
 import type { OperationError } from '../core/ops/contract.ts';
 import { CLI_FLAG_REGISTRY } from '../core/cli-flag-registry.generated.ts';
 import { unknownFlagError, usageError } from './cli-error.ts';
+import { dryRunRefusal, previewArgs } from './dry-run-policy.ts';
 import { loadCuratedHelp } from './help/render.ts';
 import { OPERATION_MANIFEST } from '../core/operation-manifest.generated.ts';
 import { SYNC_FLAGS } from '../core/sync-flags.ts';
@@ -79,7 +80,7 @@ export const READER_ALIASES: Readonly<Record<string, string>> = { repos: 'source
  * exact tokens.
  */
 export const OWN_EQUALS_PARSERS: ReadonlySet<string> = new Set([
-  'append', 'auth local-writer', 'creds set', 'creds status', 'eval longmemeval', 'git', 'google attachments', 'migrate embeddings', 'repair', 'retrieval-upgrade', 'schema add-type', 'skillpack remove',
+  'append', 'auth local-writer', 'creds 1password', 'creds set', 'creds status', 'custody', 'eval longmemeval', 'git', 'google attachments', 'migrate embeddings', 'repair', 'retrieval-upgrade', 'schema add-type', 'skillpack remove',
   'sources connect', 'sources inspect', 'sources reconcile', 'sources reset-upstream', 'sources writer',
   'takes add', 'takes remove', 'takes resolve', 'takes supersede', 'takes update', 'transcripts audit-unwritten', 'usage',
 ]);
@@ -223,10 +224,15 @@ export async function splitFlagEquals(command: string, args: readonly string[]):
 }
 
 /** CLI_ONLY lane: token scan against the generated legal set. */
+/** A 32-byte relay public key in base64url (43 characters): `--x25519-pubkey` / `--pubkey` take one, and about 1 in 4,096 begins with `--`. */
+const RELAY_PUBLIC_KEY_ARG = /^[A-Za-z0-9_-]{43}$/;
+const RELAY_PUBLIC_KEY_FLAGS = new Set(['--x25519-pubkey', '--pubkey']);
+
 export function findUnknownFlag(args: string[], legal: ReadonlySet<string>): string | null {
-  for (const a of args) {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
     if (a === '--') break;
-    const m = /^--([a-z0-9][a-z0-9-]*)(?:=[\s\S]*)?$/i.exec(a);
+    const m = /^--([a-z0-9_][a-z0-9_-]*)(=[\s\S]*)?$/i.exec(a);
     if (!m) continue;
     // Casing typo = unknown flag: every handler in the repo is
     // case-sensitive-lowercase, so `--MIGRATE-ONLY` passing validation would
@@ -234,7 +240,10 @@ export function findUnknownFlag(args: string[], legal: ReadonlySet<string>): str
     // exists to kill.
     if (/[A-Z]/.test(m[1])) return `--${m[1]}`;
     const name = `--${m[1]}`;
-    if (legal.has(name)) continue;
+    if (legal.has(name)) {
+      if (RELAY_PUBLIC_KEY_FLAGS.has(name) && m[2] === undefined && args[i + 1] !== undefined && RELAY_PUBLIC_KEY_ARG.test(args[i + 1]!)) i++;
+      continue;
+    }
     // --no-<flag> negation of a known flag is legal.
     if (name.startsWith('--no-') && legal.has(`--${name.slice(5)}`)) continue;
     return name;
@@ -244,8 +253,11 @@ export function findUnknownFlag(args: string[], legal: ReadonlySet<string>): str
 
 /** auth.ts's direct `bun run` entry, in main's order: global flags stripped and applied, the `=` rule (`command sub` own `=` parsers pass through; auth has no whole-command own parser, strict spec or exempt path), and main's unknown-flag check with its envelope (legacy keys included). */
 export async function directEntryArgs(command: string, raw: string[]): Promise<{ args: string[] } | { refusal: OperationError; legacy?: Record<string, string> }> {
-  const { cliOpts, rest } = parseGlobalFlags(raw);
+  const { cliOpts, rest: typed } = parseGlobalFlags(raw);
   setCliOptions(cliOpts);
+  const rest = previewArgs(command, typed);
+  const ignoredDryRun = dryRunRefusal(command, rest);
+  if (ignoredDryRun) return { refusal: ignoredDryRun };
   const split = OWN_EQUALS_PARSERS.has(`${command} ${rest[0]}`) ? { args: rest } : await splitFlagEquals(command, rest);
   if ('refusal' in split) return split;
   const unknown = findUnknownFlag(split.args, new Set(CLI_FLAG_REGISTRY[command]));

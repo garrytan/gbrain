@@ -40,7 +40,9 @@
 
 import { PostgresEngine } from './postgres-engine.ts';
 import type { BrainEngine } from './engine.ts';
-import { DEGRADED_LAST_ERROR, DEGRADED_ON_RECOVER, DEGRADED_STATE } from './degraded-marker.ts';
+import { ofDatabase } from './call-reach.ts';
+import { DEGRADED_LAST_ERROR, DEGRADED_ON_RECOVER, DEGRADED_REOPEN, DEGRADED_STATE, type ReconnectReason } from './degraded-marker.ts';
+import { capabilitiesForEngineKind } from './engine-capabilities.ts';
 import { ENGINE_ROOT } from './engine-root.ts';
 import { forwardReadOnlySymbols } from './read-only-state.ts';
 
@@ -50,7 +52,7 @@ export interface DegradedEngineOptions {
   initialError: unknown;
   /** Full engine bring-up (connectEngine): config merge + gateway +
    *  migrations + connect. Called lazily, single-flight. */
-  reconnect: () => Promise<BrainEngine>;
+  reconnect: (why: ReconnectReason) => Promise<BrainEngine>;
   /** Minimum ms between real reconnect attempts (default 5000). */
   minIntervalMs?: number;
   /** Max ms a CALLER waits on an in-flight reconnect before getting the
@@ -62,6 +64,9 @@ export interface DegradedEngineOptions {
   now?: () => number;
   /** `kind` reported while dead (default postgres); status-only serve passes the configured engine. */
   kind?: 'postgres' | 'pglite';
+  /** disconnect() waits for a reconnect in progress and closes what it opened (a local brain's open holds its lock), and none starts after;
+   *  the caller's shutdown deadline bounds the wait. Default: disconnect() while dead returns at once. */
+  disconnectAwaitsOpen?: boolean;
 }
 
 /**
@@ -120,23 +125,19 @@ export function createDegradedEngine(opts: DegradedEngineOptions): BrainEngine {
   const now = opts.now ?? (() => Date.now());
 
   let live: BrainEngine | null = null;
-  let lastError: unknown = opts.initialError;
+  let lastError: unknown = ofDatabase(opts.initialError);
   let lastAttemptAt = -Infinity;
   let inFlight: Promise<BrainEngine> | null = null;
+  let closed = false;
   const recoveryCallbacks: Array<() => void> = [];
 
-  /**
-   * Never returns an engine to the degraded-era caller: success throws
-   * DegradedRecoveredRetryError (see its doc — the caller's source scope
-   * predates recovery), failure throws the classified error. Post-recovery
-   * calls never reach this (the method wrappers delegate to `live` first).
-   */
-  async function attemptReconnect(): Promise<never> {
+  /** The one reconnect in progress, started when none runs. */
+  function startReconnect(why: ReconnectReason): Promise<BrainEngine> {
     if (!inFlight) {
-      if (now() - lastAttemptAt < minInterval) throw lastError; // stale-but-honest
+      if (closed || now() - lastAttemptAt < minInterval) throw lastError; // stale-but-honest
       lastAttemptAt = now();
       inFlight = opts
-        .reconnect()
+        .reconnect(why)
         .then((engine) => {
           live = engine;
           alignWith(engine);
@@ -146,7 +147,7 @@ export function createDegradedEngine(opts: DegradedEngineOptions): BrainEngine {
           return engine;
         })
         .catch((e: unknown) => {
-          lastError = e; // refresh the diagnosis on every real attempt
+          lastError = ofDatabase(e); // refresh the diagnosis on every real attempt
           throw e;
         })
         .finally(() => { inFlight = null; });
@@ -154,6 +155,17 @@ export function createDegradedEngine(opts: DegradedEngineOptions): BrainEngine {
       // never turns the background failure into an unhandledRejection.
       inFlight.catch(() => {});
     }
+    return inFlight;
+  }
+
+  /**
+   * Never returns an engine to the degraded-era caller: success throws
+   * DegradedRecoveredRetryError (see its doc — the caller's source scope
+   * predates recovery), failure throws the classified error. Post-recovery
+   * calls never reach this (the method wrappers delegate to `live` first).
+   */
+  async function attemptReconnect(): Promise<never> {
+    const attempt = startReconnect({});
     // Bound the CALLER's wait; the attempt itself keeps running.
     let capTimer: ReturnType<typeof setTimeout> | undefined;
     const cap = new Promise<never>((_, reject) => {
@@ -161,7 +173,7 @@ export function createDegradedEngine(opts: DegradedEngineOptions): BrainEngine {
       (capTimer as { unref?: () => void }).unref?.();
     });
     try {
-      await Promise.race([inFlight, cap]);
+      await Promise.race([attempt, cap]);
     } finally {
       clearTimeout(capTimer);
     }
@@ -218,6 +230,8 @@ export function createDegradedEngine(opts: DegradedEngineOptions): BrainEngine {
   }
   // Shutdown must never trigger a reconnect: no-op while dead.
   target.disconnect = async () => {
+    closed = opts.disconnectAwaitsOpen === true;
+    if (inFlight && closed) await inFlight.catch(() => { /* a failed open released its lock */ });
     if (live) await live.disconnect();
   };
   for (const name of enginePrototypeGetterNames()) {
@@ -238,12 +252,18 @@ export function createDegradedEngine(opts: DegradedEngineOptions): BrainEngine {
     get: () => (live ? live.kind : opts.kind ?? 'postgres'),
     enumerable: true,
   });
+  // #13838: an instance field, read before a write's first statement; absent, put_page failed on it instead of on the outage.
+  Object.defineProperty(target, 'capabilities', {
+    get: () => (live ? live.capabilities : capabilitiesForEngineKind(opts.kind ?? 'postgres')),
+    enumerable: true,
+  });
   // Once recovered, per-engine caches read through this wrapper share the live engine's entry (`engineKey`).
   Object.defineProperty(target, ENGINE_ROOT, {
     get: () => (live ? (live as unknown as Record<symbol, unknown>)[ENGINE_ROOT] : undefined),
   });
   forwardReadOnlySymbols(target, () => live);
   target[DEGRADED_STATE] = () => live === null;
+  target[DEGRADED_REOPEN] = async (why: ReconnectReason) => { if (!live) await startReconnect(why); };
   target[DEGRADED_ON_RECOVER] = (cb: () => void) => {
     if (live) cb();
     else recoveryCallbacks.push(cb);

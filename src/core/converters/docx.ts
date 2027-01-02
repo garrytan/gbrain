@@ -1,5 +1,5 @@
 import { currentConversionBudget } from './budget.ts';
-import { BoundedMarkdownWriter } from './guards/bounded-writer.ts';
+import { BoundedMarkdownWriter, type TextEdit } from './guards/bounded-writer.ts';
 import { SafeZipReader } from './guards/zip-guard.ts';
 import {
   findChild,
@@ -13,7 +13,10 @@ import {
   getRelIdAttr,
   parseOoxmlRelationships,
   readOoxmlCoreTitle,
+  readOptionalPart,
   sanitizeExternalHyperlink,
+  resolvePartByType,
+  stylesPartLimits,
   type OoxmlRelationship,
 } from './ooxml-common.ts';
 import {
@@ -170,6 +173,46 @@ function parseNumberingKinds(
   return numOrdered;
 }
 
+/**
+ * Heading level of each paragraph style in `word/styles.xml`; 0 for a style that is not a heading.
+ * A style id is localized (`berschrift1`, `Titre1`) while a built-in style keeps its English name.
+ * A custom style inherits the outline level of the style it is based on, unless it sets its own.
+ */
+function readHeadingLevels(stylesRoot: XmlElement): Map<string, number> {
+  const valueOf = (el: XmlElement | undefined, child: string): string | undefined => {
+    const found = el ? findChild(el, child) : undefined;
+    return found ? getAttr(found, 'val')?.trim() : undefined;
+  };
+  const levels = new Map<string, number>();
+  const inherited = new Map<string, number>();
+  const basedOn = new Map<string, string>();
+  for (const style of findChildren(stylesRoot, 'style')) {
+    const id = getAttr(style, 'styleId')?.trim();
+    if (!id || (getAttr(style, 'type') ?? 'paragraph') !== 'paragraph') continue;
+    const name = valueOf(style, 'name')?.split(',')[0]!.trim().toLowerCase() ?? '';
+    const outline = valueOf(findChild(style, 'pPr'), 'outlineLvl');
+    const parent = valueOf(style, 'basedOn');
+    const heading = /^heading ([1-6])$/.exec(name);
+    if (name === 'title' || name === 'subtitle') levels.set(id, name === 'title' ? 1 : 2);
+    if (heading) inherited.set(id, Number(heading[1]));
+    else if (outline !== undefined) inherited.set(id, /^[0-5]$/.test(outline) ? Number(outline) + 1 : 0);
+    if (parent) basedOn.set(id, parent);
+  }
+  for (const start of basedOn.keys()) {
+    const chain: string[] = [];
+    let id: string | undefined = start;
+    while (id !== undefined && !inherited.has(id)) {
+      chain.push(id);
+      inherited.set(id, 0);
+      id = basedOn.get(id);
+    }
+    const level = id === undefined ? 0 : inherited.get(id)!;
+    for (const link of chain) inherited.set(link, level);
+  }
+  for (const [id, level] of inherited) if (!levels.has(id)) levels.set(id, level);
+  return levels;
+}
+
 function headingLevelForParagraph(p: XmlElement): number {
   const pPr = findChild(p, 'pPr');
   if (!pPr) return 0;
@@ -186,6 +229,49 @@ function headingLevelForParagraph(p: XmlElement): number {
     return Number.parseInt(lvlVal, 10) + 1;
   }
   return 0;
+}
+
+/** The style that decides whether a paragraph is a heading, unless the paragraph itself does. */
+function headingStyleOf(p: XmlElement): string | undefined {
+  const pPr = findChild(p, 'pPr');
+  const outlineLvl = pPr ? findChild(pPr, 'outlineLvl') : undefined;
+  if (!pPr || (outlineLvl && getAttr(outlineLvl, 'val') !== undefined)) return undefined;
+  const pStyle = findChild(pPr, 'pStyle');
+  return (pStyle ? getAttr(pStyle, 'val') : undefined)?.trim() || undefined;
+}
+
+/** A written line that heading styles can change: a paragraph, a list item, or the blank line after a list. */
+interface OutlineLine {
+  readonly kind: 'paragraph' | 'item' | 'gap';
+  readonly at: number;
+  readonly style?: string;
+  /** Length of the list marker before the text. */
+  readonly marker: number;
+}
+
+function outlineEdits(
+  writer: BoundedMarkdownWriter,
+  lines: readonly OutlineLine[],
+  levels: ReadonlyMap<string, number>,
+): TextEdit[] {
+  const edits: TextEdit[] = [];
+  let afterItem = false;
+  for (const { kind, at, style, marker } of lines) {
+    currentConversionBudget()?.check();
+    const level = style === undefined ? 0 : (levels.get(style) ?? 0);
+    const heading = (): string => `${'#'.repeat(level)} ${writer.pieceAt(at).slice(marker, -1).replace(/\s+/g, ' ')}\n`;
+    if (kind === 'gap') {
+      if (!afterItem) edits.push({ from: at, to: at + 1, text: () => '' });
+      afterItem = false;
+    } else if (kind === 'item') {
+      const gap = afterItem ? '\n' : '';
+      if (level > 0) edits.push({ from: at, to: at + 1, text: () => `${gap}${heading()}\n` });
+      afterItem = level === 0;
+    } else if (level > 0) {
+      edits.push({ from: at, to: at + 1, text: heading });
+    }
+  }
+  return edits;
 }
 
 function listInfoForParagraph(
@@ -776,6 +862,10 @@ export class DocxConverter implements DocumentConverter {
     const writer = new BoundedMarkdownWriter({ maxBytes: limits.maxOutputBytes, onOverflow: 'truncate' });
     const state = createTraversalState();
 
+    const outline: OutlineLine[] = [];
+    const note = (kind: OutlineLine['kind'], written: boolean, style?: string, marker = 0): void => {
+      if (written) outline.push({ kind, at: writer.position - 1, style, marker });
+    };
     let prevWasList = false;
     const renderBlocks = (container: XmlElement, depth = 0): void => {
       currentConversionBudget()?.check();
@@ -795,7 +885,7 @@ export class DocxConverter implements DocumentConverter {
           if (text) {
             const heading = headingLevelForParagraph(child);
             if (heading > 0) {
-              if (prevWasList) writer.appendLine();
+              if (prevWasList) note('gap', writer.appendLine());
               prevWasList = false;
               writer.appendLine(`${'#'.repeat(heading)} ${text.replace(/\s+/g, ' ')}`);
               writer.appendLine();
@@ -804,11 +894,13 @@ export class DocxConverter implements DocumentConverter {
               if (list) {
                 prevWasList = true;
                 const prefix = '  '.repeat(list.indent) + (list.ordered ? '1. ' : '- ');
-                writer.appendLine(`${prefix}${text.replace(/\n+/g, ' ')}`);
+                note('item', writer.appendLine(`${prefix}${text.replace(/\n+/g, ' ')}`), headingStyleOf(child), prefix.length);
               } else {
-                if (prevWasList) writer.appendLine();
+                if (prevWasList) note('gap', writer.appendLine());
                 prevWasList = false;
-                writer.appendLine(text);
+                const written = writer.appendLine(text);
+                const style = headingStyleOf(child);
+                if (style !== undefined) note('paragraph', written, style);
                 writer.appendLine();
               }
             }
@@ -820,7 +912,7 @@ export class DocxConverter implements DocumentConverter {
           const boxes: XmlElement[] = [];
           collectTextBoxes(child, boxes, state, 'inline', 0, depth);
           if (boxes.length > 0 && prevWasList) {
-            writer.appendLine();
+            note('gap', writer.appendLine());
             prevWasList = false;
           }
           for (const box of boxes) {
@@ -829,7 +921,7 @@ export class DocxConverter implements DocumentConverter {
             renderBlocks(box, depth + 1);
           }
         } else if (child.localName === 'tbl') {
-          if (prevWasList) writer.appendLine();
+          if (prevWasList) note('gap', writer.appendLine());
           prevWasList = false;
           const tableBoxes: XmlElement[] = [];
           renderTable(child, rels, writer, state, tableBoxes, depth);
@@ -921,7 +1013,7 @@ export class DocxConverter implements DocumentConverter {
             if (joined) notes.push({ id, text: joined });
           }
           if (notes.length > 0 && !writer.truncated) {
-            if (prevWasList) writer.appendLine();
+            if (prevWasList) note('gap', writer.appendLine());
             writer.appendLine('## Footnotes');
             writer.appendLine();
             for (const note of notes) {
@@ -944,7 +1036,15 @@ export class DocxConverter implements DocumentConverter {
       writer.markTruncated('nesting_depth_limit');
     }
 
-    const finished = writer.finish();
+    let edits: TextEdit[] = [];
+    let unread: string | undefined;
+    if (outline.some((line) => line.style !== undefined)) {
+      const stylesPath = resolvePartByType(rels, 'word', '/styles', 'word/styles.xml');
+      const styles = readOptionalPart(zip, stylesPath, stylesPartLimits(limits));
+      if (styles.root) edits = outlineEdits(writer, outline, readHeadingLevels(styles.root));
+      else unread = styles.reason;
+    }
+    const finished = writer.finishWithEdits(edits, 'heading styles', unread);
     return {
       markdown: finished.markdown || '*(Empty Word document.)*',
       ...(title ? { title } : {}),

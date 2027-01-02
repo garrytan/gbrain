@@ -20,7 +20,7 @@ import { sqlEngineKind } from './sql-engine-kind.ts';
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from './engine.ts';
 import { executeRawJsonb } from './sql-query.ts';
-import { privatePagesFilterFragment, withoutCallerAccess } from './search/private-visibility.ts';
+import { openLinkSql, privatePagesFilterFragment, withoutCallerAccess } from './search/private-visibility.ts';
 import {
   buildRelationshipState, relationSemantics, statusAt, stintsToMultirange, dateKey, temporalLinkTypes,
   type AssertionEvidence, type TransitionEvidence, type RelationshipScope, type TransitionProducer,
@@ -74,7 +74,7 @@ export async function refreshRelationships(exec: RawExec, keys: Iterable<Relatio
     `SELECT v.from_page_id, v.to_page_id, v.link_type,
             COALESCE(l.origin_page_id, l.from_page_id) AS origin_id,
             COALESCE(l.assertion_tense, 'present') AS tense, l.created_at, f.source_id,
-            (${withoutCallerAccess(() => privatePagesFilterFragment('o'))}) AS origin_public
+            (${withoutCallerAccess(() => privatePagesFilterFragment('o'))} AND ${openLinkSql('l')}) AS origin_public
        FROM jsonb_to_recordset(($1::jsonb)->'rows') AS v(from_page_id int, to_page_id int, link_type text)
        JOIN links l ON l.from_page_id = v.from_page_id AND l.to_page_id = v.to_page_id AND l.link_type = v.link_type
        JOIN pages f ON f.id = l.from_page_id AND f.deleted_at IS NULL
@@ -249,6 +249,17 @@ export function edgePairHash(a: string, b: string): string {
   return createHash('sha256').update([a, b].sort().join(':')).digest('hex').slice(0, 32);
 }
 
+/** Refresh link_relationships for every temporal edge touching any of `pageIds`. */
+export async function refreshRelationshipsForPages(exec: RawExec, pageIds: readonly number[]): Promise<void> {
+  const maybeConfig = exec as Partial<Pick<BrainEngine, 'getConfig' | 'listConfigKeys'>>;
+  if (typeof maybeConfig.getConfig === 'function' && typeof maybeConfig.listConfigKeys === 'function') {
+    const { primeRelationSemantics } = await import('./link-semantics-pack.ts');
+    await primeRelationSemantics(maybeConfig);
+  }
+  const keys = await relationshipKeysForPages(exec, pageIds);
+  if (keys.length) await refreshRelationships(exec, keys);
+}
+
 /** Relationship keys with any evidence touching these pages (as endpoint or origin). */
 export async function relationshipKeysForPages(exec: RawExec, pageIds: readonly number[]): Promise<RelationshipKey[]> {
   const ids = [...new Set(pageIds.map(Number).filter(Number.isSafeInteger))];
@@ -307,9 +318,8 @@ export async function staleRelationshipKeys(exec: RawExec, limit = 500): Promise
 
 
 /**
- * Extract-phase sweep: relationships whose state is missing, older than their
- * newest evidence, or orphaned converge here, bounded per cycle. Zero LLM.
- * Returns details for the phase result; Rust throws a typed maintenance refusal before any work.
+ * Extract-phase sweep: relationships whose state is missing, older than their newest evidence, or
+ * orphaned converge here, bounded per cycle. Zero LLM. Returns details for the phase result.
  */
 export async function sweepStaleRelationships(engine: BrainEngine, limit = 2000): Promise<Record<string, unknown>> {
   sqlEngineKind(engine.kind, 'sweepStaleRelationships (periodic repair of stale relationship state is unavailable)');

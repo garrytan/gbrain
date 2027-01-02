@@ -12,6 +12,7 @@ import { SCHEMA_SQL } from './schema-embedded.generated.ts';
 import { applyPostgresForwardReferenceBootstrap } from './engine-sql/bootstrap.ts';
 import { stripCanonicalChunkEmbeddingIndexIfHalfvecOnly } from './vector-halfvec-lifecycle.ts';
 import type { BrainEngine } from './engine.ts';
+import { EXACT_JSON } from './exact-json.ts';
 import { verifySchema } from './schema-verify.ts';
 import { POOL_END_TIMEOUT_SECONDS } from './pool-end-timeout.ts';
 import { isConnectTimeoutError, isRetryableConnError } from './retry-matcher.ts';
@@ -19,6 +20,9 @@ import { classifyPgAccessError } from './pg-access-classify.ts';
 import { isMissingSchemaObject } from './utils.ts';
 import { redactDisplayDatabasePath } from './url-redact.ts';
 import { loadSharedParameterTypes, sharedArrayTypes, sharedParameterTypes, type SharedArrayTypes, type SharedParameterTypes } from './pg-type-cache.ts';
+import { noteQuery, ofDatabase } from './call-reach.ts';
+
+postgres.onquery = noteQuery;
 
 let sql: ReturnType<typeof postgres> | null = null;
 let connectedUrl: string | null = null;
@@ -438,8 +442,8 @@ export function gbrainApplicationName(): string {
  * set per pool. `PoolHealthHooks` is what an engine passes to every pool it
  * opens; `poolHealthOptions` turns it into postgres.js options.
  */
-/** #6543 (A4): `reason` is `age` when the statement kept receiving bytes past its budget, `idle` when nothing came back; `budget_ms` is that statement's own cap. */
-export interface StuckConnectionInfo { age_ms: number; queued: number; statement: string; reason?: 'age' | 'idle'; budget_ms?: number }
+/** #6543 (A4): `reason` is `age` when the statement kept receiving bytes past its budget, `idle` when nothing came back, `unreachable` when the server answered no new connection either (#13838); `budget_ms` is that statement's own cap. */
+export interface StuckConnectionInfo { age_ms: number; queued: number; statement: string; reason?: 'age' | 'idle' | 'unreachable'; budget_ms?: number }
 /** #6543 (A6): a connection the driver retired for an incident (`stuck`, `desync`, `closed` under statements) reconnected, or failed to. */
 export interface ConnectionRecoveryInfo { connection: number; cause: 'stuck' | 'desync' | 'closed'; code?: string }
 export interface PoolHealthHooks {
@@ -513,6 +517,7 @@ export function poolHealthOptions(hooks: PoolHealthHooks | undefined, statementT
     onrecoveryfailed: hooks?.onrecoveryfailed,
     inflight_timeout: seconds,
     inflight_max: seconds,
+    silence_timeout: seconds === null ? null : 5,
     inflight_grace: seconds === null || grace === null ? null : grace / 1000,
   };
 }
@@ -554,11 +559,11 @@ export const singletonRoute = (): string | null => sql && routeOf(sql);
 
 export function getConnection(): ReturnType<typeof postgres> {
   if (!sql) {
-    throw new GBrainError(
+    throw ofDatabase(new GBrainError(
       'No database connection',
       'connect() has not been called',
       'Run gbrain init --supabase or gbrain init --url <connection_string>',
-    );
+    ));
   }
   return sql;
 }
@@ -597,7 +602,7 @@ export async function connect(config: EngineConfig, hooks: PoolHealthHooks = {},
     }
     const joined = assertSameAddress(config, sql);
     await opening;
-    if (sql !== joined) throw Object.assign(new Error('Database singleton disconnected during connect'), { code: 'CONNECTION_ENDED' });
+    if (sql !== joined) throw ofDatabase(Object.assign(new Error('Database singleton disconnected during connect'), { code: 'CONNECTION_ENDED' }));
     return false; // joined an existing singleton — caller is a borrower
   }
 
@@ -632,6 +637,7 @@ async function openSingleton(config: EngineConfig, hooks: PoolHealthHooks, direc
       types: {
         // Register pgvector type
         bigint: postgres.BigInt,
+        json: EXACT_JSON,
       },
       // Silence postgres NOTICE-level messages by default ("relation already
       // exists, skipping" floods stdout under idempotent CREATE statements
@@ -661,11 +667,11 @@ async function openSingleton(config: EngineConfig, hooks: PoolHealthHooks, direc
     // Test connection
     await checkPoolAndLoadSharedTypes(created, url);
     if (sql !== created) {
-      throw Object.assign(new Error('Database singleton disconnected during connect'), { code: 'CONNECTION_ENDED' });
+      throw ofDatabase(Object.assign(new Error('Database singleton disconnected during connect'), { code: 'CONNECTION_ENDED' }));
     }
 
     await setSessionDefaults(created);
-    if (sql !== created || !wanted(created)) throw Object.assign(new Error('Database singleton disconnected during connect'), { code: 'CONNECTION_ENDED' });
+    if (sql !== created || !wanted(created)) throw ofDatabase(Object.assign(new Error('Database singleton disconnected during connect'), { code: 'CONNECTION_ENDED' }));
     keepAddress(url, created, directPlaces);
   } catch (e: unknown) {
     if (created && sql === created) {
@@ -678,15 +684,15 @@ async function openSingleton(config: EngineConfig, hooks: PoolHealthHooks, direc
     const msg = e instanceof Error ? e.message : String(e);
     const diagnosis = classifyPgAccessError(e, { url });
     if (diagnosis.reason === 'pool_exhausted') {
-      const wrapped = new GBrainError('Cannot connect to database (pool exhausted)', msg, diagnosis.remediation);
+      const wrapped = ofDatabase(new GBrainError('Cannot connect to database (pool exhausted)', msg, diagnosis.remediation));
       if (diagnosis.sqlstate) (wrapped as Error & { code?: string }).code = diagnosis.sqlstate;
       throw wrapped;
     }
-    const wrapped = new GBrainError(
+    const wrapped = ofDatabase(new GBrainError(
       'Cannot connect to database',
       msg,
       'Check the database URL; `gbrain engine status --probe` names where it comes from (environment variable or the config file under GBRAIN_HOME)',
-    );
+    ));
     if (e && typeof e === 'object') {
       const src = e as { code?: unknown; syscall?: unknown; path?: unknown };
       const dst = wrapped as Error & { code?: string; syscall?: string; path?: string; cause?: unknown };

@@ -17,7 +17,7 @@
  *   - budget soft-stop stamps judge_skipped:"budget" (exit 1 unless
  *     --allow-incomplete-judgments);
  *   - mixed judge_config_hash refused unless --allow-mixed-run-config;
- *   - no usable judge provider → exit 1 naming OPENAI_API_KEY;
+ *   - no usable judge provider → exit 1 naming the judge provider's own key;
  *   - backfill to a different --output copies the prior rows forward;
  *   - a judge THROW on a live row (malformed provider result) stamps
  *     judge_error:provider_error and KEEPS the paid reader row (never an
@@ -33,8 +33,9 @@ import type Anthropic from '@anthropic-ai/sdk';
 import { runEvalLongMemEval } from '../src/commands/eval-longmemeval.ts';
 import { createBenchmarkBrain } from '../src/eval/longmemeval/harness.ts';
 import { READER_PROMPT_SHA, readerConfigHash, resolveReaderConfig } from '../src/eval/longmemeval/reader.ts';
-import { JUDGE_PROMPT_VERSION } from '../src/eval/longmemeval/judge.ts';
-import type { JudgeChatFn } from '../src/eval/shared/judge-runner.ts';
+import { frontierJudgeFor } from '../src/core/eval/frontier-models.ts';
+import { JUDGE_PROMPT_VERSION, judgeOutputCap } from '../src/eval/longmemeval/judge.ts';
+import { estimateJudgeCallUsd, type JudgeChatFn } from '../src/eval/shared/judge-runner.ts';
 import type { ThinkLLMClient } from '../src/core/think/index.ts';
 import type { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { configureGateway, resetGateway, type ChatOpts, type ChatResult } from '../src/core/ai/gateway.ts';
@@ -42,6 +43,8 @@ import { configureGateway, resetGateway, type ChatOpts, type ChatResult } from '
 const FIXTURE = join(import.meta.dir, 'fixtures', 'longmemeval-mixedcase.jsonl');
 const READER_MODEL = 'openai:gpt-5.2';
 const BASE = ['--keyword-only', '--no-trajectory', '--top-k', '5', '--model', READER_MODEL, '--reader-mode', 'direct'];
+/** The reader is an OpenAI model, so the default judge is the newest Opus. */
+const JUDGE_MODEL = frontierJudgeFor(READER_MODEL);
 const JUDGE = ['--judge', '--max-usd', '1', '--yes'];
 const READER_PINS = { reader_config_hash: readerConfigHash(resolveReaderConfig({ mode: 'direct' }), READER_MODEL) };
 
@@ -123,7 +126,7 @@ function judgeClient(
     const res: ChatResult = {
       text: v, blocks: [{ type: 'text', text: v }], stopReason: 'end',
       usage: { ...usage, cache_read_tokens: 0, cache_creation_tokens: 0 },
-      model: opts.model ?? '', providerId: 'openai', responseModel: 'gpt-4o-2024-08-06',
+      model: opts.model ?? '', providerId: 'openai', responseModel: 'judge-snapshot',
     };
     return res;
   };
@@ -162,7 +165,7 @@ describe('--judge live run + --judge --resume-from backfill', () => {
     expect(code).toBe(1);
     expect(stderr).toContain('FAIL --judge: judgments incomplete');
     expect(stderr).toContain('NOT publishable');
-    expect(stderr).toContain('[longmemeval] judge: openai:gpt-4o, 3 live + 0 backfill');
+    expect(stderr).toContain(`[longmemeval] judge: ${JUDGE_MODEL}, 3 live + 0 backfill`);
 
     const { rows, summary } = splitRows(out());
     expect(rows).toHaveLength(3);
@@ -175,7 +178,7 @@ describe('--judge live run + --judge --resume-from backfill', () => {
     expect(r['mc-3_abs'].judge_error_detail).toContain('injected provider outage');
     expect(r['mc-3_abs'].judge_attempts).toBe(1); // provider_error is not retried
     for (const row of rows) {
-      expect(row.judge_model).toBe('openai:gpt-4o');
+      expect(row.judge_model).toBe(JUDGE_MODEL);
       expect(row.judge_prompt_version).toBe(JUDGE_PROMPT_VERSION);
       expect(row.judge_config_hash).toMatch(/^[0-9a-f]{64}$/);
       expect(typeof row.judge_raw).toBe('string');
@@ -189,18 +192,19 @@ describe('--judge live run + --judge --resume-from backfill', () => {
       expect(row.error).toBeUndefined();
     }
     expect(new Set(rows.map(x => x.judge_config_hash)).size).toBe(1);
-    expect(r['mc-1'].judge_model_snapshot).toBe('gpt-4o-2024-08-06');
+    expect(r['mc-1'].judge_model_snapshot).toBe('judge-snapshot');
     expect(r['mc-1'].judge_cost_usd).toBeGreaterThan(0);
     expect(r['mc-3_abs'].judge_cost_usd).toBe(0); // threw before any usage
     expect(r['mc-3_abs'].judge_prompt_kind).toBe('abstention');
     expect(r['mc-2'].judge_prompt_kind).toBe('standard');
 
-    // The judge saw the official call shape and the per-type prompt.
+    // The judge saw the judge call settings and the per-type prompt.
     expect(judge.calls).toHaveLength(3);
     for (const c of judge.calls) {
-      expect(c.temperature).toBe(0);
-      expect(c.maxTokens).toBe(16); // provider minimum (official prompt asks 10; one-token verdict unaffected)
-      expect(c.model).toBe('openai:gpt-4o');
+      expect(c.temperature).toBeUndefined();
+      expect(c.thinking).toBe('off');
+      expect(c.maxTokens).toBe(judgeOutputCap(JUDGE_MODEL));
+      expect(c.model).toBe(JUDGE_MODEL);
       expect(c.messages).toHaveLength(1);
     }
     const promptOf = (qid: string) => String(judge.calls.find(c => c.qid === qid)!.messages[0].content);
@@ -236,7 +240,7 @@ describe('--judge live run + --judge --resume-from backfill', () => {
     expect(qa.by_type['single-session-user']).toMatchObject({ total: 1, judged: 1, correct: 1, accuracy_headline: 1 });
     expect(qa.judge_error_classes).toEqual({ provider_error: 1 });
     expect(qa.complete).toBe(false);
-    expect(qa.judge_model).toBe('openai:gpt-4o');
+    expect(qa.judge_model).toBe(JUDGE_MODEL);
     expect(qa.judge_prompt_version).toBe(JUDGE_PROMPT_VERSION);
     expect(qa.judge_config_hash).toBe(rows[0].judge_config_hash);
     expect(qa.est_cost_usd).toBeGreaterThan(0);
@@ -339,12 +343,12 @@ describe('usage errors + refusals', () => {
     expect(judge.calls).toHaveLength(0);
   }, 60_000);
 
-  test('no usable judge provider and no injected client → exit 1 naming OPENAI_API_KEY', async () => {
+  test('no usable judge provider and no injected client → exit 1 naming the key of the judge provider', async () => {
     configureGateway({ env: {} });
     const out = join(tmp, 'no-provider.jsonl');
     const { code, stderr } = await runCapturing([FIXTURE, ...BASE, ...JUDGE, '--output', out], { engine, client: readerClient().client });
     expect(code).toBe(1);
-    expect(stderr).toContain('OPENAI_API_KEY');
+    expect(stderr).toContain('ANTHROPIC_API_KEY');
     expect(stderr).toContain('--judge-model');
     expect(existsSync(out)).toBe(false);
   });
@@ -372,12 +376,13 @@ describe('usage errors + refusals', () => {
 
 describe('budget soft-stop', () => {
   test('the cap stops the lane after the first paid call; remaining rows are judge_skipped:"budget" (exit 1, or 0 with --allow-incomplete-judgments)', async () => {
-    // Per-call actual cost with usage {1000, 2} on gpt-4o ≈ $0.0025 > the $0.001 cap,
-    // while the projected cost of the FIRST call (~225 prompt tokens) fits under it.
-    const mk = () => judgeClient({ 'mc-1': 'Yes', 'mc-2': 'Yes', 'mc-3_abs': 'Yes' }, { input_tokens: 1000, output_tokens: 2 });
+    // The FIRST call (~225 prompt tokens) fits under a cap that holds a 1000-token prompt;
+    // its actual usage of 100,000 input tokens then costs more than that cap.
+    const cap = String(estimateJudgeCallUsd(JUDGE_MODEL, 1000, judgeOutputCap(JUDGE_MODEL)));
+    const mk = () => judgeClient({ 'mc-1': 'Yes', 'mc-2': 'Yes', 'mc-3_abs': 'Yes' }, { input_tokens: 100_000, output_tokens: 2 });
     const out = join(tmp, 'budget.jsonl');
     const j1 = mk();
-    const first = await runCapturing([FIXTURE, ...BASE, '--judge', '--max-usd', '0.001', '--yes', '--output', out], { engine, client: readerClient().client, judgeClient: j1.fn });
+    const first = await runCapturing([FIXTURE, ...BASE, '--judge', '--max-usd', cap, '--yes', '--output', out], { engine, client: readerClient().client, judgeClient: j1.fn });
     expect(first.code).toBe(1);
     expect(first.stderr).toContain('skipped_budget 2');
     expect(j1.calls).toHaveLength(1);
@@ -400,7 +405,7 @@ describe('budget soft-stop', () => {
     const out2 = join(tmp, 'budget-allowed.jsonl');
     const j2 = mk();
     const allowed = await runCapturing(
-      [FIXTURE, ...BASE, '--judge', '--max-usd', '0.001', '--yes', '--allow-incomplete-judgments', '--output', out2],
+      [FIXTURE, ...BASE, '--judge', '--max-usd', cap, '--yes', '--allow-incomplete-judgments', '--output', out2],
       { engine, client: readerClient().client, judgeClient: j2.fn },
     );
     expect(allowed.code).toBeNull();
@@ -527,7 +532,7 @@ describe('inline judge throw keeps the paid reader row', () => {
       expect(row.judge_error).toBe('provider_error');
       expect(row.judge_error_detail).toContain('undefined');
       expect(row.judge_correct).toBeUndefined();
-      expect(row.judge_model).toBe('openai:gpt-4o');
+      expect(row.judge_model).toBe(JUDGE_MODEL);
       expect(row.judge_prompt_version).toBe(JUDGE_PROMPT_VERSION);
       expect(row.judge_config_hash).toMatch(/^[0-9a-f]{64}$/);
     }

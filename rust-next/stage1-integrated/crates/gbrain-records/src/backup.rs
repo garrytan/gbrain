@@ -1,221 +1,308 @@
-//! Backups and restores. A backup is a copy of the brain's rows in one file, for what is nowhere else. It keeps the text of what is purged later, so a
-//! restore gets the list of purges as well.
+//! A backup of a store and what is beside it, made while the brain is in use, and the store made again from one.
+//!
+//! It holds the store row by row, as it was between two saves, with the saves that Git didn't have then. So whatever only this machine has is in it,
+//! also in a brain that was copied from another database, and the numbers of its pages stay.
 
-use crate::disk::Io;
-use crate::log;
-use crate::rows::{Page, Purge};
+use crate::backups::{Backups, Cut, Kept, Run, brain_of, rows};
+use crate::beside::{self, AllWaiting, Beside, RESTORED_AS, Waiting};
+use crate::change::{names_of, stay_private};
+use crate::disk::{Io, open_private};
+use crate::engine::{Inner, Options};
+pub use crate::facts::Gone;
+use crate::facts::Since;
+use crate::log::Log;
+use crate::rows::{Body, Fact, Page};
 use crate::store::{
-    ACCESS, COUNTERS, IDENTITY, LOOKUP, PURGES, ROWS, Result, Store, lock, make, only_one, random,
-    refuse, rows_in,
+    self, ACCESS, COUNTERS, Error, IDENTITY, LOOKUP, ROWS, Result, Snapshot, Store, hex, make, open_rows, random, refuse, rows_in, Writer,
 };
-use redb::{
-    AccessGuard, Durability, Key, ReadOnlyDatabase, ReadTransaction, ReadableDatabase,
-    ReadableTable, TableDefinition, Value, WriteTransaction,
-};
-use std::collections::{BTreeSet, HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use redb::Durability;
+use std::collections::BTreeSet;
+use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 
-fn with_end(p: &Path, end: &str) -> PathBuf {
-    let mut s = p.as_os_str().to_owned();
-    s.push(end);
-    s.into()
-}
-fn folder_of(p: &Path) -> &Path {
-    p.parent()
-        .filter(|d| !d.as_os_str().is_empty())
-        .unwrap_or(Path::new("."))
-}
+/// How long most pieces of a table are. The keys of the second are hashes, so a day's saves change it all over.
+const ROW_PIECE: usize = 64 << 10;
+const LOOKUP_PIECE: usize = 8 << 10;
+/// How much is written before the new store takes it to the disk.
+const AT_ONCE: u64 = 1 << 30;
 
-struct Brain {
-    tx: ReadTransaction,
-    salt: [u8; 32],
-}
-/// Opens a backup without changing it.
-fn open_backup(at: &Path) -> Result<Brain> {
-    if !at.exists() {
-        return refuse(format!("no_backup: there is none at {}", at.display()));
-    }
-    let tx = ReadOnlyDatabase::open(at)?.begin_read()?;
-    let identity = tx.open_table(IDENTITY)?;
-    let bytes = |name| -> Result<Vec<u8>> {
-        Ok(identity
-            .get(name)?
-            .map(|v| v.value().to_vec())
-            .unwrap_or_default())
-    };
-    let Ok(salt) = bytes("salt")?.try_into() else {
-        return refuse(format!("not_a_backup: {}", at.display()));
-    };
-    drop(identity);
-    Ok(Brain { tx, salt })
-}
-fn copy_table<K: Key + 'static, V: Value + 'static>(
-    from: &ReadTransaction,
-    to: &WriteTransaction,
-    table: TableDefinition<K, V>,
-) -> Result<()> {
-    let mut new = to.open_table(table)?;
-    for item in from.open_table(table)?.iter()? {
-        let (k, v) = item?;
-        new.insert(k.value(), v.value())?;
-    }
-    Ok(())
-}
-/// Rows are copied, so nothing that lies in free space comes along.
-fn copy(
-    from: &ReadTransaction,
-    to: &Path,
-    io: &Arc<Io>,
-    salt: &[u8; 32],
-    instance: u128,
-) -> Result<()> {
-    let tx = make(to, io, salt, instance)?.begin_write()?;
-    copy_table(from, &tx, ROWS)?;
-    copy_table(from, &tx, LOOKUP)?;
-    copy_table(from, &tx, ACCESS)?;
-    copy_table(from, &tx, COUNTERS)?;
-    copy_table(from, &tx, PURGES)?;
-    {
-        // The new file has nothing of what was purged before.
-        let mut counters = tx.open_table(COUNTERS)?;
-        let purges = counters.get("purges")?.map_or(0, |v| v.value());
-        counters.insert("purges finished", purges)?;
-        counters.insert("log", 0)?;
-    }
-    tx.commit()?;
-    Ok(())
+/// What `Moment::write` and `put_back` call theirs. Whatever else is in a backup is the host's.
+pub const PARTS: [&str; 6] = ["identity", "counters", "rows", "lookup", "access", "waiting"];
+
+/// A moment of a brain. Saves go on meanwhile.
+pub struct Moment<'a> {
+    now: Snapshot<'a>,
+    waiting: AllWaiting,
+    pub line: String,
 }
 
-impl Store {
-    /// Everything purged in this brain, in its order. Kept in a place of its own, it keeps those pages and facts out of a brain that is made from an
-    /// older backup.
-    pub fn purges(&self) -> Result<Vec<Purge>> {
-        let v = self.snapshot()?;
-        let all = v.tx().open_table(PURGES)?;
-        let one = |i: std::result::Result<(_, AccessGuard<(&str, u64)>), _>| {
-            let row = i?.1;
-            let (uid, at) = row.value();
-            Ok(Purge {
-                uid: uid.into(),
-                at,
-            })
-        };
-        all.iter()?.map(one).collect()
-    }
-    /// How long each file of its log is at least. 0 if it hasn't had one.
-    pub(crate) fn log_bytes(&self) -> Result<u64> {
-        let counters = self.snapshot()?.tx().open_table(COUNTERS)?;
-        Ok(counters.get("log")?.map_or(0, |v| v.value()))
-    }
-    pub(crate) fn unfinished_purges(&self) -> Result<Option<u64>> {
-        let v = self.snapshot()?;
-        let counters = v.tx().open_table(COUNTERS)?;
-        let n = |name| Ok::<_, crate::store::Error>(counters.get(name)?.map_or(0, |v| v.value()));
-        let purges = n("purges")?;
-        Ok((n("purges finished")? < purges).then_some(purges))
-    }
-    pub fn purges_finished(&self) -> Result<bool> {
-        Ok(self.unfinished_purges()?.is_none())
-    }
-    pub(crate) fn has_unfinished_purges(&self) -> bool {
-        self.unfinished_purges().is_ok_and(|p| p.is_some())
-    }
-    pub(crate) fn finished_purges(&self, n: u64) -> Result<()> {
-        self.write(Durability::Immediate, |w| w.count("purges finished", n))
-    }
-
-    /// Copies the brain into one file. The good backup that was there stays until the new one is whole.
-    pub fn backup(&self, to: &Path) -> Result<()> {
-        let folder = folder_of(to).canonicalize()?;
-        let Some(name) = to.file_name() else {
-            return refuse("backup_needs_a_file_name");
-        };
-        let to = folder.join(name);
-        if to.with_file_name("records.redb").exists() {
-            return refuse("backup_into_a_brain: choose a folder that holds no brain");
+impl Inner {
+    pub fn moment(&self, dir: &Path) -> Result<Moment<'_>> {
+        let line = beside::restored_as(dir)?;
+        // No save may be between the store and those that wait.
+        let (now, waiting) = self.now_and_waiting();
+        if self.stopped() {
+            return Err(Error::Storage("stopped after a disk error".into()));
         }
-        // One at a time writes there. The file for that stays.
-        let _one = lock(
-            &with_end(&to, ".lock"),
-            "backup_busy: another backup is being written there",
-        )?;
-        let new = with_end(&to, ".new");
-        copy(
-            self.snapshot()?.tx(),
-            &new,
-            &self.io,
-            self.names.salt(),
-            self.id(),
-        )?;
-        self.io.put_in_place(&new, &to)?;
-        Ok(())
+        Ok(Moment { now: now?, waiting, line })
+    }
+}
+impl Moment<'_> {
+    pub fn applied(&self) -> u64 {
+        self.now.applied
+    }
+    /// The moment itself, for what the host has to know of it.
+    pub fn now(&self) -> &Snapshot<'_> {
+        &self.now
+    }
+    pub fn write(&self, run: &mut Run) -> Result<()> {
+        let tx = &self.now.tx;
+        macro_rules! table {
+            ($name:literal, $table:ident, $usual:expr, $key:expr, $value:expr) => {{
+                let mut cut = Cut::new(run.part($name), $usual);
+                for row in redb::ReadableTable::iter(&tx.open_table($table)?)? {
+                    let (k, v) = row?;
+                    cut.row(run, $key(&k.value()).as_ref(), $value(&v.value()).as_ref())?;
+                }
+                cut.end(run)?;
+            }};
+        }
+        fn same<'a>(b: &&'a [u8]) -> &'a [u8] {
+            b
+        }
+        fn text<'a>(b: &&'a str) -> &'a [u8] {
+            b.as_bytes()
+        }
+        table!("identity", IDENTITY, ROW_PIECE, text, same);
+        table!("counters", COUNTERS, ROW_PIECE, text, |n: &u64| n.to_be_bytes());
+        table!("rows", ROWS, ROW_PIECE, same, same);
+        table!("lookup", LOOKUP, LOOKUP_PIECE, same, |n: &u64| n.to_be_bytes());
+        table!("access", ACCESS, LOOKUP_PIECE, |n: &u64| n.to_be_bytes(), same);
+        let mut cut = Cut::new(run.part("waiting"), ROW_PIECE);
+        for (n, w) in self.waiting.iter() {
+            cut.row(run, &n.to_be_bytes(), &serde_json::to_vec(w)?)?;
+        }
+        cut.end(run)
     }
 }
 
-#[derive(Debug, PartialEq)]
-pub struct Restored {
-    /// Those on the list that the backup still had.
-    pub purged_again: usize,
-    /// Pages that were made from those, and so are deleted.
-    pub deleted: Vec<u64>,
-    /// The list has every purge that the backup knows of. Otherwise it's an older one, or another brain's, and pages purged since may be back.
-    pub list_was_whole: bool,
+/// What the brain knows whose place a restored one takes.
+pub struct Living<'a> {
+    /// It stays on this one, so its backups go on in the same row.
+    pub line: String,
+    pub now: Snapshot<'a>,
+}
+impl Snapshot<'_> {
+    fn same_to(&self, made: u128) -> Result<u64> {
+        if made == self.store.made() { self.counter("number") } else { Ok(0) }
+    }
+    /// The facts here that `now`, a later state of this brain, doesn't have, and whose words somebody asked to forget there.
+    pub fn gone_in(&self, now: &Snapshot) -> Result<Vec<(u64, Fact, Gone)>> {
+        Since { was: self.unchecked(), now: now.unchecked(), same_to: now.same_to(self.store.made())? }.gone()
+    }
+}
+/// What was in the backup and had been forgotten since.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct Forgotten {
+    /// Pages that were purged since: source and name.
+    pub pages: Vec<String>,
+    pub facts: usize,
+    /// Whom and what those facts were about: source and name.
+    pub facts_about: BTreeSet<String>,
+    /// Facts that are there, that the other brain didn't have any more, and whose words somebody asked to forget, perhaps about something else.
+    pub perhaps_forgotten: Vec<String>,
+    /// Facts that are private again.
+    #[serde(skip)]
+    pub to_close: Vec<u64>,
+    /// Pages that were made private since. They have the older text, and are private.
+    pub private: Vec<String>,
+    /// Facts that couldn't be forgotten again, and why.
+    pub still_there: Vec<String>,
+    /// Pages whose file says openly what a fact said that was private since. Git had that, and has lost it.
+    pub still_open: Vec<String>,
 }
 
-/// Makes a brain at `to` from a backup, without anything on `purges`: the newest `Store::purges` there is. Until it is whole there is no brain there at all.
-pub fn restore(backup: &Path, to: &Path, purges: &[Purge], io: &Arc<Io>) -> Result<Restored> {
-    let only = only_one(to)?;
-    let at = rows_in(to);
-    if at.exists() || log::FILES.iter().any(|f| to.join(f).exists()) {
+/// Makes the store again in a folder that has none, and what goes with it but for the files that the host keeps there. `living`: `None` for a brain that
+/// goes on by itself from now on.
+pub fn put_back(from: &Backups, kept: &Kept, dir: &Path, living: Option<&Living>, o: &Options) -> Result<Forgotten> {
+    if rows_in(dir).exists() || dir.join(beside::NAME).exists() {
         return refuse("a_brain_is_there: restore into an empty folder");
     }
-    let from = open_backup(backup)?;
-    let new = to.join("restoring.redb");
-    let instance = u128::from_be_bytes(random()?);
-    copy(&from.tx, &new, io, &from.salt, instance)?;
-    drop(from);
-    let store = Store::open_file(&new, 64 << 20, io.clone(), only)?;
-    let had: HashSet<Purge> = store.purges()?.into_iter().collect();
-    let there = store.by_uid()?;
-    let (purged_again, deleted) = store.write(Durability::Immediate, |w| {
-        let (lsn, mut again, mut deleted) = (w.applied()?, 0, BTreeSet::new());
-        // In their order, because which facts one takes depends on the pages there were.
-        for p in purges.iter().filter(|p| !had.contains(p)) {
-            if let Some(id) = there.get(&p.uid) {
-                deleted.extend(w.purge_page(*id, lsn, p.at)?);
-                deleted.remove(id);
-                again += 1;
-            } else {
-                again += usize::from(w.purge_listed_facts(&p.uid, lsn)?);
-                w.list_purge(&p.uid, p.at)?;
+    let brain = brain_of(kept)?;
+    let mut pieces = from.open(kept);
+    let (mut salt, mut format) = (None, 0);
+    pieces.each("identity", |piece| {
+        rows(piece, |k, v| {
+            if k == b"salt" {
+                salt = v.try_into().ok();
+            }
+            Ok(())
+        })
+    })?;
+    pieces.each("counters", |piece| {
+        rows(piece, |k, v| {
+            if k == b"format" {
+                format = number(v)?;
+            }
+            Ok(())
+        })
+    })?;
+    if format > store::FORMAT {
+        return refuse(format!("backup_newer: the backup {} is of a brain of a newer version of GBrain. Nothing was changed. Use that version or a later one", kept.name));
+    }
+    let Some(salt) = salt else {
+        return refuse(format!("backup_damaged: the backup {} doesn't say whose it is", kept.name));
+    };
+    let new = dir.join("records.new");
+    drop(make(&new, &o.io, &salt, brain)?);
+    let db = open_rows(&new, o.cache_bytes, &o.io)?;
+    let mut tx = Some(db.begin_write()?);
+    let mut since = 0;
+    macro_rules! table {
+        ($name:literal, $table:ident, $key:expr, $value:expr) => {
+            pieces.each($name, |piece| {
+                {
+                    let mut table = tx.as_ref().expect("one is open").open_table($table)?;
+                    rows(piece, |k, v| {
+                        table.insert($key(k)?, $value(v)?)?;
+                        Ok(())
+                    })?;
+                }
+                since += piece.len() as u64;
+                if since >= AT_ONCE {
+                    tx.take().expect("one is open").commit()?;
+                    tx = Some(db.begin_write()?);
+                    since = 0;
+                }
+                Ok(())
+            })?;
+        };
+    }
+    fn same(b: &[u8]) -> Result<&[u8]> {
+        Ok(b)
+    }
+    fn text(b: &[u8]) -> Result<&str> {
+        std::str::from_utf8(b).map_err(|_| Error::Storage("a name in a backup is no text".into()))
+    }
+    table!("identity", IDENTITY, text, same);
+    table!("counters", COUNTERS, text, number);
+    table!("rows", ROWS, same, same);
+    table!("lookup", LOOKUP, same, number);
+    table!("access", ACCESS, number, same);
+    // Its log begins anew.
+    let tx = tx.expect("one is open");
+    tx.open_table(COUNTERS)?.insert("log", 0)?;
+    tx.commit()?;
+    drop(db);
+    o.io.put_in_place(&new, &rows_in(dir))?;
+
+    let line = match living {
+        Some(l) => l.line.clone(),
+        None => hex(&random::<16>()?),
+    };
+    if !line.is_empty() {
+        let file = open_private(&dir.join(RESTORED_AS))?;
+        o.io.write(&file, 0, line.as_bytes())?;
+        o.io.sync_all(&file)?;
+    }
+    let mut waiting = AllWaiting::new();
+    pieces.each("waiting", |piece| {
+        rows(piece, |k, v| {
+            waiting.insert(number(k)?, serde_json::from_slice::<Waiting>(v)?);
+            Ok(())
+        })
+    })?;
+    write_beside(dir, waiting, living, o)
+}
+fn number(b: &[u8]) -> Result<u64> {
+    let b = b.try_into().map_err(|_| Error::Storage("a number in a backup has another length".into()))?;
+    Ok(u64::from_be_bytes(b))
+}
+/// A brain that follows Git has these beside its store, and all the rest of that file comes from there.
+fn write_beside(dir: &Path, mut waiting: AllWaiting, living: Option<&Living>, o: &Options) -> Result<Forgotten> {
+    let io: Arc<Io> = o.io.clone();
+    let mut store = Store::open_with(dir, o.cache_bytes, io.clone())?;
+    store.pages.clone_from(&o.pages);
+    let mut forgotten = Forgotten::default();
+    if let Some(l) = living {
+        forgotten = store.write(Durability::Immediate, |w| w.forget_again(&l.now, &mut waiting, o))?;
+    }
+    let applied = store.snapshot()?.applied;
+    drop(Log::open(dir, store.id(), applied, o.log_bytes, io.clone())?);
+    if o.pages.is_some() {
+        Beside::of(&store, || waiting)?.write(&dir.join(beside::NAME), &io)?;
+    }
+    Ok(forgotten)
+}
+impl Writer<'_> {
+    /// Notes what the same brain refuses since, purges those pages and closes what is private there, before anybody has read it here.
+    fn forget_again(&mut self, living: &Snapshot, waiting: &mut AllWaiting, o: &Options) -> Result<Forgotten> {
+        let mut out = Forgotten::default();
+        let there = living.unchecked();
+        let mut new = Vec::new();
+        for k in there.refused(0)? {
+            if self.r.found(&k)?.is_none() {
+                new.push(k);
             }
         }
-        // The wiping below comes before there is a brain.
-        let n = w.counter("purges")?;
-        w.count("purges finished", n)?;
-        Ok((again, deleted.into_iter().collect()))
-    })?;
-    if purged_again > 0 {
-        store.scrub(Duration::ZERO, || Ok(()), |_| ())?;
-    }
-    io.put_in_place(&new, &at)?;
-    let listed: HashSet<&Purge> = purges.iter().collect();
-    Ok(Restored {
-        purged_again,
-        deleted,
-        list_was_whole: had.iter().all(|p| listed.contains(p)),
-    })
-}
-
-impl Store {
-    fn by_uid(&self) -> Result<HashMap<String, u64>> {
-        let (v, mut out) = (self.snapshot()?, HashMap::new());
-        v.unchecked().scan((0, 0), None, |id, _, p: Page| {
-            out.insert(p.uid, id);
-            Ok(true)
-        })?;
+        self.refuse_again(&new)?;
+        let lsn = self.applied()?.max(1);
+        let last = self.counter("number")?;
+        let same_to = living.same_to(self.made)?;
+        // What is noted about a number is never about another page or fact.
+        self.count("number", last.max(living.counter("number")?))?;
+        let (mut purged, mut private, mut hides) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+        for id in 1..=last {
+            if let Some(fact) = self.r.get::<Fact>(id, 0)? {
+                if fact.is_private() {
+                    continue;
+                }
+                // One that was forgotten is left to the host: it takes the words out of the page too.
+                let same = Since { was: &self.r, now: there, same_to }.as_now(id, &fact)?;
+                let subject = self.r.subject_of(&fact)?;
+                if same.iter().any(|f| !f.1.is_private()) || same.is_empty() && !self.r.stays_private(&fact, &subject)? {
+                    continue;
+                }
+                for k in self.r.private_words(&fact.source, &subject, &fact.text) {
+                    self.note_once(&k, lsn)?;
+                }
+                hides.insert(fact.page);
+                out.to_close.push(id);
+                self.put(id, 0, &Fact { visibility: "private".into(), updated_lsn: lsn, ..fact })?;
+            } else if !new.is_empty() && let Some(page) = self.r.get::<Page>(id, 0)? {
+                let body = self.r.get::<Body>(id, 0)?.unwrap_or_default();
+                let names = || names_of(&page).map(|n| (page.source.clone(), n.clone()));
+                let itself = self.purged_itself(id, &page).map_or(Ok(None), |k| self.r.found(&k))?;
+                if itself.is_some() || !self.r.purged_as(&page, &body)?.is_empty() {
+                    purged.extend(names());
+                    out.pages.push(format!("{}/{}", page.source, page.slug));
+                    self.purge_page(id, lsn, 0)?;
+                } else if !page.is_private() && self.r.found(&self.r.private_name(&page.source, &page.slug))?.is_some() {
+                    private.extend(names());
+                    out.private.push(format!("{}/{}", page.source, page.slug));
+                    let mut new = page.clone();
+                    stay_private(&mut new);
+                    self.save_page(id, Some(&page), &new)?;
+                }
+            }
+        }
+        for page in hides.into_iter().filter(|p| *p != 0) {
+            self.hide_kept(page, lsn)?;
+        }
+        // Neither may go to Git with a save that still waited then.
+        let Some(files) = &o.pages else {
+            return Ok(out);
+        };
+        waiting.retain(|_, w| {
+            let had = w.saving.save.files.len();
+            let s = Arc::make_mut(&mut w.saving);
+            let source = s.source.clone();
+            let is_one = |of: &BTreeSet<(String, String)>, path: &str| files.slug(path).is_some_and(|n| of.contains(&(source.clone(), n)));
+            s.save.files.retain(|f| !is_one(&purged, &f.path));
+            let more: Vec<_> = s.save.files.iter().map(|f| &f.path).filter(|p| is_one(&private, p) && !s.private.contains(p)).cloned().collect();
+            s.private.extend(more);
+            had == 0 || !s.save.files.is_empty()
+        });
         Ok(out)
     }
 }

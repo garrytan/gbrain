@@ -1,10 +1,7 @@
 ---
 name: webhook-transforms
 version: 1.0.0
-description: |
-  Generic framework for converting external events (SMS, meetings, social mentions)
-  into brain-ingestible signals. Define a transform function, register a webhook URL,
-  and incoming events get processed through the brain pipeline.
+description: Turn outside events (texts, meetings, social mentions) into brain pages through a webhook. Use to set one up or to process an event.
 triggers:
   - "set up webhook"
   - "process webhook event"
@@ -25,6 +22,8 @@ hardening_docs:
   - RUNNER.md
 when_to_use: "Use when the user asks: \"set up webhook\", \"process webhook event\", \"transform this event\"."
 ---
+
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
 
 # Webhook Transforms
 

@@ -35,6 +35,7 @@ import { createAnthropic } from '@ai-sdk/anthropic';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import { z } from 'zod';
 
+import { embedRunBreaker } from '../embed-run-breaker.ts';
 import { admitSingleEmbedReservation, DEFAULT_CHARS_PER_TOKEN, DEFAULT_SAFETY_FACTOR, capBatchItems, embedRequestMaxInputTokens, planEmbedRequests, rerankRequestMaxInputTokens, runAdmittedEmbedBatches, splitEmbedHalf, truncateEmbedInputs, withAdmittedEmbedBatch } from './embed-batch-plan.ts';
 export { splitByTokenBudget, capBatchItems, NO_BATCH_CAP_SUB_BATCH_ITEMS } from './embed-batch-plan.ts';
 import { BudgetTracker, type BudgetReservation } from '../budget/budget-tracker.ts';
@@ -77,18 +78,20 @@ import { getProviderCapabilities } from './capabilities.ts';
 import { runGuardrails, hasGuardrails, type GuardrailHook } from '../guardrails.ts';
 import { loadConfig } from '../config.ts';
 import type { GBrainConfig } from '../config.ts';
-import { mergedProviderEnv } from './provider-env.ts';
-import { savedKeySnapshot, syncSavedProviderKeys, withAllowedSavedKeys } from './saved-key-sync.ts';
+import { mergedProviderEnv, serverProviderKeys } from './provider-env.ts';
+import { forgetGatewayKeys, savedKeySnapshot, seenGatewayKeys, syncSavedProviderKeys, withAllowedSavedKeys } from './saved-key-sync.ts';
 import { savedKeyNote, savedKeyStopped, seenSavedKeys, setRedirectedKeys } from './saved-provider-keys.ts';
 import { redactProviderKeys } from './key-redact.ts';
 import { applyVoyageOutputDimension, embeddingDimMismatchError } from './voyage-gateway.ts';
+import { askWidthFirst, forgetWrongWidths, recoverEmbeddingAnswer, widthFailure } from './embedding-answer-faults.ts';
 import { orderEmbeddingRowsByIndex, wrapEmbeddingResponseOrderFetch } from './embedding-response-order.ts';
 import { reportEmbeddingAuthFailure } from './key-warnings.ts';
 import { buildGatewayConfig, foldNativeBaseUrlsFromFilePlane } from './build-gateway-config.ts';
-import { invokeAI, sdkInvocationUsage, responseInvocationUsage, hasAIInvocationGuard, isAIInvocationPolicyError } from './invocation-guard.ts';
+import { invokeAI, sdkInvocationUsage, responseInvocationUsage, hasAIInvocationGuard, isAIInvocationPolicyError, preflightRetries } from './invocation-guard.ts';
 import { installAICallLogFromEnv } from './call-log.ts';
 import { cachedQueryEmbedding, clearQueryEmbedCache, queryEmbedCacheKey, queryEmbedGeneration, storeQueryEmbedding } from './query-embed-cache.ts';
 import { createGuardedGeneration, chatInvocation } from './guarded-generation.ts';
+import { callDeadline, EXPANSION_TIMEOUT_MS } from './call-deadline.ts';
 import { CHAT_RETRIES, sendUntilAccepted } from './chat-retry.ts';
 installAiSdkWarningWriter();
 const guardedGeneration = createGuardedGeneration(() => DEFAULT_MAX_OUTPUT_TOKENS);
@@ -112,7 +115,7 @@ function resolveAiTimeoutMs(envVar: string, fallback: number): number {
   const n = Number(raw);
   return Number.isFinite(n) && n > 0 ? n : fallback;
 }
-/** chat / expansion / OCR — generous; only catches true hangs (non-streaming generateText). Also sizes the auto-drain job deadline. */
+/** chat / OCR — generous; only catches true hangs (non-streaming generateText). Also sizes the auto-drain job deadline. */
 export const AI_CHAT_TIMEOUT_MS = resolveAiTimeoutMs('GBRAIN_AI_CHAT_TIMEOUT_MS', 300_000);
 /** embed sub-batch (per SDK call, NOT per whole import). */
 const AI_EMBED_TIMEOUT_MS = resolveAiTimeoutMs('GBRAIN_AI_EMBED_TIMEOUT_MS', 60_000);
@@ -139,6 +142,7 @@ import {
 } from './defaults.ts';
 import { logRerankFailure, type RerankFailureReason } from '../rerank-audit.ts';
 import { rerankViaDecide } from './decide/rerank-adapter.ts';
+import { paidCallsAreOff, paidModelBlocked } from '../paid-calls-off.ts';
 import { runDecide, type DecideContext, type DecideRequest, type DecideResult } from './decide/index.ts';
 const DEFAULT_EXPANSION_MODEL = 'anthropic:claude-haiku-5-5';
 const DEFAULT_CHAT_MODEL = 'anthropic:claude-sonnet-5-5';
@@ -162,7 +166,7 @@ function configFor(recipe: Recipe, touchpoint: string): AIGatewayConfig {
   return requireConfig();
 }
 /** #5137: provider auth errors echo keys; scrub every key in effect before the text leaves the gateway. */
-const redactKeys = (text: string): string => redactProviderKeys(text, { ...gw().config?.env, ...releasedKeyEnv(), ...seenSavedKeys() });
+const redactKeys = (text: string): string => redactProviderKeys(text, { ...gw().config?.env, ...releasedKeyEnv(), ...seenGatewayKeys(), ...seenSavedKeys() });
 
 /**
  * Materialize `applyResolveAuth`'s SDK-shaped result ({apiKey}|{headers}) into
@@ -487,11 +491,11 @@ export function configureGateway(config: AIGatewayConfig): void {
   processState.savedKeys = savedKeySnapshot(processState.config.env);
   _discoverySettings = _discovery = null;
   clearGatewayModelSources();
-  stashGatewayAnthropicKeyFromEnv(config.env ?? {}); // #2119: filter + rationale in anthropic-key.ts
+  stashGatewayAnthropicKeyFromEnv({ ...config.env, ...config.server_keys }, !config.server_keys); // #2119: filter + rationale in anthropic-key.ts
   setThinkingOffBaseUrls(config.base_urls);
   processState.modelCache.clear();
   clearQueryEmbedCache();
-  processState.shrink.clear();
+  processState.shrink.clear(); forgetWrongWidths(processState.widthChecks);
   // A (re)configure is a new env snapshot: a key that appeared or vanished
   // since the last no_key audit row deserves a fresh once-per-process row.
   processState.noKeyNoticed.clear();
@@ -524,6 +528,7 @@ function gatewayConfigOf(config: AIGatewayConfig): AIGatewayConfig {
     base_urls: config.base_urls,
     provider_chat_options: config.provider_chat_options,
     env: config.env,
+    ...(config.server_keys ? { server_keys: config.server_keys } : {}),
   };
 }
 
@@ -549,7 +554,7 @@ export function refreshGatewayEnvFromFilePlane(): void {
   // boot fold installed from provider_base_urls.{anthropic,openai}. File-plane
   // only (cfg is loadConfig() here), preserving the mount-safety rule that
   // DB-plane base_urls never steer native keys.
-  processState.config = { ...processState.config, env: foldNativeBaseUrlsFromFilePlane(cfg, mergedProviderEnv(cfg, process.env)) };
+  processState.config = { ...processState.config, env: foldNativeBaseUrlsFromFilePlane(cfg, mergedProviderEnv(cfg, process.env)), server_keys: serverProviderKeys(cfg, process.env) };
   processState.savedKeys = savedKeySnapshot(processState.config.env, processState.savedKeys?.modelsStale);
   processState.modelCache.clear();
   clearQueryEmbedCache();
@@ -686,7 +691,7 @@ async function resolveModelsFrom(reader: GatewaySettings, cfg = requireConfig(),
   // A saved key can be replaced or removed while the reads above run, so keep the env the gateway has now.
   processState.config = { ...resolved, env: processState.config?.env ?? cfg.env };
   setGatewayModelSource('expansion', expansion.full, expansionSource); setGatewayModelSource('chat', chat.full, chatSource);
-  processState.modelCache.clear(); clearQueryEmbedCache(); processState.shrink.clear();
+  processState.modelCache.clear(); clearQueryEmbedCache(); processState.shrink.clear(); forgetWrongWidths(processState.widthChecks);
   if (expansion.error ?? chat.error) throw (expansion.error ?? chat.error);
   return processState.config;
 }
@@ -773,7 +778,7 @@ export function __setGatewayResetBaselineForTests(
 /** Clear every piece of module state. Shared by both reset flavors. */
 function clearGatewayState(): void {
   processState.config = null;
-  processState.savedKeys = null; setRedirectedKeys([]);
+  processState.savedKeys = null; setRedirectedKeys([]); forgetGatewayKeys();
   setThinkingOffBaseUrls(undefined);
   _discoverySettings = null;
   _discovery = null;
@@ -781,7 +786,7 @@ function clearGatewayState(): void {
   stashGatewayAnthropicKeyFromEnv(undefined); // gateway-owned snapshot dies with the config
   processState.modelCache.clear();
   clearQueryEmbedCache();
-  processState.shrink.clear();
+  processState.shrink.clear(); processState.widthChecks.clear();
   _embedTransport = sdkEmbedMany;
   _generateTextTransport = sdkGenerateText;
   _generateObjectTransport = sdkGenerateObject;
@@ -1121,6 +1126,18 @@ export function diagnoseEmbedding(modelOverride?: string): EmbeddingDiagnosis {
  * their inline logic for now.
  */
 export function isAvailable(touchpoint: TouchpointKind, modelOverride?: string): boolean {
+  if (!paidCallsAreOff()) return touchpointReady(touchpoint, modelOverride);
+  return touchpointReady(touchpoint, modelOverride) && !paidModelBlocked(touchpointModel(touchpoint, modelOverride), touchpoint);
+}
+
+function touchpointModel(touchpoint: TouchpointKind, modelOverride?: string): string | null {
+  try {
+    return modelOverride ?? (touchpoint === 'expansion' ? getExpansionModel() : touchpoint === 'chat' ? getChatModel()
+      : touchpoint === 'reranker' ? getRerankerModel() ?? null : touchpoint === 'embedding' ? getEmbeddingModel() : null);
+  } catch { return null; } // silent-read-ok: a model nobody can name counts as paid
+}
+
+function touchpointReady(touchpoint: TouchpointKind, modelOverride?: string): boolean {
   const config = gw().config;
   // Test seam: when a transport stub is installed for this touchpoint, the
   // gateway is "available" for tests that exercise the whole pipeline without
@@ -1796,9 +1813,14 @@ async function embedSubBatch(
     const maxRetries = hasAIInvocationGuard() || capped ? 0 : opts?.maxRetries ?? tracker?.providerRetries;
     let sent = false;
     const embedUsage = (r: unknown) => { const u = sdkInvocationUsage(r); return u && u.inputTokens > 0 ? u : null; };
-    const callTransport = () => invokeAI({ operation: 'gateway.embed', kind: 'embedding', model: servedModel,
-      maxInputTokens: ceiling, maxOutputTokens: 0, estimatedInputTokens: estimate }, () => (sent = true, _embedTransport({
-      model,
+    const fitted = (answer: { embeddings: number[][] }) => answer.embeddings.map(e => fitMatryoshkaPrefix(recipe, modelId, e, expectedDims)); // PR #5921
+    const wrongWidth = (embeddings: number[][]) => {
+      const returned = embeddings.find(e => Array.isArray(e) && e.length !== expectedDims)?.length;
+      return returned === undefined ? undefined : embeddingDimMismatchError(modelId, returned, expectedDims, `gbrain migrate --embedding-model ${getEmbeddingModel()} --embedding-dimensions ${returned}`, { provider: recipe.id, baseUrl: gw().config?.base_urls?.[recipe.id], defaultBaseUrl: recipe.base_url_default });
+    };
+    const call = { operation: 'gateway.embed', kind: 'embedding' as const, model: servedModel, maxInputTokens: ceiling, maxOutputTokens: 0, estimatedInputTokens: estimate, ...(opts?.inputType === 'query' ? { forSearch: true } : {}) };
+    const callTransport = () => invokeAI(call, () => askWidthFirst(gw().widthChecks, `${servedModel}:${expectedDims}`, opts?.inputType, opts?.abortSignal, () => (sent = true, _embedTransport({
+      model: preflightRetries(model, call),
       values: texts,
       providerOptions: providerOpts,
       // v0.42.20.0 — default a per-SUB-BATCH embed timeout (codex #3: bounding
@@ -1807,7 +1829,7 @@ async function embedSubBatch(
       // deadline) — shorter wins.
       abortSignal: withDefaultTimeout(opts?.abortSignal, AI_EMBED_TIMEOUT_MS),
       ...(maxRetries !== undefined ? { maxRetries } : {}),
-    })), embedUsage, err => unbilledEmbedAttempt(recipe.id, err) ? { inputTokens: 0, outputTokens: 0 } : sdkInvocationUsage(err));
+    }).catch(error => recoverEmbeddingAnswer(error, texts.length) as never)), answer => { const got = fitted(answer); return { fits: got.some(e => e?.length === expectedDims), error: wrongWidth(got) }; }), embedUsage, err => !sent || unbilledEmbedAttempt(recipe.id, err) ? { inputTokens: 0, outputTokens: 0 } : sdkInvocationUsage(err));
     // Carry the threaded input_type across the SDK boundary via
     // __embedInputTypeStore (the adapter strips it from providerOptions —
     // see the store's doc comment). Populated only when dimsProviderOptions
@@ -1834,14 +1856,12 @@ async function embedSubBatch(
       );
     }
 
-    const embeddings: number[][] = result.embeddings.map((e: number[]) => fitMatryoshkaPrefix(recipe, modelId, e, expectedDims)); // PR #5921
-    for (const embedding of embeddings) {
-      if (Array.isArray(embedding) && embedding.length !== expectedDims) {
-        throw embeddingDimMismatchError(modelId, embedding.length, expectedDims, `gbrain migrate --embedding-model ${getEmbeddingModel()} --embedding-dimensions ${embedding.length}`, { provider: recipe.id, baseUrl: gw().config?.base_urls?.[recipe.id], defaultBaseUrl: recipe.base_url_default });
-      }
-    }
+    const embeddings = fitted(result);
+    const widthError = wrongWidth(embeddings);
+    if (widthError) throw widthFailure(gw().widthChecks, `${servedModel}:${expectedDims}`, widthError);
 
     recordSubBatchSuccess(recipe);
+    embedRunBreaker()?.settled();
     return embeddings.map((e: number[]) => new Float32Array(e));
   } catch (err) {
     if (isAIInvocationPolicyError(err)) throw err;
@@ -1850,6 +1870,7 @@ async function embedSubBatch(
     // batch to make forward progress without dropping work.
     if (isTokenLimitError(err) && texts.length > MIN_SUB_BATCH) {
       shrinkOnMiss(recipe);
+      embedRunBreaker()?.settled();
       return splitEmbedHalf(texts, slice => embedSubBatch(slice, model, providerOpts, expectedDims, recipe, modelId, requestedModelId, opts));
     }
     reportEmbeddingAuthFailure(recipe, err);
@@ -2544,10 +2565,11 @@ export async function expand(query: string): Promise<string[]> {
     messages: [{ content: expansionPrompt }],
   });
 
+  const deadline = callDeadline(resolveAiTimeoutMs('GBRAIN_AI_EXPANSION_TIMEOUT_MS', EXPANSION_TIMEOUT_MS)); // #12603: search waits for this
   try {
-    await discoverBeforeOpenAICall(gw().config?.expansion_model);
+    await deadline.within(discoverBeforeOpenAICall(gw().config?.expansion_model));
     const requestedModelId = getExpansionModel();
-    const { model, recipe, modelId } = await resolveExpansionProvider(requestedModelId);
+    const { model, recipe, modelId } = await deadline.within(resolveExpansionProvider(requestedModelId));
     const modelLabel = `${recipe.id}:${modelId}`;
     // #7176: a successful expansion is also a chat_usage_log row, phase 'expansion'.
     const recordExpansionUsage = (usage: unknown, countsAsCall: boolean): void => {
@@ -2569,15 +2591,15 @@ export async function expand(query: string): Promise<string[]> {
     // Schemaless text path for openai-compatible backends whose structured-output
     // support is unknown: the AI SDK can't send a json_schema response_format
     // there, so generateObject would warn and silently degrade. generateText + a
-    // tolerant parse recovers the queries instead. Fresh abortSignal per call.
+    // tolerant parse recovers the queries instead.
     const viaText = async (countsAsCall = true): Promise<string[]> => {
       let textResult: Awaited<ReturnType<GenerateTextFn>>;
       try {
-        textResult = await guardedExpansion(modelLabel, _generateTextTransport, {
+        textResult = await deadline.within(guardedExpansion(modelLabel, _generateTextTransport, {
           model,
-          abortSignal: withDefaultTimeout(undefined, AI_CHAT_TIMEOUT_MS),
+          abortSignal: deadline.signal,
           prompt: expansionPrompt,
-        });
+        }));
       } catch (err) {
         if (isAIInvocationPolicyError(err)) throw err;
         recordExpansionFailure(err, countsAsCall); // failed call still billed upstream
@@ -2614,7 +2636,7 @@ export async function expand(query: string): Promise<string[]> {
       // generic, so `object` would be `{}`.)
       let result: { object?: unknown; usage?: unknown };
       try {
-        result = await guardedExpansion(modelLabel, _generateObjectTransport, {
+        result = await deadline.within(guardedExpansion(modelLabel, _generateObjectTransport, {
           model,
           schema: ExpansionSchema,
           // Name the schema. On the native-anthropic path the SDK turns the schema
@@ -2632,9 +2654,9 @@ export async function expand(query: string): Promise<string[]> {
           // guard.
           schemaName: 'query_expansions',
           schemaDescription: 'The rewritten search queries used to retrieve relevant documents.',
-          abortSignal: withDefaultTimeout(undefined, AI_CHAT_TIMEOUT_MS),
+          abortSignal: deadline.signal,
           prompt: expansionPrompt,
-        });
+        }));
       } catch (err) {
         if (isAIInvocationPolicyError(err)) throw err;
         recordExpansionFailure(err, true);
@@ -2648,7 +2670,7 @@ export async function expand(query: string): Promise<string[]> {
       // schema (strict validation), and fall back to the text path if it is
       // rejected at call time so a mis-declared capability never drops expansion.
       try {
-        const result = await guardedExpansion(modelLabel, _generateObjectTransport, {
+        const result = await deadline.within(guardedExpansion(modelLabel, _generateObjectTransport, {
           model,
           schema: ExpansionSchema,
           // Same schema name+description as the native branch above: an
@@ -2657,17 +2679,17 @@ export async function expand(query: string): Promise<string[]> {
           // (the z.ai/GLM failure mode), and naming costs nothing elsewhere.
           schemaName: 'query_expansions',
           schemaDescription: 'The rewritten search queries used to retrieve relevant documents.',
-          abortSignal: withDefaultTimeout(undefined, AI_CHAT_TIMEOUT_MS),
+          abortSignal: deadline.signal,
           prompt: expansionPrompt,
-        });
+        }));
         recordExpansionUsage(result.usage, true);
         const parsed = ExpansionSchema.safeParse(result.object);
         expansions = parsed.success ? parsed.data.queries : [];
       } catch (err) {
         if (isAIInvocationPolicyError(err)) throw err;
-        // The rejected structured attempt billed real tokens — record it
-        // before the fallback bills its own call (two records, both true).
+        // The rejected structured attempt billed real tokens — record it before the fallback bills its own call (two records, both true).
         recordExpansionFailure(err, true);
+        if (deadline.signal.aborted) throw err; // out of time says nothing about the capability, and leaves none for the fallback
         // Adversarial F5: don't re-pay this attempt on every call — the
         // capability mis-declaration is stable for the process lifetime.
         gw().structuredOutputRejected.add(recipe.id);
@@ -2694,6 +2716,8 @@ export async function expand(query: string): Promise<string[]> {
     const normalized = normalizeAIError(err, `expand(${gw().config?.expansion_model ?? ''})`, redactKeys, gatewayModelNotFoundHint('expansion', gw().config?.expansion_model ?? ''));
     if (normalized instanceof AIConfigError) {
       console.warn(`[ai.gateway] expansion disabled: ${normalized.message}`);
+    } else if (deadline.signal.aborted) {
+      console.warn(`[ai.gateway] query expansion got no answer in time (GBRAIN_AI_EXPANSION_TIMEOUT_MS, default ${EXPANSION_TIMEOUT_MS} ms); searching the original query only`);
     }
     return [query];
   }
@@ -3237,6 +3261,7 @@ export type ChatModelProbe =
 export function probeChatModel(modelStr: string): ChatModelProbe {
   const v = validateModelId(modelStr);
   if (!v.ok) return { ok: false, reason: v.reason, detail: v.detail, fix: v.fix };
+  if (paidModelBlocked(modelStr, 'chat')) return { ok: false, reason: 'unavailable', detail: 'the brain\'s owner turned off paid model calls for this connection' };
   if (v.parsed.providerId === 'anthropic' && !hasAnthropicKey()) {
     return {
       ok: false,
@@ -3649,7 +3674,7 @@ async function chatAdmitted(opts: ChatOpts, admitted: {
   };
   if (_chatTransport && !lane) {
     try {
-      const res = await invokeAI({ ...chatInvocation('gateway.chat', modelStrEarly, maxOutputTokens), cacheWriteTtl },
+      const res = await invokeAI({ ...chatInvocation('gateway.chat', modelStrEarly, maxOutputTokens, opts), cacheWriteTtl },
         () => _chatTransport!(opts), sdkInvocationUsage);
       const usage = res.usage;
       settle(res.model ?? modelStrEarly, res.providerId, usage?.cache_creation_tokens !== undefined

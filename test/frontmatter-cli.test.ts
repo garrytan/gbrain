@@ -157,7 +157,7 @@ describe('gbrain frontmatter CLI (B4)', () => {
     const original = `${fence}\ntype: concept\ntitle: "P "I" L"\n${fence}\n\nbody`;
     writeFileSync(f, original);
     const { stdout, exitCode } = await runCli(
-      ['frontmatter', 'validate', f, '--fix'],
+      ['frontmatter', 'validate', f, '--fix', '--yes'],
       { env: { GBRAIN_HOME: gbrainHome } },
     );
     expect(exitCode).toBe(0);
@@ -191,7 +191,7 @@ describe('gbrain frontmatter CLI (B4)', () => {
     const gbrainHome = join(tmp, 'home');
     writeFileSync(f, `${fence}\ntype: concept\ntitle: "A "B" C"\n${fence}\n\nbody`);
     const { verdict } = await withEnv({ GBRAIN_HOME: gbrainHome }, () =>
-      runFm(['validate', f, '--fix']),
+      runFm(['validate', f, '--fix', '--yes']),
     );
     expect(verdict).toBe(0);
     expect(existsSync(f + '.bak')).toBe(false);
@@ -231,6 +231,18 @@ describe('gbrain frontmatter CLI (B4)', () => {
       expect(existsSync(join(gbrainHome, '.gbrain', 'backups', 'frontmatter'))).toBe(true);
       expect(existsSync(join(tmp, 'random.md.bak'))).toBe(false);
     });
+  });
+
+  test('generate --fix leaves a note that is not UTF-8 as it is, names it and goes on with the next one', async () => {
+    const people = join(tmp, 'people'), bruno = Buffer.from('# Bruno\n\nUn caff\xe8.\n', 'latin1');
+    mkdirSync(people);
+    for (const name of ['anna', 'carla']) writeFileSync(join(people, `${name}.md`), `# ${name}\n\nA note.\n`);
+    writeFileSync(join(people, 'bruno.md'), bruno);
+    const { out } = await runFm(['generate', tmp, '--fix', '--json']);
+    expect(JSON.parse(out)).toMatchObject({ written: 2, notUtf8: ['people/bruno.md'] });
+    expect(readFileSync(join(people, 'bruno.md'))).toEqual(bruno);
+    for (const name of ['anna', 'carla']) expect(readFileSync(join(people, `${name}.md`), 'utf8')).toStartWith('---\n');
+    expect((await runFm(['generate', tmp, '--fix'])).out).toContain('Left as they are, not valid UTF-8: people/bruno.md.');
   });
 
   test('generate --fix on a BOM-prefixed file infers the heading title and writes a BOM-free body (#4798)', async () => {

@@ -396,6 +396,14 @@ async function runFactsExtraction(ctx: DoctorContext): Promise<Check[]> {
         });
         check.message = `${check.message} Durable facts coverage attention needed (${parts.join('; ')}).`;
         check.details = { ...(check.details ?? {}), durable_facts_coverage: actionableCoverageIssues };
+        if (actionableCoverageIssues.some(c => c.budget_exhausted > 0)) {
+          const { limitStoppedLine, readLimitStoppedFactsPages } = await import('../../../core/facts/limit-stopped.ts');
+          const stopped = await readLimitStoppedFactsPages(engine, sourceIds);
+          if (stopped) {
+            check.message = `${check.message} ${limitStoppedLine(stopped)}.`;
+            check.details = { ...check.details, limit_stopped: stopped };
+          }
+        }
       }
     }
     const note = nearDeadline ? null : await conversationPipelineNote(engine, sourceIds);

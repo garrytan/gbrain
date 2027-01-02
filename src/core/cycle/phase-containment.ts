@@ -15,6 +15,7 @@ import { BudgetExhausted } from '../budget/budget-tracker.ts';
 import { withChatCallMeter } from '../ai/chat-usage.ts';
 import { withAIAttribution } from '../ai/invocation-guard.ts';
 import { recordContainedPaidFailure } from './dream-breaker.ts';
+import { isSpendHookStop } from '../spend-hook/setting.ts';
 import { cliRenderContext, toAgentError, type RenderedAction } from '../agent-output.ts';
 
 /** Errors that must stop the whole job instead of failing one phase. */
@@ -41,8 +42,15 @@ export async function timeContainedPhase<T extends PhaseResult>(containment: Pha
   const meter = { calls: 0 };
   try {
     const result = await withAIAttribution({ phase: `cycle:${phase}` }, () => withChatCallMeter(meter, fn));
-    return { result, duration_ms: Math.round(performance.now() - start) };
+    // A phase that ended early because of the hook, before it had an answer, hasn't failed.
+    const stopped = result.status === 'fail' && (result.details as { aborted_global_error?: unknown } | undefined)?.aborted_global_error === 'spend_hook';
+    return { result: stopped ? { ...result, status: 'warn', error: undefined } : result, duration_ms: Math.round(performance.now() - start) };
   } catch (error) {
+    // The user's spending hook paused this phase's paid work; the phases after it still run.
+    if (!containment.signal?.aborted && isSpendHookStop(error)) {
+      return { result: { phase, status: 'skipped', duration_ms: 0, summary: `skipped: ${error.message.slice(0, 300)}`, details: { reason: 'spend_hook' } },
+        duration_ms: Math.round(performance.now() - start) };
+    }
     if (isUncontainedPhaseError(error, containment.signal)) throw error;
     const err = error instanceof Error ? error : new Error(String(error));
     const rawCode = (err as { code?: unknown }).code;

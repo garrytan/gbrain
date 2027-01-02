@@ -1,4 +1,5 @@
 import { PENDING_IMPORT, pendingImportRefusal } from './pending-import.ts';
+import { rememberReplayable } from './terminal-classify.ts';
 import { deferredWaiting } from './refresh-barrier.ts';
 import { withSupersedes } from './import-deferral.ts';
 import { withAdoptedLocalEdit } from './local-edit-adoption.ts';
@@ -6,7 +7,7 @@ import { FAST_IMPORT_OPERATION, prepareFastImportHeadMutation, withFastImportedH
 import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
 import { OperationError } from '../ops/contract.ts';
-import { isPhysicalRootDirectoryChangedMessage, relocatedRootTransferFix } from './physical-root-record.ts';
+import { isPhysicalRootDirectoryChangedMessage, physicalRootDirectoryChangedError } from './physical-root-record.ts';
 import { LANE_BUSY, PersistenceConsumer, type PersistenceConsumerLike, type PrepareMutation } from './consumer.ts';
 import { WaiterOnlyConsumer, type ElectedOwner } from './consumer-election.ts';
 import { RESIDENT_CONSUMER_KINDS, startConsumerHeartbeat, type ConsumerHeartbeat } from './consumer-heartbeat.ts';
@@ -40,6 +41,7 @@ import { registerPersistenceConsumerConfig } from '../embedding-disabled.ts';
 import { sharedFileAudienceReason } from './publication-failure.ts';
 import { storedEditRefusal } from './page-edit.ts';
 import { storedTrustLoweringRefusal } from '../trust/page-write.ts';
+import { withPaidCallsOff } from '../paid-calls-off.ts';
 import { TIMELINE_OMISSION_CODE, storedTimelineOmissionRefusal } from './timeline-omission.ts';
 import { storedLargePageRefusal } from './large-page-guard.ts';
 
@@ -91,7 +93,9 @@ export function registerMutationPreparer(operation: string, prepare: PrepareMuta
  */
 export async function preparePersistedMutation(e: BrainEngine, row: WriteRequest, cfg: GBrainConfig, signal?: AbortSignal, clock?: ClaimPhaseClock) {
   // GST-1601 / GST-5715: a write prepared again after local-edit adoption or inline fast-import names it on its receipt.
-  return await withFastImportedHead(e, row, withAdoptedLocalEdit(row, await prepareByOperation(e, row, cfg, signal, clock)));
+  // A client whose paid model calls are off (paid-calls-off.ts) gets a preparation that makes none, whoever runs it.
+  const prepared = await withPaidCallsOff(row.authority?.paidCallsOff ? { touched: false } : null, () => prepareByOperation(e, row, cfg, signal, clock));
+  return await withFastImportedHead(e, row, withAdoptedLocalEdit(row, prepared));
 }
 async function prepareByOperation(e: BrainEngine, row: WriteRequest, cfg: GBrainConfig, signal?: AbortSignal, clock?: ClaimPhaseClock) {
   assertMutationProtocol(row);
@@ -453,11 +457,12 @@ export function writeResponse(row: WriteRequest, hints: { retryAfterMs?: number 
   if (delivered?.detail ?? held?.reason) error.detail = delivered?.detail ?? held?.reason;
   // #7671: a copied or restored checkout; the receipt kept only the message, so name the relocated-root self-transfer here.
   if (isTerminal(row) && reason === 'recovery_required' && isPhysicalRootDirectoryChangedMessage(row.error_message)) {
-    Object.assign(error, { detail: 'physical_root_directory_changed', fix: relocatedRootTransferFix(row.source_id) });
+    const copied = physicalRootDirectoryChangedError(row.source_id);
+    Object.assign(error, { detail: copied.detail, suggestion: copied.suggestion, fix: copied.fix, docs: copied.docs });
   }
   // #6693: a write refused while its page's file awaited import says so, with the wait (remember) or the sync to run first.
   if (isTerminal(row) && reason === 'source_changed' && (row.error_detail as { origin?: unknown } | null | undefined)?.origin === PENDING_IMPORT) {
-    const replayable = row.operation === 'remember' && typeof (row.intent as { entity_slug?: unknown } | null)?.entity_slug === 'string';
+    const replayable = row.operation === 'remember' && rememberReplayable(row.intent);
     const pending = pendingImportRefusal(row, row.authority?.remote === true, undefined, undefined, { replayable });
     Object.assign(error, { suggestion: pending.suggestion, fix: pending.fix, reason: pending.reason, detail: pending.detail, docs: pending.docs ?? error.docs });
   }
@@ -478,7 +483,7 @@ export function writeResponse(row: WriteRequest, hints: { retryAfterMs?: number 
   const largePageRef = isTerminal(row) && (reason === 'page_shrink_refused' || reason === 'revision_required') ? storedLargePageRefusal(row) : undefined;
   if (largePageRef) Object.assign(error, { suggestion: largePageRef.suggestion, detail: largePageRef.detail, fix: largePageRef.fix });
   // GST-2462 (D2): a page whose file left git can still be narrowed: name the page rule, not only the ghost-page repair (which deletes it).
-  if (isTerminal(row) && reason === 'source_changed' && (row.error_detail as { origin?: unknown } | null | undefined)?.origin === 'canonical_file_missing') error.suggestion = `${error.suggestion} The page's file is gone, so a visibility edit cannot publish; to narrow who reads it without restoring the file, add a page rule on the brain host: gbrain access rule add --slug ${row.slug} --readers <member> --source ${row.source_id} (it previews; --yes applies, and removing the rule undoes it). See docs/guides/write-refusals.md#canonical_file_missing.`;
+  if (isTerminal(row) && reason === 'source_changed' && (row.error_detail as { origin?: unknown } | null | undefined)?.origin === 'canonical_file_missing') error.suggestion = `${error.suggestion} The page's file is gone, so nothing is saved to it until that is settled. To keep the page where it was, the user can have its file written again: gbrain repair file-drift --source ${row.source_id} --slug ${row.slug} --prefer database (a preview; it prints the command that applies it). To narrow who reads it without restoring the file, add a page rule on the brain host: gbrain access rule add --slug ${row.slug} --readers <member> --source ${row.source_id} (it previews; --yes applies, and removing the rule undoes it). See docs/guides/write-refusals.md#canonical_file_missing.`;
   // #6317 (B1b): a waiter-only process names the owner that publishes for it, so the caller is told who holds the write instead of polling blind.
   if (!isTerminal(row) && hints.waiterOnlyOwner) {
     const owner = hints.waiterOnlyOwner;

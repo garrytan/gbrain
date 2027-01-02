@@ -1,4 +1,4 @@
-import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, statSync } from 'node:fs';
 import { dirname, relative, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
@@ -7,7 +7,8 @@ import { inStoredSlugScope } from './legacy-slug-put.ts';
 import { readFix } from '../ops/op-fix.ts';
 import type { Action } from '../agent-output.ts';
 import { pageIdentityError, rememberAcceptsPageCreatedSince } from './page-identity.ts';
-import { atomicStagingPath, atomicWriteFileSync, mkdirPrivate, validateAtomicStagingPath } from '../atomic-write.ts';
+import { atomicStagingPath, mkdirPrivate, validateAtomicStagingPath } from '../atomic-write.ts';
+import { replaceFile, writePageFile } from '../replace-file.ts';
 import { flushDirectory } from '../fs-durable.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
 import { sha256, stableJson } from './digest.ts';
@@ -32,7 +33,7 @@ import { mayReprepare } from './semantic.ts';
 import { tryAcquirePublicationCapacity } from './pool-capacity.ts';
 import { queuePublicationEffects } from './effect-journal.ts';
 import { deferredReplayRefusal } from './refresh-barrier.ts';
-import { holdForImport } from './import-deferral.ts';
+import { holdForImport, refusedByRefresh } from './import-deferral.ts';
 import { adoptionRecoveryEvidence, adoptLocalEdit } from './local-edit-adoption.ts';
 import { FAST_IMPORT_OPERATION, tryFastImportHead } from './fast-import-head.ts';
 import { probeUncommittedAtConsumer, stampIntentAndReleaseClaim } from './uncommitted-precheck.ts';
@@ -41,13 +42,14 @@ import { timePublicationStep } from './publication-timing.ts';
 import type { AppendedRange, GitCommitNote, GitHeadPin } from './effect-model.ts';
 import { authorizePageVisibility } from './page-visibility.ts';
 import { withNoRepoWriteThroughWarning } from '../write-through.ts';
+import { keepRepublishedFile } from './detached-pages.ts';
 import { assertUnboundPublication, classifyUnboundPage, unboundWriteWarning } from './unbound-source.ts';
 import { assertRecoveryStagingAbsent, cleanupRecoveryStaging, recoveryStagingFile, restoreBeforeStage, upgradeRecoveryStaging, type RecoveryStagingFile } from './staging.ts';
 import { assertManagedFilesystemWrite } from './filesystem-guard.ts';
 import { beforeStagePath, fileContentBytes, fileContentHash, hashDescriptor, hashFile, isStreamedContent, LARGE_FILE_MIN_BYTES, stageBeforeCopy, stageStreamedContent, type StreamedFileContent } from './large-file.ts';
 import { declarePublication, publicationTransaction } from './publication-deadline.ts';
 import { PAGE_CHANGED_DURING_PREPARATION_MESSAGE, writeFailureDiagnostic } from './verb-errors.ts';
-import { assertMutationProtocol, assertSharedSkillPersistence, declareDurablePersistence, isPersistenceDeclaration, PERSISTENCE_PROTOCOL_PREDICATE } from './protocol.ts';
+import { assertMutationProtocol, assertSharedSkillPersistence, isPersistenceDeclaration, PERSISTENCE_PROTOCOL_PREDICATE } from './protocol.ts';
 import { assertBundleRecoveryBinding, bundleFileHash, prepareBundleRecovery, publishStagedBundleFile, stageBundleFile, type MutationFile } from './bundle-files.ts';
 import { assertKnowledgePublicationAllowed } from '../shared-skills/knowledge-guard.ts';
 import { classifyMirrorPage, sourceMirrorReadOnly } from './mirror-read-only.ts';
@@ -68,7 +70,11 @@ import { commitThroughDoor, doorCommitLanded, doorMarker, replayAfterDoorCommit,
 import { captureGitHeadPins } from './effect-git.ts';
 import { assertSkillBundleGitConsumers } from './journal.ts';
 import { assertNoPrivateCommit, declareStrictPublication } from './git-declared.ts';
+import { hideDerivedOfErased, settleOrderedRequest } from './kept-orders.ts';
+import { settleOwedFiles } from './stored-files.ts';
 import { assertFileBackedRetirementWorktree } from '../facts/fence-fact-append.ts';
+import { retireAliasUnderLivePage } from '../engine-sql/links-fence-targets.ts';
+import { refreshRelationshipsForPages } from '../link-relationships.ts';
 
 interface PreparedMutationBase {
   sourceExclusive?: boolean;
@@ -83,7 +89,7 @@ interface PreparedMutationBase {
   /** #7866: a content no-op whose chunks all hold a vector for their text: publication queues no embedding effect (`embedding_state: current`). */
   embeddingCurrent?: boolean;
   /** Why a page write bound to a worktree publishes no file (receipt `write_through.skipped`). */
-  databaseOnlyReason?: 'db_only' | 'connector_page' | 'unbound_source' | 'mirror_read_only' | 'sync_excluded' | 'shared_origin' | 'origin_twin' | 'detached' | 'committed_file' | 'foreign_checkout';
+  databaseOnlyReason?: 'db_only' | 'connector_page' | 'private_origin' | 'unbound_source' | 'mirror_read_only' | 'sync_excluded' | 'shared_origin' | 'origin_twin' | 'detached' | 'committed_file' | 'restored_file' | 'foreign_checkout';
   /** #6517: the receipt's `write_through.warning` for a database-only publication, set by `validate` under the publication guards. */
   databaseOnlyWarning?: string;
   /**
@@ -162,6 +168,10 @@ export interface PublicationHooks {
    * write without this hook, awaits afterCommit before the publication returns.
    */
   projectionPending?(done: WriteRequest, afterCommit: () => Promise<void>): void;
+  /** #6841: a write whose file changed is given back only once the file is quiet, a committed change included (claimed-sync.ts). */
+  waitForQuiet?: boolean;
+  /** #295631: the user's Git hook already refused this very write in its group of one; it is not asked twice about one save. */
+  hookRefusal?: OperationError;
 }
 /** SHA-256 of the file at `path` read in pieces (large-file.ts), null when absent. */
 const fileHash = hashFile;
@@ -186,6 +196,10 @@ function unexpectedRecoveryBytes(message: string, row: WriteRequest, when: strin
     { fix: ownerStatusFix(row.source_id) });
 }
 /** Creates the file's parent directories, confined to its source root. */
+/** The checkout moved after the files were prepared (checkout-copy.ts followed it): the write is prepared again for the new place. */
+export function preparedElsewhere(files: ReadonlyArray<{ root: string }>, binding: Pick<WorktreeBinding, 'local_path'>): boolean {
+  return files.some(file => !isWriteTargetContained(file.root, binding.local_path!));
+}
 function prepareParent(file: Pick<PageMutationFile, 'path' | 'root' | 'publishMode'>): void {
   if (!isWriteTargetContained(file.path, file.root)) throw opError('storage_error', 'Canonical file target escapes its source root.',
     `The file path resolves outside its source's canonical root (a symlinked directory or a moved checkout), so the file was not written. ${confinementCheck}`,
@@ -196,22 +210,23 @@ function prepareParent(file: Pick<PageMutationFile, 'path' | 'root' | 'publishMo
     `A directory on the file's path was replaced (for example by a symlink) while gbrain created it, so the file was not written. ${confinementCheck}`,
     { fix: ownerStatusFix() });
 }
-function publishFile(file: PageMutationFile, stagingPath?: string, afterStagingFlush?: () => void, mode?: number | null): void {
+/** `expected` is the hash of what the caller last saw at the path: anything else there was written meanwhile and is kept (replace-file.ts). */
+function publishFile(file: PageMutationFile, expected: string | null, stagingPath?: string, afterStagingFlush?: () => void, mode?: number | null): void {
   prepareParent(file);
   const openMode = mode ?? file.publishMode;
   // #13398: a file that already holds these bytes is not replaced, so its inode, times and links stay its owner's.
   if (openMode === undefined && file.content !== null && !isStreamedContent(file.content) && fileHash(file.path) === fileContentHash(file.content)) return;
   if (file.content === null) {
-    try { unlinkSync(file.path); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-  } else if (isStreamedContent(file.content)) publishStagedContent(file.path, file.content, stagingPath, afterStagingFlush);
-  else atomicWriteFileSync(file.path, file.content, { durable: true, stagingPath, ...(openMode === undefined ? {} : { mode: openMode }), afterStagingFlush });
+    replaceFile(file.path, null, expected);
+  } else if (isStreamedContent(file.content)) publishStagedContent(file.path, file.content, expected, stagingPath, afterStagingFlush);
+  else writePageFile(file.path, file.content, expected, { durable: true, stagingPath, ...(openMode === undefined ? {} : { mode: openMode }), afterStagingFlush });
   flushDirectory(dirname(file.path));
 }
 /**
  * The rename half of a streamed content's publication: `stageLargeFiles` wrote and verified its staging file before
  * the publication transaction; here it must still be that regular file of the measured length.
  */
-function publishStagedContent(path: string, content: StreamedFileContent, stagingPath: string | undefined, afterStagingFlush?: () => void): void {
+function publishStagedContent(path: string, content: StreamedFileContent, expected: string | null, stagingPath: string | undefined, afterStagingFlush?: () => void): void {
   assertManagedFilesystemWrite(path);
   if (!stagingPath) throw opError('storage_error', 'A streamed canonical file has no reserved staging file.',
     'The publication recorded no staging file for its streamed content, so nothing was written. Inspect the owner and report it to the user; do not resubmit it unchanged.', { fix: ownerStatusFix() });
@@ -220,7 +235,7 @@ function publishStagedContent(path: string, content: StreamedFileContent, stagin
   if (!staged.isFile() || staged.nlink !== 1 || staged.size !== content.bytes) throw opError('unexpected_staging_bytes', 'The staged canonical file changed before publication.',
     'A recovery staging file changed outside gbrain. Inspect the pending recovery in writer status and tell the user; never delete or edit staging files by hand.', { fix: ownerStatusFix() });
   afterStagingFlush?.();
-  renameSync(stagingPath, path);
+  replaceFile(path, stagingPath, expected, fileContentHash(content));
 }
 /**
  * A before stage and streamed content (large-file.ts): once the recovery record naming the stages is durable and
@@ -416,6 +431,8 @@ export async function finishUnpublishedFailure(engine: BrainEngine, row: WriteRe
   stage: PublicationStage = 'publication', clock?: ClaimPhaseClock): Promise<WriteRequest> {
   const charged = await releaseChargedInterruption(engine, row, error, stage);
   if (charged) return charged;
+  const refused = await refusedByRefresh(engine, row, error);
+  if (refused) return refused;
   // GST-6170: route post-prepare file-change refusals through the single shared Layer 1 classifier outside the worktree lock.
   const postPrepare = await classifyPostPrepareDrift(engine, row, error, clock);
   if (postPrepare && 'reprepare' in postPrepare) {
@@ -443,7 +460,13 @@ export async function finishUnpublishedFailure(engine: BrainEngine, row: WriteRe
     await releaseUnpublishedClaim(engine, row, transientDatabaseFailure(effectiveError) ? 'database_contention' : 'revision_changed_repreparing');
     return (await getWriteRequestById(engine, row.id))!;
   }
-  return engine.transaction(tx => completeWrite(tx, row, failureState(failure.code), {}, failure));
+  await hideDerivedOfErased(engine, row, failure.code);
+  const done = await engine.transaction(async tx => {
+    await settleOrderedRequest(tx, row, failure.code);
+    return completeWrite(tx, row, failureState(failure.code), {}, failure);
+  });
+  if (row.operation === 'delete_page') await settleOwedFiles(engine);
+  return done;
 }
 
 /**
@@ -454,6 +477,18 @@ export async function publicationPostimage(tx: BrainEngine, row: WriteRequest, p
   const reclassified = row.authority.databaseOnlyReason === 'unbound_source' || prepared.databaseOnlyReason === 'mirror_read_only';
   if (prepared.postimage !== undefined && !reclassified) return prepared.postimage;
   return tx.readPageSnapshot(row.slug, { sourceId: row.source_id, includeDeleted: true });
+}
+
+/**
+ * Runs after every publication's apply. When it brought back the deleted page at `slug` (`prior` is the locked snapshot
+ * from before), the redirect a rename or merge left under the slug is retired, so deleting the page again cannot send a
+ * link written to it to another page, and its relationships, hidden while it was deleted, are derived again. A new page
+ * needs neither: its row is newer than the redirect, which disables it.
+ */
+export async function settlePublishedSlug(tx: BrainEngine, sourceId: string, slug: string, prior: PageSnapshot | null): Promise<void> {
+  if (prior?.page.deleted_at == null) return;
+  const live = await retireAliasUnderLivePage(tx, sourceId, slug);
+  if (live !== null) await refreshRelationshipsForPages(tx, [live]);
 }
 
 /** The receipt fields every committed publication carries: revision, persistence mode and write-through. */
@@ -627,8 +662,8 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
         WHERE worktree_id=$1::uuid AND id<>$2::uuid AND recovery IS NOT NULL
         UNION ALL SELECT 1 FROM persistence_effects WHERE worktree_id=$1::uuid AND recovery IS NOT NULL LIMIT 1`,
       [row.worktree_id, row.id]);
-      if (blocked.length) {
-        await releaseUnpublishedClaim(engine, row, 'recovery_required');
+      if (blocked.length || preparedElsewhere(files, binding)) {
+        await releaseUnpublishedClaim(engine, row, blocked.length ? 'recovery_required' : 'writer_busy');
         return (await getWriteRequestById(engine, row.id))!;
       }
     }
@@ -716,7 +751,6 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
         { fix: ownerStatusFix(row.source_id) });
       // A page target's visibility is checked below, once its page is locked.
       await authorizeStoredRequest(tx, row, true, { pageVisibility: skill });
-      await lockCounters(tx, ['brain', principalKey(requestPrincipal(row)), ...(row.worktree_id ? [`worktree:${row.worktree_id}`] : [])]);
       // A file publication stamps `publication_started` on the row lock it takes anyway; the stamp lives and dies
       // with this transaction either way (control.ts reads a rolled-back stamp as "never started").
       const [current] = await tx.executeRaw<WriteRequest>(recovery
@@ -770,7 +804,7 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
             const record = records[index];
             if ((skill ? bundleFileHash(record) : fileHash(record.path)) !== record.beforeHash) throw localEditRefusal('The canonical file changed before publication.', row, skill, 'just before publication');
             if (skill) publishStagedBundleFile(record, phase => hooks.fileBoundary?.(phase, row, index));
-            else publishFile(files[index], record.staging?.publication?.path, () => {
+            else publishFile(files[index], record.beforeHash, record.staging?.publication?.path, () => {
               hooks.stagingFlushed?.(row);
               hooks.fileBoundary?.('staging_flushed', row, index);
               // Again right before the rename: writing and flushing the stage leaves time for someone to save the file.
@@ -781,11 +815,16 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
         });
         await hooks.boundary?.('after_publication', row);
       }
+      if (!skill) await keepRepublishedFile(tx, row, snapshot, !!prepared.file?.content && !prepared.noop);
       prepared.postimage = undefined;
       // W1 finalization contract (docs/designs/BELIEF_LEDGER.md 5.1): the ledger append is the last canonical write before the receipt.
       const apply = () => timePublicationStep('apply', row.slug, async () => {
         const result = await prepared.apply(tx, snapshot);
         for (const companion of companions) await companion.apply(tx, companionSnapshots.get(companion.slug) ?? null);
+        if (!skill) {
+          await settlePublishedSlug(tx, row.source_id, row.slug, snapshot);
+          for (const { slug } of companions) await settlePublishedSlug(tx, row.source_id, slug, companionSnapshots.get(slug) ?? null);
+        }
         return result;
       });
       const beliefKeys = companions.length ? [...(prepared.additionalPageKeys ?? []), ...companions.map(companion => ({ sourceId: row.source_id, slug: companion.slug }))] : prepared.additionalPageKeys;
@@ -799,6 +838,7 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
       decoratePublicationOutcome(row, prepared, outcome, final, files.length, skill);
       await recordPublicationFenceTrend(tx, row, outcome);
       // G2: a strict source's file is committed before its row; its Git effect only pushes.
+      if (door && hooks.hookRefusal) throw hooks.hookRefusal;
       if (door) Object.assign(outcome.persistence as object, { git_state: 'committed', git_commit: await commitThroughDoor(door.root,
         doorFiles.map((record, index) => {
           const f = files[index] as PageMutationFile | undefined;
@@ -815,6 +855,8 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
         }
         pageTargets.sort((a, b) => a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0);
       }
+      // Every save waits for these rows, so they are locked once the page, its facts and its file are written (lock order: protocol.ts).
+      await lockCounters(tx, ['brain', principalKey(requestPrincipal(row)), ...(row.worktree_id ? [`worktree:${row.worktree_id}`] : [])]);
       await timePublicationStep('effects', row.slug, () => queuePublicationEffects(tx, row, final, outcome, prepared, { pushOnly: !!door, ...(pageTargets ? { pageTargets } : {}) }));
       if (prepared.afterEffects) await withCoordinatedWrite(tx, [row.source_id], () => prepared.afterEffects!(tx, outcome), publicationAttribution(row, prepared.trust));
       await hooks.boundary?.('before_commit', row);
@@ -875,7 +917,16 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
 export async function recoverPublication(engine: BrainEngine, id: string, hostId = hostIdFor(engine), alreadyLocked = false,
   terminalError?: PublicationFailure, capacityAlreadyHeld = false, hooks: PublicationHooks = {}): Promise<WriteRequest> {
   const request = await getWriteRequestById(engine, id);
-  return inStoredSlugScope(request ?? { operation: '', slug: '' }, () => recoverPublicationRow(engine, id, hostId, alreadyLocked, terminalError, capacityAlreadyHeld, hooks));
+  return inStoredSlugScope(request ?? { operation: '', slug: '' }, async () => {
+    const row = await recoverPublicationRow(engine, id, hostId, alreadyLocked, terminalError, capacityAlreadyHeld, hooks);
+    if (row.blocked_reason !== 'unexpected_file_bytes' || row.recovery?.version !== 1 || isTerminal(row)) return row;
+    // #6841: nobody has to choose here. A failure leaves the request blocked as it is, and the next pass tries again.
+    const { giveBackCutOffWrite } = await import('./recovery-resolve.ts');
+    return await giveBackCutOffWrite(engine, row, hostId, { alreadyLocked, capacityAlreadyHeld, waitForQuiet: hooks.waitForQuiet }).catch(error => {
+      console.error(`[gbrain] The interrupted save ${row.request_id} could not be given back yet: ${error instanceof Error ? error.message : String(error)}`);
+      return null;
+    }) ?? row;
+  });
 }
 async function recoverPublicationRow(engine: BrainEngine, id: string, hostId: string, alreadyLocked: boolean,
   terminalError: PublicationFailure | undefined, capacityAlreadyHeld: boolean, hooks: PublicationHooks): Promise<WriteRequest> {
@@ -903,7 +954,7 @@ async function recoverPublicationRow(engine: BrainEngine, id: string, hostId: st
     const adoptionPin = (request: WriteRequest) => stableJson([request.intent, request.state, request.execution_token]);
     const pinned = adoptionPin(row);
     row = await engine.transaction(async tx => {
-      await declareDurablePersistence(tx);
+      await declarePublication(tx);
       await tx.executeRaw('SELECT id FROM persistence_worktrees WHERE id=$1::uuid FOR SHARE', [row!.worktree_id]);
       await lockCounters(tx, ['brain', principalKey(requestPrincipal(row!)), `worktree:${row!.worktree_id}`]);
       const [current] = await tx.executeRaw<WriteRequest>('SELECT * FROM persistence_requests WHERE id=$1::uuid FOR UPDATE', [id]);
@@ -947,7 +998,7 @@ async function recoverPublicationRow(engine: BrainEngine, id: string, hostId: st
             if (record.staging?.before) await withFilesystemPublication([record.root], async () => cleanupRecoveryStaging(record, { priorIntact: true }));
           } else if (record.staging?.before) {
             await withFilesystemPublication([record.root], async () => {
-              if (actual === record.afterHash && actual !== record.beforeHash) restoreBeforeStage(record, phase => hooks.fileBoundary?.(`restoration_${phase}`, current, index));
+              if (actual === record.afterHash && actual !== record.beforeHash) restoreBeforeStage(record, record.afterHash, phase => hooks.fileBoundary?.(`restoration_${phase}`, current, index));
               else cleanupRecoveryStaging(record, { priorIntact: actual === record.beforeHash });
             });
           } else if (actual === record.afterHash && actual !== record.beforeHash) {
@@ -960,7 +1011,7 @@ async function recoverPublicationRow(engine: BrainEngine, id: string, hostId: st
                 stageBundleFile(file, restored);
                 if (file.content !== null) hooks.fileBoundary?.('restoration_staging_flushed', current, index);
                 publishStagedBundleFile(restored, phase => hooks.fileBoundary?.(`restoration_${phase}`, current, index));
-              } else publishFile(file, record.staging?.restoration?.path,
+              } else publishFile(file, record.afterHash, record.staging?.restoration?.path,
                 () => hooks.fileBoundary?.('restoration_staging_flushed', current, index), record.mode);
             });
           }
@@ -1002,7 +1053,8 @@ async function recoverPublicationRow(engine: BrainEngine, id: string, hostId: st
       await faultPoint('publication_recovery:before_clear', { requestId: row.request_id, sourceId: row.source_id, operation: row.operation });
       await clearResolvedRecovery(engine, id);
       row = (await getWriteRequestById(engine, id))!;
-      const pageId = row.page_id === null || row.state !== 'committed' ? null : Number(row.page_id);
+      const renamePageId = (row.intent as { renameFrom?: { pageId?: unknown } } | null)?.renameFrom?.pageId;
+      const pageId = row.state !== 'committed' ? null : typeof renamePageId === 'number' && Number.isSafeInteger(renamePageId) ? renamePageId : row.page_id === null ? null : Number(row.page_id);
       if (pageId !== null) await segmentWriteScope(engine, row.source_id).then(writes => writes(exec => exec.sweepSegments({ pageId }))).catch(() => undefined);
     }
     return row;

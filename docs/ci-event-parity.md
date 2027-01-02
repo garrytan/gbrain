@@ -34,11 +34,11 @@ checks ([below](#full-ci-on-pull-requests)), never per-cell matrix names.
 | `test.yml` | `enumeration-census-tests` on pull requests that aren't doc-only | Named exception ([below](#enumeration-and-census-tests)): pull requests only, an early copy of files the unit shards already run | The full-ci dispatch, every push to master, the merge queue and the nightly Test schedule run every one of these files in the unit shards |
 | `e2e.yml` | No `pull_request` trigger | Named exception ([below](#full-ci-on-pull-requests)) | The full-ci dispatch on the head before merge (merge-train requires `e2e-full-suite`), every push to master, the merge queue and the nightly E2E schedule |
 | `test.yml` | `unit-suite-gate`: every event; named `unit-suite-not-run` on a pull request that changes more than changelog entries or release stamps and on a scoped dispatch | Named exception ([below](#unit-suite-gate)) | The full-ci dispatch on the head, every push to master, the merge queue and the nightly Test schedule |
+| `test.yml` | `fast-pass` and `fast-pass-gate`: a full-profile manual dispatch only; every expensive lane waits for the gate, and `full_after_fast_failure` skips the pass | Named exception ([below](#fast-pass-first)): an early copy of files the unit shards already run, never a reduced suite; pull requests, pushes, the merge queue, the nightly and the diagnostic dispatches start every lane as before | Every push to master, the merge queue and the nightly Test schedule run every file in the unit shards |
 | `test.yml`, `e2e.yml` | A push to master skips its full lanes when it reuses a passed full-suite run of its exact tree | Named exception ([below](#master-push-reuse)) | The reused run (same tree, full profile); schedules never reuse |
 | `persistence-validation.yml` | `convergence` selected on pull requests by `scripts/ci-convergence-scope.sh` (test.yml `changes`; never by `package.json` alone) | Named exception | Every merge-queue run and every push to master; the nightly cell runs in `convergence-nightly.yml` |
 | `openclaw-skill-resolver-bench.yml` | The skill-resolver plugin's labelled-set bench in a real OpenClaw gateway (`scripts/bench/openclaw-skill-resolver-real.ts`), idle and loaded: dispatch only (run by hand after a resolver change), reports numbers and gates nothing | Named exception | Itself (a manual dispatch) |
 | `convergence-nightly.yml` | The convergence gate's nightly cell (2,000 pages, 50 ms, 20 kills, run-id seed): schedule and dispatch only, outside `test-status`; the PR cell (200 pages, 10 ms, 6 kills, seed 6650) runs in `persistence-validation.yml` | Named exception | Itself (nightly Convergence schedule) |
-| `engine-pregate-nightly.yml` | Report-only check that PGLite, Postgres and Rust each work from a fresh `gbrain init` (import smoke test, the memory-verb conformance checks over the CLI and MCP, 48 LongMemEval-S questions against `scripts/engine-pregate-baseline.json`): schedule and dispatch, plus pull requests that change the workflow, `scripts/engine-pregate.ts`, `scripts/engine-pregate-issue.ts` or the baseline; outside `test-status`, and it fails only when the Rust addon is missing, this run did not build it, or the Rust engine did not get a working brain: its import smoke test did not write and read back a page, or retrieval scored no question, gave no usable score or stopped early (`Rust engine: FAIL` in the report; a Rust pass needs no error, no degraded arm and every arm scored on every question; the known `persistence_journal` import refusal on master is named as expected, still fails, and is reported as expected only when nothing else in the Rust run failed; nightly-watch does not watch this workflow; its own `issue` job runs `scripts/engine-pregate-issue.ts` after a red scheduled run, which updates the standing `Nightly known-red: Engine pre-gate nightly` issue only when the report proves the known refusal is the only failure (PGLite and Postgres with no verb-suite error and every search arm present, scored on every question and not degraded) and opens a new issue for anything else, a missing or unreadable report included). It also publishes a non-blocking fresh-init diagnostic artifact: separate CLI and MCP brains attempt PGLite and Rust initialization, then a keyless fixture attempts import, search, query, get, remember and recall; MCP import uses `put_pages`. The report records a Rust init refusal rather than changing an engine, gate or threshold. Each engine's questions share a 15-minute budget, every gbrain call ends by one run deadline and each snapshot restore is killed past its 180 s limit, so the report lands inside the 90-minute step | Named exception | Itself (nightly Engine pre-gate schedule) |
 | `persistence-validation.yml` | `SOAK_OPERATIONS` 2,500 vs 10,000 | Named exception | Every push to master and the nightly Test schedule |
 | `persistence-validation.yml` | Crash robot `--robot-scope=pr` (Postgres lease-bound seams skipped, 820 s PGLite and 620 s Postgres ceilings) vs `full` (1200 s PGLite, 880 s Postgres; [ceilings](#crash-robot-ceilings)); the nightly adds that day's exploration seeds | Named exception | The full-ci dispatch, every push to master (same fixed list, so it may reuse that run) and the nightly Test schedule |
 | `native-locks.yml` | `inputs.scope` (OpenClaw, musl, cross-target cells); the Windows console probe on the nightly only; `win32-arm64` and the Windows ACL probe left out of a full-ci dispatch with `windows: skip` | Named exception | Every push to master and the nightly Test schedule (`full`) |
@@ -52,21 +52,20 @@ checks ([below](#full-ci-on-pull-requests)), never per-cell matrix names.
 | `heavy-tests.yml` | `opencode-door-canary` | Named exception: schedule-only, non-gating canary | Itself |
 | `macos-validation.yml` | Both macOS jobs: nightly, on a dispatch, and on pull requests labelled `macos-validation`; never on a push. `scripts/release-gate.ts` publishes only with a green run on the release's code | Named exception ([below](#macos-runners)) | Nightly macOS validation schedule |
 | `apple-helper.yml` | Pull requests and master pushes that touch `apple/**` or the workflow; not a required check | Named exception: the Swift helper is inert files to every other workflow | Every push to master that touches those paths |
-| `rust-addon-required.yml` | Every pull request to master and every push to master, with no path filter; not run by the merge queue or a schedule ([below](#rust-addon-required)) | Parity: pull requests and pushes to master run the same files | — |
-| `rust-engine.yml` | Path-scoped to `rust/**`, `rust/Cargo.{toml,lock}`, `rust/**/Cargo.{toml,lock}` (excluding unrelated trees such as `rust-next/**`), Rust wiring/shadow paths, and `package.json`; `scope` skips all downstream jobs on pull requests and master pushes when `package.json` changed only its top-level `version` (`scripts/ci-manifest-diff.sh`) and no other changed or renamed path matches `on.<event>.paths`; the macOS addon cell runs only on the daily schedule, on a dispatch for a release or with `macos: true`, and on pull requests labelled `macos-validation` ([below](#macos-runners)); `rust-engine-tree` uploads `tree.json` for the `rust-engine.yml/addon` pregate profile strictly on `workflow_dispatch` and `push` after all eight upstream jobs succeed with full scope | Named exception | Every non-skipped push to master, `workflow_dispatch`, and the daily Rust engine schedule |
-| `fix-wave-gate.yml` | Every pull_request_target to master, with no path filter: the outside-contribution decision, the CHANGELOG.md deletion guard and the Rust master-preservation check, all in `contributor-gate` ([description edits](#description-edits)). The Rust check selects matching Rust branches, explicit Rust paths and engine wiring. Addon selection covers `src/commands/rust-*` or direct literal imports of `src/core/rust-engine/addon-loader.ts` in candidate or current-master blobs, resolving each side's committed tsconfig paths and normalizing `.ts`, `.js`, extensionless and `/index` forms. Comments between `import`/`from` and the literal path remain a named text-selector limit. Other files, including transitive-only importers, remain a named limit unless another selector matches ([details](TESTING.md#rust-master-preservation)) | Authoritative base-owned YAML and checker; candidate objects are data only; unselected PRs report success without inspection | No push, merge-queue, schedule or dispatch trigger |
+| `fix-wave-gate.yml` | Every pull_request_target to master, with no path filter: the outside-contribution decision and the CHANGELOG.md deletion guard, both in `contributor-gate` ([description edits](#description-edits)). | Authoritative base-owned YAML and scripts; candidate objects are data only | No push, merge-queue, schedule or dispatch trigger |
 | `scale-tier.yml` | Path- or label-gated 10k on pull requests | Named exception | Nightly Scale tier schedule (10k-50k) |
 | `upgrade-matrix.yml` | Pull requests run N-1 and N-50, keyless repo-less cells only, against the head; the full matrix (N-1, N-10, N-50, 30 days, stable × both engines × keys × brain shapes) is schedule and dispatch only, and those refuse any ref but master ([docs](ci-upgrade-matrix.md)) | Named exception | Nightly Upgrade matrix schedule |
 | `semgrep.yml` | PR diff scan vs full-tree scan | Named exception | Weekly Semgrep schedule |
 | `osv-scanner.yml` | Pull requests scan only on a manifest change | Named exception | Weekly OSV schedule; `dependency-audit` on every PR |
 | `nightly-watch.yml` | `workflow_run` event guard | Not a test scope: it files issues from qualifying scheduled and push-to-master runs | — |
 | `fix-wave-closeout.yml` | Merge state | Not a test scope: merge-process automation | — |
-| `vorflux-notify.yml` | Capy and maintainer comments and reviews, merge or close, and failed full runs on `rust-engine` pull requests from this repository at once; a schedule at :05 and :35 sends everything else on them as one digest | Not a test scope: notifies the Rust engine agent | — |
+| `rust-addon-required.yml` | Every pull request to master and every push to master, with no path filter. One job that reports the required check the `master` ruleset still names; it tests nothing | Parity: pull requests and pushes to master run the same file | — |
+| `vorflux-notify.yml` | Capy and maintainer comments and reviews, merge or close, and failed full runs on `rust-engine` pull requests from this repository at once; a schedule at :05 and :35 sends everything else on them as one digest | Not a test scope: notifies the agent that owns those pull requests | — |
 | `readme-quickstart.yml` | `pull_request` path-scoped to `README.md`, `src/**`, `skills/**`, `templates/**`, `patches/**`, package/Bun/TS config, and quickstart CI scripts/workflow; `push` to `master` and `workflow_dispatch` run unconditionally | Named exception: skips non-runtime docs/test/Rust/changelog/unrelated-workflow PRs | Every push to master and `workflow_dispatch` |
 | `harness-check.yml` | `pull_request` only (no workflow-level `paths`/`paths-ignore` because `keyless` is a required check on `master`); same-repo PRs only via job-level `if` (fork heads skip cleanly instead of failing red); a missing `HARNESS_EVALS_READ_TOKEN` skips the job, and an in-job fail-open `scope` step skips the heavy Docker/harness build quickly on non-runtime PRs (docs/Rust/`rust-next`/internal/changelog/test/root-markdown) while still reporting a passing `keyless` check | Named exception: required PR check with in-job non-runtime skip ([below](#harness-check)) | None: pushes to master and schedules do not run it; the pin bump runs its steps by hand on master |
 | `full-ci.yml` | `full-ci` label, non-draft same-repository head (`ready_for_review` included); refuses failed cheap-tier heads, skips duplicate active/passed full dispatches, and removes the label once both workflows are dispatched or covered | Not a test scope: dispatches the full profile on the head | — |
 | `test.yml`, `tla-spec.yml`, `persistence-validation.yml` | `dynamic-ci` filter (Trunk Dynamic CI) on pull requests; its gated jobs run unless the verdict is exactly `'false'` | Named exception ([below](#trunk-dynamic-ci)): pull requests only | The full-ci dispatch, every push to master, the merge queue and the nightly schedules, which never run the filter |
-| `test.yml`, `e2e.yml`, `persistence-validation.yml`, `stress.yml`, `rust-addon-required.yml` | Shard-weight cache jobs/steps (`prepare-pg-arms-weights` off pull requests; `save-shard-weights`, `save-pg-arms-weights`, `stress.yml` `result` on `master` pushes and schedules; `rust-addon-required` weights cache save on `master` pushes only) | Named exception: pull requests restore read-only (and skip pg-arms); `master` pushes (and nightly schedules where scheduled) save updated rolling weights | Every non-reused push to master (and nightly schedules for scheduled workflows) |
+| `test.yml`, `e2e.yml`, `persistence-validation.yml`, `stress.yml` | Shard-weight cache jobs/steps (`prepare-pg-arms-weights` off pull requests; `save-shard-weights`, `save-pg-arms-weights`, `stress.yml` `result` on `master` pushes and schedules) | Named exception: pull requests restore read-only (and skip pg-arms); `master` pushes (and nightly schedules where scheduled) save updated rolling weights | Every non-reused push to master (and nightly schedules for scheduled workflows) |
 
 ## Full CI on pull requests
 
@@ -209,6 +208,72 @@ input starts them. On the nightly the two darwin cells count, so a failure opens
 an issue. A red advisory cell still shows on the run: read it before landing a
 change to native, lock or OpenClaw code. Every other native cell always gates.
 `test/scripts/macos-runner-events.test.ts` checks which cells are advisory.
+
+## Fast pass first
+
+A full-profile manual run of `test.yml` (a `workflow_dispatch`, which is what
+`full-ci.yml` dispatches and what a developer sends to offload the suite) starts
+with a fast pass. The fast pass is the set of unit files whose mined shard
+weight is under 2,000 ms: the same frozen weights the unit shards partition
+with, from the run's `shard-weights` artifact
+(`scripts/ci-fast-pass.ts`, `FAST_PASS_CUTOFF_MS`). It runs `fast-pass`, 16 jobs
+of one shard each on 4 vCPUs, and `fast-pass-gate`, which fails the run when the
+fast pass failed or was cancelled. Every expensive lane — the `test` unit
+shards, `serial-tests`, `slow-brainbench-e2e`, `brainbench`,
+`slow-entity-resolve-perf`, `admin-browser`, `shared-skills-compatibility`,
+`persistence-validation` (the PostgreSQL arms) and `native-locks` — has
+`fast-pass-gate` in its `needs`, so a red fast pass starts none of them and the run ends red: the gate
+fails, those lanes are skipped, and `test-status`, `full-suite` and
+`unit-suite-gate` each already treat a skipped or failed need as a failure.
+
+Nothing is skipped. The unit shards still run every file, fast ones included, so
+coverage, the executed-test receipts and the required-test checks are unchanged;
+the fast pass is an early copy of the same files, and its own receipts are
+counted only when it fails (below). Cheap safety lanes — `gitleaks`, `dependency-audit`, `verify`,
+`typecheck` — start immediately as they do today, so a type error or a leaked
+secret still reports at once.
+
+**Why these files.** In the replay of 58 failed full runs that produced this
+design, the unit files under 2 s would have turned 54 of them red using about 2%
+of all test time. In the timing run, 4,309 of 7,126 unit files were under 2 s
+and made up about 4% of unit time (about 40 minutes of file time).
+
+**Why 16 shards.** About 2,280 s of file time over 16 shards is about 143 s a
+shard, plus about 90 s of setup tool — under four minutes of wall clock on the
+run's critical path. 8 shards put about 6.3 minutes there; 24 would take it to
+about 3.1 minutes for more runner time than the lane is worth.
+
+**What the fast pass does when it cannot tell.** A file the weights do not name
+is never fast (a file with no weight is an unknown cost, not a small one). When
+the weights are missing or empty, or no file is under the cutoff, the pass runs
+nothing, says so in the job summary and lets the full suite proceed.
+
+**When the fast pass fails.** `fast-pass-gate` names the failure in the job
+summary: the tests that failed are in the job summary of each `fast pass (N/16)`
+job, its log is the `fast-pass-log-N` artifact, and the full suite was not
+started. `executed-receipts` then reads the failed shards'
+`fast-pass-receipts-N` artifacts, so `ci-manifest.json` names the failing tests
+and is marked incomplete. To see every failure in one run instead,
+dispatch with the `full_after_fast_failure` input (`gh workflow run test.yml
+--ref <branch> -f full_after_fast_failure=true`). It is off by default and skips
+`fast-pass` altogether, so the lanes start as they always have; the gate still
+runs and reports success because the pass was deliberately skipped.
+
+**When a shard never reached its tests.** A checkout that stalls twice fails its
+shard, and because the lanes wait for all 16 shards, that one shard stops the
+whole run: it ends red with none of the eight lanes started. Re-run the failed
+jobs (`gh run rerun <run> --failed`): GitHub runs that shard again and then
+every job that depends on it, so the gate and the lanes start in the next
+attempt and the other 15 shards are not repeated.
+
+**Events.** The fast pass and its gate are a full-profile manual dispatch only.
+`pull_request` (the cheap tier), `push`, `merge_group`, `schedule` and the
+diagnostic dispatches (`native_only`, `race_hunt`, `stress_*`) schedule their
+lanes exactly as they do today, and the gate is skipped there, which their
+conditions accept. `scripts/ci-fast-pass.ts` and
+`test/scripts/ci-fast-pass.test.ts` cover the selection, the no-weights
+fallback, and that a failed or cancelled fast pass can never yield a green full
+run.
 
 ## Unit suite gate
 
@@ -441,15 +506,7 @@ inventory:
   that stage runs the selected tests locally; the lane carries below don't
   need it). gstack reads the profiles
   only from `origin/<base>`, so a branch cannot loosen them. gstack accepts
-  these keys from 1.91.377.0 on. The `rust-engine.yml/addon` profile uses the
-  same exact-tree contract (`rust-engine.yml`, `workflow_dispatch` and
-  `push`, all ten full-suite jobs required with no `skippable` bypass,
-  artifact `rust-engine-tree`) so exact-tree merge-train runs clear the
-  platform lane without weakening workflow or job verification. Clearing
-  `rust-engine.yml/addon` therefore requires a green `workflow_dispatch`
-  (`gh workflow run rust-engine.yml --ref <branch>`) or `push` run rather
-  than a `pull_request` run, and branches predating `rust-engine-tree` must
-  merge `master` before dispatching `rust-engine.yml`.
+  these keys from 1.91.377.0 on.
 
 <a id="ship-lanes"></a>
 ### /ship lanes and CI carry
@@ -496,7 +553,8 @@ To check a lane before /ship does, at the pushed head:
 
 `dependency-audit` blocks on pushes, schedules, manual runs and pull requests
 or merge-queue entries that change a dependency manifest or carry the
-`dependency-audit` label; on other pull requests a new upstream advisory is a
+`dependency-audit` label, and on every `release/*` pull request, where the job
+also runs the OSV scan; on other pull requests a new upstream advisory is a
 warning, so one published advisory cannot turn every open PR red at once.
 The red it produces lands on master instead, and is handled like any other:
 a push-to-master red opens the Test `master-red` issue, a scheduled red the
@@ -518,6 +576,17 @@ currently active (GHSA-fc5q-39xc-vjpf was withdrawn upstream on 2026-11-18).
 two minutes in December 2026. The Semgrep check starts from a one-commit checkout
 and fetches only its own branch's commits, without file contents
 (`--filter=blob:none`); git downloads the few files the scan compares.
+gitleaks takes every branch and tag without file contents, then downloads the
+contents of the commit range it scans in one request. A download that fails
+fails the job before the scan.
+
+A fetch from GitHub sometimes stops moving data. Every workflow that runs on
+the Ubicloud runners sets `GIT_HTTP_LOW_SPEED_LIMIT` and
+`GIT_HTTP_LOW_SPEED_TIME`, so git ends a fetch that stays under 1,000 bytes a
+second for 40 seconds, and `actions/checkout` tries again (three times in a
+step). If the whole step fails, the job waits a minute and checks out again
+into a new folder. The fetches after the checkout try twice.
+`test/scripts/checkout-stall-workflow.test.ts` holds every workflow to this.
 
 ## Crash robot ceilings
 
@@ -618,40 +687,6 @@ stays the unit `test` shards (median 13.9 minutes). A `merge_group` run uses
 the same profile and costs the same per run; the merge queue is inert, so it
 adds nothing today. If the added median PR wall time exceeds 15 minutes over
 a week, the agent on release duty records it on the CI health issue.
-
-## Rust addon required
-
-`.github/workflows/rust-addon-required.yml` runs on every pull request to master and every push to master on 4-vCPU
-Ubicloud runners: `rust-addon-prepare` (40-minute limit) restores or builds the Linux x64 addon once and uploads it
-as a run-scoped artifact with its SHA-256 alongside the frozen shard-weight table, `rust-addon-shard` fans the lane
-list across four parallel LPT-balanced shards (25-minute limit each) that verify both digests before running tests,
-and the required `rust-addon-required` aggregator (`ubicloud-standard-2-ubuntu-2404`, co-located on Ubicloud's
-cache backend so `rust-addon-prepare` hits saved addon and shard-weight caches) verifies a pairwise-disjoint 100%
-union across all four shards before saving the addon cache (and updated shard weights on master pushes). Unlike
-`rust-engine.yml` it has no path filter, so a head that does not touch the Rust engine still proves the addon builds
-and loads. It takes the Linux x64 addon `rust-engine.yml` saved for the same `rust/` tree, else the one it saved
-itself, else it builds with `bun run rust:build`. Then it runs, one Bun process per file, the files that load the
-addon and that no other workflow runs (the list is in the workflow's test step; the PostgreSQL files run against
-each shard's service container),
-every `test/engine-parity/*.test.ts` file with the Rust arm (`GBRAIN_TEST_RUST_ARM=1`), and the Rust arm of four
-parity files outside that directory that the unit suite runs without it. A build first deletes any addon the
-restored build directory holds, so only that build's output passes. A missing addon fails the job. Each file's
-Bun process writes a JUnit report, and `scripts/ci-rust-addon-lane-verdict.ts` passes the file only when the
-process exits 0 and its own report shows the file finished with no failure and at least one test run, so a summary
-printed by a nested Bun process never counts. Every count in the report must match the test results under it, so a
-counter with no result behind it, or a test outside the file, fails. An addon file must also show its addon tests
-ran: no test skipped and at least the file's test count run, or, for the two files that skip tests by engine kind,
-a run of both named addon tests on each engine and in each Postgres pool block, or, for `whoami-shared-owner-change`,
-a test run in its Rust block. `rust-engine-shadow`, where only one of 107 tests needs the addon, also names that test.
-A change that removes a test from an addon file lowers that count in the workflow. A parity file must prove its Rust arm ran: the harness's `[rust arm] <file>:` line with at
-least one case, or, for the four files outside the directory, a test run in the describe block that exists only on
-the Rust arm. `coverage.test.ts` opens no engine and needs no such proof. It is outside `cheap-tier` and `test-status`; the
-repository owner marks it required in branch protection. A new pull request head cancels the run for the old one;
-every push to master keeps its own run.
-
-Measured by hand on 2026-12-03 against master at `0dd1ac2958` on an 8-core machine: the test step's 79 files
-(16 lanes and 63 parity files) took 151 seconds with a 4-process pool, and a cold addon build took 3 minutes
-25 seconds. The four parity files added later took under 8 seconds each. In CI a head with an addon cache hit took 4 to 5 minutes; expect about 12 to 15 minutes on a cold build.
 
 ## Harness check
 

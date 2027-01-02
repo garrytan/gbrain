@@ -39,6 +39,13 @@ export const TRUST_TIER_LABELS: Readonly<Record<TrustTier, string>> = Object.fre
 /** Writers at or above this tier restamp a row on a content rewrite (CEO-12); lower writers can only lower it. */
 export const OWNER_TIER_FLOOR: TrustTier = 'operator_curated';
 
+/** SQL: a person confirmed the row (`gbrain trust confirm`), so no sync, edit or new read of the page it came from takes it away (#13276). Rows taken from their notes are `operator_curated` and don't count. */
+export const ownerHeldSql = (alias: string) => `COALESCE(${alias}.trust_tier, '') = 'user_confirmed'`;
+export const isOwnerHeld = (tier: string | null | undefined) => tier === 'user_confirmed';
+/** Which facts a new read of a page leaves alone: the confirmed ones, or only those of them that are private, when not everyone may read the page. */
+export type KeepFacts = 'confirmed' | 'confirmed_private';
+export const keptFactSql = (keep: KeepFacts, alias: string) => `(${ownerHeldSql(alias)}${keep === 'confirmed' ? '' : ` AND ${alias}.visibility <> 'world'`})`;
+
 export function isTrustTier(value: unknown): value is TrustTier {
   return typeof value === 'string' && Object.hasOwn(TRUST_TIER_RANK, value);
 }
@@ -140,6 +147,40 @@ export function contentOriginTier(value: unknown): TrustTier {
     `Pass content_origin as one of: ${CONTENT_ORIGINS.join(', ')} (tool_output for text that came from a web page, email, file or other tool).`);
 }
 
+/** The `content_origin` a stored row's `write_origin` names (a JSON string on some engines), or null. */
+export function storedContentOrigin(writeOrigin: unknown): ContentOrigin | null {
+  const stored = typeof writeOrigin === 'string' ? safeJson(writeOrigin) : writeOrigin;
+  const origin = (stored as { content_origin?: unknown } | null | undefined)?.content_origin;
+  return (CONTENT_ORIGINS as readonly unknown[]).includes(origin) ? origin as ContentOrigin : null;
+}
+
+/** An agent's own conclusion or a tool's text: what may not end anything the user said. */
+export const isGuessOrigin = (origin: unknown): boolean => origin === 'inferred' || origin === 'tool_output';
+
+/**
+ * A fact saved as `inferred` or `tool_output` never ends one that is `user_said` or names no origin: facts saved before
+ * agents were shown `content_origin` name none, and many of them are what the user said. Both stay active.
+ */
+export function guessKeepsFact(writerOrigin: unknown, targetWriteOrigin: unknown): boolean {
+  return isGuessOrigin(writerOrigin) && !isGuessOrigin(storedContentOrigin(targetWriteOrigin));
+}
+/**
+ * The same for one `remember`: two facts that only sound alike may both be true, so what the user may have said ends only
+ * when the save names it (`replaces`). A save of the same claim takes its place when the user says it, or when neither names an origin.
+ */
+export function saveKeepsFact(save: { origin: unknown; named: boolean; sameClaim: boolean }, targetWriteOrigin: unknown): boolean {
+  if (save.origin === 'user_said') return !save.named && !save.sameClaim && !isGuessOrigin(storedContentOrigin(targetWriteOrigin));
+  if (guessKeepsFact(save.origin, targetWriteOrigin)) return true;
+  const target = storedContentOrigin(targetWriteOrigin);
+  return !isGuessOrigin(save.origin) && !isGuessOrigin(target) && !save.named && !(save.sameClaim && target === null);
+}
+function safeJson(text: string): unknown { try { return JSON.parse(text); } catch { return null; } }
+/** `guessKeepsFact` in SQL for row `alias`, with the writer's origin read from the transaction's declared write origin. */
+export function guessKeepsFactSql(alias: string): string {
+  const guess = (expr: string) => `COALESCE(${expr} IN ('inferred', 'tool_output'), false)`;
+  return `(${guess(`NULLIF(current_setting('gbrain.write_origin', true), '')::jsonb->>'content_origin'`)} AND NOT ${guess(`${alias}.write_origin->>'content_origin'`)})`;
+}
+
 // ---------------------------------------------------------------------------
 // The effective tier of one write (ENG-18), and its origin record (CEO-1)
 // ---------------------------------------------------------------------------
@@ -158,6 +199,10 @@ export interface WriteOrigin {
   connector?: string;
   source_uri?: string;
   request_id?: string;
+  /** The write whose page row stated this fact, saved before it had a page (facts/adopt-stated-facts.ts). */
+  stated_by?: string;
+  /** The configured model that read the conversation (`extract-conversation-facts`), so its facts can be taken back by model. */
+  model?: string;
   /** #7656: an index-existing trust release whose preview showed and bound the cell fields it raised (doctor trust_release_unpreviewed_fields). */
   fields_previewed?: true;
   taint_inputs?: TaintInput[];

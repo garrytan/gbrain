@@ -23,12 +23,12 @@ import { checkBunRuntime, checkSelfUpgradeHealth, checkUpgradeErrors } from './u
 import { isMacOsVolumeCheckActive } from '../../../core/macos-removable-volume.ts';
 import { collectConfiguredLocalPaths } from '../../macos-removable-volume-host.ts';
 import type { Check } from '../../doctor.ts';
-import type { DoctorContext, DoctorEntry } from '../context.ts';
+import { entryChecks, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { checkError } from '../check-fix.ts';
 
 async function runBootstrapChecks(ctx: DoctorContext): Promise<Check[]> {
   const { engine, entryDeadlineAt } = ctx;
-  const checks: Check[] = [];
+  const checks: Check[] = entryChecks(ctx);
 
   // 2d. Agent-bootstrap health (plan B2/B4/ENG-4). Filesystem-first; the
   // one engine-dependent pairing check degrades gracefully when engine is
@@ -56,7 +56,7 @@ export const bootstrapChecksEntry: DoctorEntry = {
 
 async function runMemorableRelay(ctx: DoctorContext): Promise<Check[]> {
   const { engine, progress } = ctx;
-  const checks: Check[] = [];
+  const checks: Check[] = entryChecks(ctx);
 
   // 2e. Memorable relay health — engine-free, file-plane only, so it runs
   // unconditionally (survives --fast and every --scope). Gate off = one quiet
@@ -82,7 +82,7 @@ export const memorableRelayEntry: DoctorEntry = {
 
 async function runConnectors(ctx: DoctorContext): Promise<Check[]> {
   const { engine } = ctx;
-  const checks: Check[] = [];
+  const checks: Check[] = entryChecks(ctx);
 
   // 2f. Chat-connector health (D3.2): re-auth-needed / stalled-sync / drift.
   // Credential-gated + auto_sync-gated — emits a plain "ok" (no nag) on brains
@@ -117,7 +117,7 @@ export const connectorsEntry: DoctorEntry = {
 
 async function runMinionsMigration(ctx: DoctorContext): Promise<Check[]> {
   const { engine } = ctx;
-  const checks: Check[] = [];
+  const checks: Check[] = entryChecks(ctx);
 
   // 3. Half-migrated Minions detection (filesystem-only).
   // If completed.jsonl has any status:"partial" entry with no later

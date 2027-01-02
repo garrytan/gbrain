@@ -26,6 +26,7 @@
  */
 
 import type { HostSpecTarget } from '../../bootstrap/host-specs.ts';
+import { connectorRef, connectorRefArgs } from '../config-keys.ts';
 import { ConnectorRunLimitError, probeFailure } from '../client.ts';
 import type { ConnectorClient } from '../client.ts';
 import { readsGbrain, servesLibraryText } from '../../libraries/session-mark.ts';
@@ -71,7 +72,7 @@ const memoConversationOrg = new WeakMap<ConnectorClient, Map<string, string>>();
 const LIST_PAGE_LIMIT = 100;
 const MAX_LIST_PAGES = 500; // per org; never treat a truncated list as complete
 /** #7515: organizations listed per run; more makes the listing incomplete (partial run). */
-export const CLAUDE_MAX_ORGS = 10;
+export const CLAUDE_MAX_ORGS = 100;
 /** #7515: requests (list pages and conversation fetches) sent to one organization per run. */
 export const CLAUDE_MAX_REQUESTS_PER_ORG = 5_000;
 
@@ -310,14 +311,14 @@ export const claudeProvider: ChatHistoryProvider = {
 
   hidesToolResults: (conv) => hidesToolResults((conv as { chat_messages: MsgRow[] }).chat_messages),
 
-  sessionInstructions(): string {
+  sessionInstructions(account?: string): string {
     return [
       'Connect Claude with your browser session cookie:',
       '  1. Open https://claude.ai in a browser where you are logged in.',
       '  2. Open DevTools → Application → Cookies → claude.ai; copy the `sessionKey` value.',
-      '  3. Run: gbrain connectors auth claude --cookie -   (paste `sessionKey=<value>`, then Ctrl-D)',
+      `  3. Run: gbrain connectors auth ${connectorRefArgs(connectorRef('claude', account)).join(' ')} --cookie -   (paste \`sessionKey=<value>\`, then Ctrl-D)`,
       '',
-      'Your cookie is stored only on this machine at ~/.gbrain/connectors/claude.json (0600)',
+      'Your cookie is stored only on this machine, in ~/.gbrain, and encrypted once encryption is set up',
       'and is sent only to claude.ai. If a sync is blocked, use the official export',
       '(Settings → Privacy → Export data) and `gbrain transcripts ingest conversations.json`.',
     ].join('\n');

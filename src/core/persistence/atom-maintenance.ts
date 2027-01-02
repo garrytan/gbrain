@@ -41,6 +41,7 @@ import {
   preserveAtomMarkdownMetadata, readTranscriptGenerationOwnership, resolveHeldRequestedVisibility,
   supersedeWithdrawnLabelsOnlyProposal,
 } from './atom-preservation.ts';
+import { rowIdOfText } from '../engine-sql/text-row-id.ts';
 
 export interface AtomOrigin {
   kind: 'page' | 'transcript';
@@ -1485,7 +1486,7 @@ export async function listHeldManagedAtoms(engine: BrainEngine, sourceIds?: stri
       WHERE h.op='managed-atoms' AND h.completed_keys->0->>'held'='true'
         AND ($1::text[] IS NULL OR s.id=ANY($1::text[])) AND s.config->>'role' IS DISTINCT FROM $2
         AND (h.completed_keys->0->>'kind'<>'page' OR EXISTS (SELECT 1 FROM pages p WHERE p.source_id=s.id
-          AND p.id::text=h.completed_keys->0->>'pageId' AND p.content_hash=h.completed_keys->0->>'contentHash' AND p.deleted_at IS NULL))
+          AND p.id=${rowIdOfText("h.completed_keys->0->>'pageId'")} AND p.content_hash=h.completed_keys->0->>'contentHash' AND p.deleted_at IS NULL))
         AND NOT EXISTS (SELECT 1 FROM op_checkpoints ac WHERE ac.op='managed-atoms' AND ac.completed_keys->0->>'failure' IS NULL
           AND ac.completed_keys->0->>'sourceId'=s.id AND ac.completed_keys->0->>'incarnation'=s.incarnation::text
           AND ac.completed_keys->0->>'kind'=h.completed_keys->0->>'kind'

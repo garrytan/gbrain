@@ -7,7 +7,7 @@
  *    readEntityOpenLoops' card read (open loops whose counterparty page is the card's source and slug, newest first,
  *    at most the limit; an email that equals the slug does not count); and closeOpenLoop's open-only, source-scoped
  *    close return the same observable result on every engine arm (PGLite
- *    always; Postgres with DATABASE_URL; the Rust arm with GBRAIN_TEST_RUST_ARM=1).
+ *    always; Postgres with DATABASE_URL).
  *  - Regression: an engine that reopens a loop the owner closed on a re-render with no newer activity, reopens a
  *    muted loop for the same counterparty, overwrites the thread or detector, drops the counterparty source when a
  *    later write names no slug, reuses ids, or orders ties differently: `gbrain loops done` would silently revert, or

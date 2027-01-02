@@ -39,7 +39,7 @@ import { isPhysicalRootMetadata } from '../../../core/persistence/root-metadata.
 import { isManagedFilesystemPath } from '../../../core/persistence/filesystem-guard.ts';
 import { existingLocalHostId } from '../../../core/persistence/identity.ts';
 import { gitDurabilityPolicy } from '../../../core/persistence/git-durability-policy.ts';
-import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
+import { connectedEngine, entryChecks, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { doctorVerify } from '../check-fix.ts';
 import { readPorcelain, readSkipWorktreeDirty, readUnpushedCommits, type CheckoutCommit, type CheckoutPorcelain } from '../../../core/persistence/checkout-state.ts';
 import { getLastPushOutcome } from '../../../core/brain-repo-durability.ts';
@@ -397,7 +397,7 @@ export async function gitConvergenceCheck(engine: BrainEngine, now = Date.now())
     if (!report.branch || report.mirror_read_only) continue;
     const outcome = getLastPushOutcome(report.branch, report.root);
     if (outcome.status !== 'needs_attention') continue;
-    if (outcome.source !== 'integrate_conflict') {
+    if (outcome.source !== 'integrate_conflict' && outcome.source !== 'upstream_rewritten') {
       if (report.managed) continue;
       const atMs = outcome.at ? Date.parse(outcome.at) : NaN;
       if (Number.isFinite(atMs) && (now - atMs < -60_000 || now - atMs > PUSH_LOG_RECENCY_MS)) continue;
@@ -561,7 +561,7 @@ export async function trackedOwnershipMarkerCheck(engine: BrainEngine): Promise<
 }
 
 async function runGitConvergence(ctx: DoctorContext): Promise<Check[]> {
-  const checks: Check[] = [];
+  const checks: Check[] = entryChecks(ctx);
   const engine = connectedEngine(ctx);
   ctx.progress.heartbeat('git_convergence');
   const check = await gitConvergenceCheck(engine);

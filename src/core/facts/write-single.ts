@@ -37,10 +37,11 @@
  * FactsBackstopCtx (whose `source` union is pipeline-internal).
  */
 
+import { anyEmbedSkippedByOwner } from '../embed-skip.ts';
 import type { BrainEngine, FactInsertStatus, NewFact } from '../engine.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { recordTaintEdges } from '../trust/taint.ts';
-import type { TaintInput, WriteTrust } from '../trust/tier.ts';
+import { compareTrust, guessKeepsFact, storedTrustTier, type TaintInput, type WriteTrust } from '../trust/tier.ts';
 import { recordFlaggedRow, type GatedRowDecision } from '../write-gate-store.ts';
 import { isConnectorPage } from './connector-pages.ts';
 import { supersededValidUntil } from './supersede-interval.ts';
@@ -70,7 +71,7 @@ export interface SingleFactInput {
   /** Free-text attribution, stored verbatim as the fact's `source`. */
   provenance: string;
   kind?: NewFact['kind'];
-  /** Free-form entity ref; canonicalized via resolveEntitySlugWithSource. */
+  /** Free-form entity ref; canonicalized via resolveEntityForSave. */
   entity?: string | null;
   /** Facts-layer default 'private'; the remember VERB passes 'world' [F2]. */
   visibility?: 'private' | 'world';
@@ -79,6 +80,11 @@ export interface SingleFactInput {
   confidence?: number;
   /** #5575 I2: a deriver's taint (e.g. loops extraction from an email page); the new row gets its tier and input edges. */
   derivation?: { trust: WriteTrust; inputs: readonly TaintInput[] };
+  /**
+   * #13216: a fact gbrain read by itself, such as a promise in an email. It ends no close fact as its older version, whatever
+   * `facts.dedup_veto` says, except `updates`: the fact an earlier read of the same sentence saved.
+   */
+  extracted?: { updates: number | null };
   /** #5575 B3: the caller's write-gate decision (an `insert`); a flag records its receipt on the new row. */
   gate?: GatedRowDecision;
   /**
@@ -107,9 +113,9 @@ export async function writeSingleFact(
   const { managedPersistenceEnabled } = await import('../persistence/ownership.ts');
   const managed = await managedPersistenceEnabled(engine);
 
-  const { resolveEntitySlugWithSource } = await import('../entities/resolve.ts');
+  const { resolveEntityForSave } = await import('../entities/name-key.ts');
   const { refuseRuleFactTarget } = await import('../rules/admission.ts');
-  const { decideSingleFact } = await import('./single-prepare.ts');
+  const { decideSingleFact, extractedDecision } = await import('./single-prepare.ts');
   const { resolveExcludePrivatePages } = await import('../search/private-visibility.ts');
   const { writeFactsToFence, lookupSourceLocalPath } = await import('./fence-write.ts');
   const { isAvailable, embedOne, getEmbeddingModel } = await import('../ai/gateway.ts');
@@ -119,13 +125,13 @@ export async function writeSingleFact(
   const visibility = input.visibility ?? 'private';
   const validUntil = input.validUntil ?? null;
   // #4755: normalize null-like entity refs to ABSENT before resolution so
-  // the `resolved?.slug ?? entityRef` fallback can never adopt "null" as a
-  // slug. Applied here (not only at the verb boundary) so every
+  // "null" is never a slug, and GST-7207: a name with no key of its own saves
+  // the fact with no entity. Applied here (not only at the verb boundary) so every
   // writeSingleFact caller (google/loops-extract, future verbs) gets the
   // same guard.
   const entityRef = isNullLikeEntity(input.entity) ? null : input.entity!.trim();
   const resolved = entityRef
-    ? await resolveEntitySlugWithSource(engine, sourceId, entityRef)
+    ? await resolveEntityForSave(engine, sourceId, entityRef)
     : null;
   refuseRuleFactTarget(entityRef, resolved?.slug);
   // #5504: a slug the resolver invented is not an entity. Unmanaged writes
@@ -133,18 +139,20 @@ export async function writeSingleFact(
   // it database-only as attribution. Decided before the dedup lookup so the
   // exact check keys on the entity the row will carry.
   const fallbackResolution = resolved?.source === 'fallback_slugify';
-  const resolvedSlug = !entityRef ? null : fallbackResolution && !managed ? null : (resolved?.slug ?? entityRef);
+  const resolvedSlug = !resolved || fallbackResolution && !managed ? null : resolved.slug;
   // #4108: provenance for the fence writer's stub guard. Null when the
   // resolver returned nothing (fail-closed — no live page was verified).
   const resolutionSource = resolved?.source ?? null;
 
   const { isFactWithdrawn } = await import('./withdrawal.ts');
   // Its callers are automatic, so a claim forgotten or purged at any visibility stays out.
-  if (await isFactWithdrawn(engine, sourceId, null, factText, resolvedSlug)) {
+  const refuseWithdrawn = async () => {
+    if (!await isFactWithdrawn(engine, sourceId, null, factText, resolvedSlug)) return;
     const { factWithdrawnRefusal } = await import('./single-prepare.ts');
     throw await factWithdrawnRefusal(engine, sourceId, { fact: factText, kind, visibility, entity_slug: resolvedSlug },
       { excludePrivate: await resolveExcludePrivatePages(engine, input.remote), remote: input.remote !== false });
-  }
+  };
+  await refuseWithdrawn();
 
   // Embedding (NOT an LLM call): powers dedup + downstream recall. Fail-soft —
   // a missing/failing provider degrades dedup, never the write.
@@ -152,7 +160,7 @@ export async function writeSingleFact(
   let embeddingModel: string | null = null;
   let degradedDedup = false;
   const { factEmbeddingDisabled } = await import('../embedding-disabled.ts');
-  if (!await factEmbeddingDisabled(engine) && isAvailable('embedding')) {
+  if (!await factEmbeddingDisabled(engine) && isAvailable('embedding') && !await anyEmbedSkippedByOwner(engine, sourceId, [resolvedSlug])) {
     try {
       embeddingModel = getEmbeddingModel();
       embedding = await embedOne(factText, { embeddingModel, inputType: 'document' });
@@ -171,7 +179,9 @@ export async function writeSingleFact(
     const { publishManagedEntityFacts } = await import('./managed-fact-write.ts');
     const written = await publishManagedEntityFacts(engine, sourceId, resolvedSlug, [{ fact: factText, kind, notability: 'medium',
       source: input.provenance, visibility, confidence: input.confidence ?? 1.0, validFrom: null, validUntil,
-      embedding, embedding_model: embeddingModel, sessionId: input.sessionId ?? null }], { supersede: true, attributeFallback: true, requestedAt: new Date(), derivation: input.derivation });
+      embedding, embedding_model: embeddingModel, sessionId: input.sessionId ?? null }], { supersede: !input.extracted, ...(input.extracted ? { extracted: input.extracted } : {}), attributeFallback: true, entityIsKey: fallbackResolution, requestedAt: new Date(), derivation: input.derivation });
+    // #14145: a claim forgotten while its refused request was made again is skipped there, so no fact has it.
+    if (written.ids[0] === undefined) await refuseWithdrawn();
     const [stored] = await engine.executeRaw<{ entity_slug: string | null }>('SELECT entity_slug FROM facts WHERE id=$1', [written.ids[0]]);
     return { id: written.ids[0], status: written.superseded ? 'superseded' : written.inserted ? 'inserted' : 'duplicate', entity_slug: stored?.entity_slug ?? null,
       valid_until: validUntil, degraded_dedup: degradedDedup };
@@ -180,12 +190,13 @@ export async function writeSingleFact(
   // Dedup + supersession decision (#5152): the same SQL-first decision the
   // managed path and the backstop use. Exact fingerprint first (NULL-entity
   // aware), then cosine when an embedding exists; a cosine match of the same
-  // kind is an update (X1), a different kind a duplicate. A private-sourced
+  // kind is an update (X1), a different kind a duplicate; an extracted fact
+  // updates only `extracted.updates`. A private-sourced
   // candidate is visible only to a trusted local caller.
   let supersedeId: number | null = null;
   const excludePrivate = await resolveExcludePrivatePages(engine, input.remote);
   const decision = await decideSingleFact(engine, sourceId, { fact: factText, kind, visibility, entity_slug: resolvedSlug },
-    embedding, embeddingModel, input.provenance, { excludePrivate });
+    embedding, embeddingModel, input.provenance, { excludePrivate, ...(input.extracted ? extractedDecision(input.extracted) : {}) });
   if (decision.status === 'duplicate') {
     return {
       id: decision.candidate!.id,
@@ -195,7 +206,17 @@ export async function writeSingleFact(
       degraded_dedup: degradedDedup,
     };
   }
-  if (decision.status === 'superseded') supersedeId = decision.candidate!.id;
+  // As for remember: a fact taken from less trusted text ends no more trusted one, and a guess ends nothing the user said.
+  const kept = decision.status === 'superseded' && input.derivation !== undefined
+    && (compareTrust(input.derivation.trust.tier, storedTrustTier(decision.candidate!.trust_tier)) < 0
+      || guessKeepsFact(input.derivation.trust.origin?.content_origin, decision.candidate!.write_origin));
+  if (decision.status === 'superseded' && !kept) supersedeId = decision.candidate!.id;
+  const contest = async (id: number | undefined): Promise<void> => {
+    if (!kept || id === undefined) return;
+    const { recordContestedFact } = await import('../trust/supersede-handlers.ts');
+    await recordContestedFact(engine, { sourceId, oldId: Number(decision.candidate!.id), oldTier: storedTrustTier(decision.candidate!.trust_tier),
+      newId: Number(id), newTier: input.derivation!.trust.tier, guard: 'derived_fact' });
+  };
 
   const newFact: NewFact = {
     fact: factText,
@@ -263,6 +284,7 @@ export async function writeSingleFact(
           degraded_dedup: degradedDedup,
         };
       }
+      await contest(newId);
       return {
         id: newId,
         status: 'inserted',
@@ -290,6 +312,7 @@ export async function writeSingleFact(
   }, input.derivation?.trust);
 
   if (strikeId !== null && await expireSuperseded(engine, strikeId, inserted.id)) supersedeId = strikeId;
+  if (inserted.status !== 'duplicate') await contest(inserted.id);
 
   return {
     id: inserted.id,

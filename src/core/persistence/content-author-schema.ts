@@ -25,6 +25,7 @@
  * Columns and trigger come from migration v342, the backfill of existing pages from v343 (its own transaction, so the
  * DDL's lock is released before the scan).
  */
+import { createHash } from 'node:crypto';
 import { HASH_EPHEMERAL_FRONTMATTER_KEYS } from '../utils.ts';
 
 /** Provenance of the local importers whose pages carry speaker and transcript-layout trust. */
@@ -32,6 +33,12 @@ export const TRUSTED_IMPORTER_VIAS: readonly string[] = ['cli:transcripts-ingest
 /** Connector source kinds whose sync is a trusted importer; a connector write declares `connector:<connector>`. */
 export const CONNECTOR_AUTHOR_KINDS: readonly string[] = ['google', 'imessage', 'meetings'];
 export const CONNECTOR_AUTHOR_PREFIX = 'connector:';
+/**
+ * Author of a page a connector rendered with somebody's notes in their own section (google/own-text.ts): its messages and
+ * header are the connector's, so the speaker marker counts, but the page is not all the connector's text. Not set with a timeline, which no connector renders and
+ * readers take as messages.
+ */
+export const CONNECTOR_NOTES_AUTHOR_PREFIX = 'connector-notes:';
 /**
  * Author of a note that `gbrain import` converted from a document; only such a note is replaced when its document is
  * imported again.
@@ -181,3 +188,10 @@ export async function verifiedContentAuthor(exec: { executeRaw: <T>(sql: string,
     `SELECT CASE WHEN content_author_hash = content_hash AND knowledge_revision::text = $2 THEN content_author END AS author FROM pages WHERE id = $1`, [Number(pageId), revision]);
   return row?.author ?? null;
 }
+
+/**
+ * #13355: fingerprint of the text a gbrain writer left on a page, blind to spacing. The writer keeps it with the page and
+ * passes only the text it owns: the content author is cleared by any new text, also by a fact row gbrain added itself,
+ * while this one changes only when somebody edited the writer's own words.
+ */
+export const writtenTextHash = (text: string): string => createHash('sha256').update(text.replace(/\s+/g, ' ').trim()).digest('hex').slice(0, 16);

@@ -20,13 +20,13 @@
  *     (sanitize.ts) rather than pasted raw;
  *   - `Current Date: {question_date}` matches the official prompt and is
  *     emitted only when the dataset row carries `question_date`;
- *   - max output tokens 1024 for notes (512 for the prior direct protocol;
- *     official: 500). The budget and mode are explicit receipt pins.
+ *   - max output tokens 1024 for notes, 4096 when the reader always thinks
+ *     (512 for the prior direct protocol; official: 500). The budget and mode are explicit receipt pins.
  */
 
 import type Anthropic from '@anthropic-ai/sdk';
 import type { ThinkLLMClient } from '../../core/think/index.ts';
-import type { ChatResult } from '../../core/ai/gateway.ts';
+import { isThinkingModel, type ChatResult } from '../../core/ai/gateway.ts';
 import type { SearchResult } from '../../core/types.ts';
 import { renderRetrievedSessionsBlock } from './sanitize.ts';
 import { rawSessionId, type SlugToRawMap } from './metrics.ts';
@@ -36,6 +36,7 @@ import { sha256Hex, stableStringify } from './run-config.ts';
 export { rawSessionId } from './metrics.ts';
 
 export const READER_MAX_TOKENS = 512;
+export const READER_THINKING_MAX_TOKENS = 4096;
 /**
  * Per-session character bound for the reader's <chat_session> blocks. The
  * sanitizer's 4000-char default (built for the claim extractor) silently cut
@@ -87,6 +88,11 @@ export function resolveReaderConfig(input: { mode?: string; maxTokens?: number }
     promptVersion: mode === 'notes' ? READER_NOTES_PROMPT_VERSION : READER_PROMPT_VERSION,
     promptSha: sha256Hex(system),
   };
+}
+
+/** Notes from a reader that always thinks need more than the notes default, or the answer is cut off (`reader_max_tokens`). Direct mode keeps its cap. */
+export function withThinkingRoom(config: ReaderConfig, model: string): ReaderConfig {
+  return config.mode === 'notes' && isThinkingModel(model) ? { ...config, maxTokens: Math.max(config.maxTokens, READER_THINKING_MAX_TOKENS) } : config;
 }
 
 export function readerConfigHash(config: ReaderConfig, model: string): string {

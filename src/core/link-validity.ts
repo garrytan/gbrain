@@ -18,7 +18,7 @@
  * Pure module except the SQL fragment builders; no engine imports.
  */
 import type { PageReadScope } from './types.ts';
-import { currentCallerAccess, privatePagesFilterForCaller, remoteReadFloorSql, withoutCallerAccess } from './search/private-visibility.ts';
+import { closedLinkFilterForCaller, currentCallerAccess, privatePagesFilterForCaller, remoteReadFloorSql, withoutCallerAccess } from './search/private-visibility.ts';
 
 export type RelationSemantics = 'state' | 'event' | 'reference';
 export type TransitionKind = 'start' | 'end';
@@ -638,7 +638,7 @@ export function temporalRelationshipFilterSql(
       FROM links ca
       JOIN pages caf ON caf.id = ca.from_page_id AND caf.deleted_at IS NULL
       JOIN pages cao ON cao.id = COALESCE(ca.origin_page_id, ca.from_page_id)
-      WHERE ${relMatch('ca')} AND cao.deleted_at IS NULL AND cao.source_id = caf.source_id${priv('cao')}
+      WHERE ${relMatch('ca')} AND cao.deleted_at IS NULL AND cao.source_id = caf.source_id${priv('cao')}${opts.excludePrivate ? ` AND ${closedLinkFilterForCaller('ca')}` : ''}
     ),
     sem AS MATERIALIZED (SELECT ${effectiveSemanticsSql} AS kind),
     all_t AS MATERIALIZED (

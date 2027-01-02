@@ -34,11 +34,12 @@ import { connectorAccountChanged } from '../persistence/connector-errors.ts';
 import { sameConnectorAccount, type ConnectorAccount } from '../persistence/connector-state.ts';
 import { ConnectorHoldSession, connectorHoldsResult } from '../connectors/connector-hold-session.ts';
 import { connectorAccountPinKey, connectorDbCursorKey, readConnectorDbCursor, writeConnectorDbCursor } from '../connectors/db-cursor.ts';
-import { resolveApiToken } from '../connectors/credentials.ts';
+import { connectorSignInWorked, resolveApiToken, takeOverSignIn } from '../connectors/credentials.ts';
 import { connectorRender } from '../connectors/connector-text.ts';
+import { pagesNamingItem } from '../connectors/owner-labels.ts';
 import { ConnectorAccessDeniedError, ConnectorAuthError, ConnectorRateLimitedError } from '../connectors/client.ts';
 import {
-  afterConnectorPublish, closeCoverageWindow, connectorDryRunResult, deleteConnectorPage, openCoverageWindow, publishConnectorPage, recordRateLimit, runScoped,
+  afterConnectorPublish, afterStoppedConnectorRun, closeCoverageWindow, connectorDryRunResult, connectorOwedFacts, deleteConnectorPage, openCoverageWindow, publishConnectorPage, recordRateLimit, runScoped,
   type ConnectorPublishCtx, type PublishSummary,
 } from '../connectors/api-source.ts';
 import { VERSION } from '../../version.ts';
@@ -88,12 +89,12 @@ export function meetingsConnectorAccount(cfg: Pick<MeetingsSourceConfig, 'provid
   return { kind: 'meetings', provider: cfg.provider, userId: account.userId, email: account.email };
 }
 
-export function meetingsAuthRequired(sourceId: string, cfg: Pick<MeetingsSourceConfig, 'provider' | 'tokenEnv'>, detail?: string): OperationError {
-  const where = cfg.tokenEnv ? `the environment variable ${cfg.tokenEnv} (the source's --token-env)` : `${'GBRAIN_CONNECTOR_' + cfg.provider.toUpperCase() + '_TOKEN'} or ~/.gbrain/connectors/${cfg.provider}.json`;
+export function meetingsAuthRequired(sourceId: string, cfg: Pick<MeetingsSourceConfig, 'provider' | 'tokenEnv' | 'account'>, detail?: string): OperationError {
+  const where = cfg.tokenEnv ? `the environment variable ${cfg.tokenEnv} (the source's --token-env)` : cfg.account ? `the saved sign-in ${cfg.account} (the source's --account)` : `${'GBRAIN_CONNECTOR_' + cfg.provider.toUpperCase() + '_TOKEN'} or ~/.gbrain/connectors/${cfg.provider}.json`;
   const error = new OperationError('connector_auth_required',
     `Meetings source ${sourceId} has no working ${cfg.provider} API key${detail ? ` (${detail})` : ''}. Nothing was imported.`,
     cfg.tokenEnv ? `Set ${cfg.tokenEnv} to a valid ${cfg.provider} API key in the environment that runs the sync, then run: gbrain sync --source ${sourceId}`
-      : `Ask the user for their ${cfg.provider} API key and save it on stdin: gbrain connectors auth ${cfg.provider} --token - ; then run: gbrain sync --source ${sourceId}. The key was read from ${where}.`,
+      : `Ask the user for their ${cfg.provider} API key and save it on stdin: gbrain connectors auth ${cfg.provider}${cfg.account ? ` --account ${cfg.account}` : ''} --token - ; then run: gbrain sync --source ${sourceId}. The key was read from ${where}.`,
     'docs/guides/meeting-and-slack-sources.md#connector_auth_required');
   return error;
 }
@@ -126,7 +127,8 @@ async function runMeetingsSyncInner(engine: BrainEngine, sourceId: string, cfg: 
   const runId = randomUUID();
   let provider = deps.provider;
   if (!provider) {
-    const key = resolveApiToken(cfg.provider, cfg.tokenEnv);
+    await takeOverSignIn(cfg.provider);
+    const key = resolveApiToken(cfg.provider, cfg.tokenEnv, cfg.account);
     if (!key) throw meetingsAuthRequired(sourceId, cfg);
     provider = meetingProvider(cfg.provider, { token: key.token, userAgent: `gbrain/${VERSION} (+https://github.com/garrytan/gbrain)`, now });
   }
@@ -136,6 +138,7 @@ async function runMeetingsSyncInner(engine: BrainEngine, sourceId: string, cfg: 
     if (e instanceof ConnectorRateLimitedError && e.retryAt) await recordRateLimit(engine, sourceId, e.retryAt);
     throw translate(sourceId, cfg, e);
   }
+  if (!deps.provider) await connectorSignInWorked(cfg.provider, cfg.account);
   const resolved = meetingsConnectorAccount(cfg, account);
 
   const [source] = await engine.executeRaw<{ incarnation: string; local_path: string | null; config: Record<string, unknown> }>(
@@ -168,7 +171,8 @@ async function runMeetingsSyncInner(engine: BrainEngine, sourceId: string, cfg: 
       counts: { added: summary.added, modified: summary.modified, deleted: summary.deleted, deferred: summary.deferred, facts_retired: summary.factsRetired, failed: summary.failedFiles } } : undefined);
   };
 
-  const ctx: PublishCtx = { engine, sourceId, cfg, managed, account, summary, now, label: 'Meetings', tag: 'meetings', record: cfg.record, dir: cfg.dir };
+  const ctx: PublishCtx = { engine, sourceId, cfg, managed, account, summary, now, label: 'Meetings', tag: 'meetings', record: cfg.record, dir: cfg.dir,
+    owed: await connectorOwedFacts(engine, sourceId, managed, opts) };
   const handle = async (key: string, work: () => Promise<void>, slug: string | null): Promise<boolean> => {
     try { await work(); holds.succeed(key); return true; } catch (error) {
       if (runScoped(error)) throw error;
@@ -229,7 +233,7 @@ async function runMeetingsSyncInner(engine: BrainEngine, sourceId: string, cfg: 
         if (entry.started_at < window.from || entry.started_at >= window.to || listed.stubs.has(id) || state.pending[id]) continue;
         await handle(id, async () => {
           if (await provider!.fetchMeeting(id, { transcript: false, signal })) return;
-          await deleteMeeting(ctx, id, entry.path);
+          await deleteMeeting(ctx, id);
           delete state.seen[id];
           holds.drop(id);
         }, null);
@@ -257,6 +261,7 @@ async function runMeetingsSyncInner(engine: BrainEngine, sourceId: string, cfg: 
     if (error instanceof ConnectorRateLimitedError && error.retryAt) await recordRateLimit(engine, sourceId, error.retryAt);
     if (runScoped(error) && !(error as { name?: string }).name?.startsWith('Lock')) {
       try { state.item_holds = holds.holds.finish().state; await save(false); } catch { /* the original error is what the caller sees */ }
+      await afterStoppedConnectorRun(ctx, opts);
     }
     throw translate(sourceId, cfg, error);
   }
@@ -297,9 +302,9 @@ interface PublishCtx extends ConnectorPublishCtx {
   cfg: MeetingsSourceConfig; account: MeetingAccount; summary: Summary; now: () => number;
 }
 
+/** The path of the live page this source made for the meeting, not of somebody's own page that names it. */
 async function existingPath(engine: BrainEngine, sourceId: string, meetingId: string): Promise<string | null> {
-  const [row] = await engine.executeRaw<{ slug: string; source_path: string | null }>(
-    `SELECT slug,source_path FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND frontmatter->>'meeting_id'=$2 ORDER BY id LIMIT 1`, [sourceId, meetingId]);
+  const row = (await pagesNamingItem(engine, sourceId, 'meeting_id', meetingId)).find(page => page.own && page.live);
   return row ? row.source_path ?? `${row.slug}.md` : null;
 }
 
@@ -314,8 +319,9 @@ export async function publishMeeting(ctx: PublishCtx, record: MeetingRecord): Pr
   });
 }
 
-async function deleteMeeting(ctx: PublishCtx, meetingId: string, relPath: string): Promise<void> {
-  await deleteConnectorPage(ctx, relPath, `meetings(${ctx.sourceId}): ${meetingId} deleted upstream`, 'the meeting was deleted upstream');
+async function deleteMeeting(ctx: PublishCtx, meetingId: string): Promise<void> {
+  const relPath = await existingPath(ctx.engine, ctx.sourceId, meetingId);
+  if (relPath) await deleteConnectorPage(ctx, relPath, `meetings(${ctx.sourceId}): ${meetingId} deleted upstream`, 'the meeting was deleted upstream');
 }
 
 /** Facts and embeddings for the pages this run published (the connector path has no sync finalize). */

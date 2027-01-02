@@ -1,7 +1,7 @@
 ---
 name: academic-verify
 version: 0.1.0
-description: Verify a research claim or academic citation by tracing it through publication → methodology → raw data → independent replication. Routes through perplexity-research for the actual web lookup, then formats results as a citation-checked brain page. Use when a book/article/conversation cites a study and you want to confirm the claim is real, replicated, and accurately characterized.
+description: 'Check whether a study or citation is real: trace it to the paper, its method, its data and any replication, and save a cited page. Use when a book, article or conversation leans on a study.'
 triggers:
   - "verify this academic claim"
   - "check this study"
@@ -16,6 +16,8 @@ writes_to:
 audience: owner
 when_to_use: "Use when the user asks: \"verify this academic claim\", \"check this study\", \"academic verify\", \"validate citation\", \"is this study real\"."
 ---
+
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
 
 # academic-verify — Trace Claims to Source Data
 
@@ -223,7 +225,8 @@ page can trigger paid fact extraction unless `facts.extraction_enabled` is
 - **MCP path:** check existing revision with `get_page("concepts/<claim-slug>")`.
   Call `put_page` with `expected_revision` and a fresh UUID `request_id`.
   (Note: `content_origin` is `fullSurfaceOnly` — omit it on starter MCP
-  surfaces or widen via `request_tools({ surface: "full" })` first.)
+  surfaces or widen via `request_tools({ surface: "full", tools: ["put_page"] })`
+  first.)
   On `revision_conflict`, re-read the page, merge, and generate a **NEW**
   `request_id` UUID before retrying once (reusing the same `request_id` with
   new arguments throws `idempotency_conflict`).

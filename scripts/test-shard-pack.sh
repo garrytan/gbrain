@@ -3,6 +3,10 @@
 #
 # Usage: scripts/test-shard-pack.sh <total-shards> <shard-index>...
 #
+# GBRAIN_SHARD_PACK_FAST_PASS=1 runs the fast pass (scripts/test-shard.sh
+# --fast-pass) instead of the whole partition: the files whose mined weight is
+# under 2 s (docs/ci-event-parity.md#fast-pass-first).
+#
 # test.yml's `test` job runs UNIT_SHARDS_PER_JOB (scripts/sharding.ts) of the
 # UNIT_SHARDS shards on one 4-vCPU runner: a shard is one bun process that
 # keeps 1.1-1.5 cores busy, so a lone shard leaves most of the runner idle.
@@ -43,6 +47,17 @@ if [ -z "$WEIGHTS_DIR" ] && [ -d "$GBRAIN_SHARD_PACK_DIR/weights" ]; then
   WEIGHTS_DIR="$GBRAIN_SHARD_PACK_DIR/weights"
 fi
 
+FAST_PASS="${GBRAIN_SHARD_PACK_FAST_PASS:-0}"
+unset GBRAIN_SHARD_PACK_FAST_PASS # Never inherited by the tests a shard runs.
+PACK_MODE=()
+JOB_NAME="test"
+SHARD_NAME="unit shard"
+if [ "$FAST_PASS" = "1" ]; then
+  PACK_MODE=(--fast-pass)
+  JOB_NAME="fast pass"
+  SHARD_NAME="fast pass shard"
+fi
+
 for s in "$@"; do
   dir="$GBRAIN_SHARD_PACK_DIR/$s"
   mkdir -p "$dir"
@@ -50,8 +65,8 @@ for s in "$@"; do
   (
     rc=0
     COVERAGE_DIR="$dir/coverage" GBRAIN_TEST_RECEIPT_DIR="$dir/receipts" GBRAIN_SHARD_WEIGHTS_DIR="$WEIGHTS_DIR" \
-      bun scripts/capture-test-log.ts --job "test ($s)" --out "$dir/unit.log" -- \
-      bash scripts/test-shard.sh "$s" "$total" > "$dir/console.txt" 2>&1 || rc=$?
+      bun scripts/capture-test-log.ts --job "$JOB_NAME ($s)" --out "$dir/unit.log" -- \
+      bash scripts/test-shard.sh ${PACK_MODE[@]+"${PACK_MODE[@]}"} "$s" "$total" > "$dir/console.txt" 2>&1 || rc=$?
     echo "$rc" > "$dir/exit"
   ) &
 done
@@ -67,11 +82,15 @@ while [ "${#pending[@]}" -gt 0 ]; do
       continue
     fi
     rc=$(cat "$dir/exit")
-    echo "=== unit shard $s/$total exited $rc ==="
+    echo "=== $SHARD_NAME $s/$total exited $rc ==="
     cat "$dir/console.txt"
-    echo "=== end of unit shard $s/$total ==="
+    echo "=== end of $SHARD_NAME $s/$total ==="
     if [ "$rc" -ne 0 ]; then
-      echo "::error title=unit shard $s/$total failed::exit $rc; reproduce with: bash scripts/test-shard.sh $s $total (full log: artifact timings-unit-$s)"
+      if [ "$FAST_PASS" = "1" ]; then
+        echo "::error title=fast pass shard $s/$total failed::exit $rc; this job's summary names each failing test and the command that runs it alone (full log: artifact fast-pass-log-$s)"
+      else
+        echo "::error title=unit shard $s/$total failed::exit $rc; reproduce with: bash scripts/test-shard.sh $s $total (full log: artifact timings-unit-$s)"
+      fi
       [ "$status" -ne 0 ] || status="$rc"
     fi
   done

@@ -12,8 +12,10 @@ import { getOrCreateAdminCsrfForSession } from '../src/commands/serve-http-admin
 import { mountMessageConnections } from '../src/commands/serve-http-message-connections.ts';
 import { MessageCollectors } from '../src/core/messages/collectors.ts';
 import { noteStart } from '../src/core/messages/gap.ts';
-import { openQueue } from '../src/core/messages/queue.ts';
+import { messagesDir, openQueue as openQueueFile, type MessageQueue } from '../src/core/messages/queue.ts';
 import { finishRun, startRun, turnOn } from '../src/core/messages/status.ts';
+import { MemoryCollectorStore } from '../src/core/connectors/saving-memory.ts';
+import { message as made, sourcesMade } from './helpers/message-brain.ts';
 
 const BASE = '/admin/api/v1/message-connections';
 const until = async (what: string, check: () => unknown, ms = 10_000) => {
@@ -21,20 +23,37 @@ const until = async (what: string, check: () => unknown, ms = 10_000) => {
   throw new Error(`waited too long for: ${what}`);
 };
 
-const message = (key: string, text: string) => ({ key, chat: 'x@example', chatName: 'Alice Example', group: false, sentAt: '2026-12-20T18:00:00Z', direction: 'in' as const, sender: 'x@example', senderName: 'Alice Example', text, attachments: [] });
+const message = (key: string, text: string) => made({ key, chat: 'x@example', text });
+const PHONE = '15550000100';
+/** The queue of a phone that has been linked here before. */
+function openQueue(connection: string, root: string): MessageQueue {
+  const queue = openQueueFile(connection, root);
+  if (!queue.get('account')) queue.set('account', connection === 'whatsapp' ? PHONE : '15550000200');
+  return queue;
+}
+/** A brain in memory that can refuse, and what it has. */
+function memoryBrain() {
+  const store = new MemoryCollectorStore();
+  const state = { store, error: null as string | null,
+    text: async () => (await store.sources()).flatMap(source => store.pages(source)).map(page => page.markdown).join('\n') };
+  // As an archived source does: it can't even be asked for.
+  const { openSource, sources } = store;
+  store.sources = async service => { if (state.error && service) throw new Error(state.error); return sources.call(store, service); };
+  store.openSource = async spec => { if (state.error) throw new Error(state.error); return openSource.call(store, spec); };
+  return state;
+}
+const vault = (secrets: Map<string, any>) => ({ get: async (id: string) => secrets.get(id) ?? null, delete: async (id: string) => secrets.delete(id),
+  commitGrant: async ({ entry }: { entry: any }) => { if (secrets.has(entry.id)) throw new Error('there is one already'); secrets.set(entry.id, entry); return entry; } });
+const settings = async () => ({ timezone: 'UTC', groups: 'joined' });
 
 async function setUp(env: Record<string, string> = {}, times: Record<string, number> = {}) {
   const root = mkdtempSync(join(tmpdir(), 'gbrain-message-connections-'));
-  const brain = { id: async () => 'brain-a', host: true };
-  const pages: { error: string | null } = { error: null };
+  const pages = memoryBrain();
+  const brain = { id: async () => 'brain-a', host: true, sources: sourcesMade(pages.store) };
   const secrets = new Map<string, any>();
   const logs: string[] = [];
-  const saved: string[] = [];
-  const reports = new Map<string, number>();
   const collectors = new MessageCollectors({
-    root, brain, log: line => logs.push(line), reports: { get: async app => reports.get(app) ?? null, set: async (app, at) => { reports.set(app, at); } },
-    vault: { get: async id => secrets.get(id) ?? null, put: async entry => { secrets.set(entry.id, entry); }, delete: async id => secrets.delete(id) },
-    writer: async () => { if (pages.error) throw new Error(pages.error); return { timezone: 'UTC', writer: { write: async batch => { saved.push(batch.text); }, outcome: async () => 'none', page: async () => 'none' } }; },
+    root, brain, settings, log: line => logs.push(line), store: pages.store, vault: vault(secrets),
     command: { cmd: [process.execPath, join(import.meta.dir, 'helpers/fake-collector.ts')], env: { PATH: process.env.PATH!, GBRAIN_HOME: root, ...env } },
     times: { save: 3_600_000, restarts: [20, 20, 20, 20, 20, 60], unlink: 5000, stop: 2000, ...times },
   });
@@ -54,7 +73,7 @@ async function setUp(env: Record<string, string> = {}, times: Record<string, num
       ...(post ? { 'content-type': 'application/json', ...(csrf ? { 'x-gbrain-csrf': csrf } : {}), ...(key ? { 'idempotency-key': key } : {}) } : {}) }, ...(post ? { body: JSON.stringify(over.body) } : {}) });
     return { status: response.status, headers: response.headers, body: await response.json() as any };
   };
-  return { root, brain, pages, reports, secrets, logs, saved, collectors, call, close: async () => { await collectors.stop(); await new Promise(resolve => server.close(resolve)); rmSync(root, { recursive: true, force: true }); } };
+  return { root, brain, pages, secrets, logs, collectors, call, close: async () => { await collectors.stop(); await new Promise(resolve => server.close(resolve)); rmSync(root, { recursive: true, force: true }); } };
 }
 
 describe('/admin/api/v1/message-connections', () => {
@@ -75,13 +94,19 @@ describe('/admin/api/v1/message-connections', () => {
     expect((await t.call('/whatsapp/pairing', { body: { method: 'qr' } }))).toMatchObject({ status: 409, body: { code: 'LINK_REFUSED' } });
 
     const queue = openQueue('whatsapp', t.root);
-    queue.receive([{ key: 'a', chat: 'x@example', chatName: 'Alice Example', group: false, sentAt: '2026-12-20T18:00:00Z', direction: 'in', sender: 'x@example', senderName: 'Alice Example', text: 'kept', attachments: [] }]);
+    queue.set('attempts', JSON.stringify({ n: 12, last: Date.now() }));
+    finishRun(queue, startRun(queue), { ok: false, code: 'turned_away', message: 'WhatsApp ended the connection many times in a row.' }, 86_400_000);
+    expect((await t.call('')).body.apps[0]).toMatchObject({ state: 'needs_you', problem: { code: 'turned_away' } });
+    expect((await t.call('/whatsapp/on', { body: {} })).status).toBe(200);
+    expect(queue.get('attempts')).toBeNull();
+    await until('the next try', async () => (await t.call('')).body.apps[0].state === 'working');
+    queue.receive([message('a', 'kept')]);
     queue.close();
     const off = await t.call('/whatsapp/off', { body: {} });
     expect(off).toMatchObject({ status: 200, body: { unlinked: true, app: { state: 'off', unsaved_messages: 1, report_good_until: null, off_since: expect.any(String) } } });
     expect(t.secrets.size).toBe(0);
     await t.collectors.save();
-    expect(t.saved.join()).toContain('kept');
+    expect(await t.pages.text()).toContain('kept');
     expect((await t.call('')).body.apps[0].unsaved_messages).toBe(0);
   });
 
@@ -92,14 +117,17 @@ describe('/admin/api/v1/message-connections', () => {
     prepare.db.exec("CREATE TABLE IF NOT EXISTS login (type TEXT, id TEXT, value BLOB); INSERT INTO login VALUES ('creds','',x'00')");
     turnOn(prepare, '…0100');
     finishRun(prepare, startRun(prepare), { ok: true, received: 0 }, 1000, at);
-    t.secrets.set('whatsapp:collector-key', { secret: { token: 'x' } });
+    t.secrets.set('whatsapp:default', { secret: { token: 'x' } });
+    await t.collectors.save();
     // The brain heard of a report 3 hours after the last one this file knows.
-    t.reports.set('whatsapp', at + 3 * 3_600_000);
+    const source = (await t.pages.store.sources())[0]!;
+    const report = async (set?: number) => { let found: any; await t.pages.store.withAccount(source, async run => { found = run.position(); if (set) await run.keep({ ...found, report: set }); }); return found.report; };
+    await report(at + 3 * 3_600_000);
     // Not connected yet: no end, and the brain's time stays for the next look.
     noteStart(prepare);
     await t.collectors.save();
     expect((await t.call('')).body.apps[0].possible_gap).toBeNull();
-    expect(t.reports.get('whatsapp')).toBe(at + 3 * 3_600_000);
+    expect(await report()).toBe(at + 3 * 3_600_000);
     const started = Date.now();
     t.collectors.start();
     await until('a report', () => Number(prepare.get('last_ok_at')) > at);
@@ -107,27 +135,15 @@ describe('/admin/api/v1/message-connections', () => {
     const { possible_gap: gap } = (await t.call('')).body.apps[0];
     expect(gap.from).toBe(new Date(at).toISOString());
     expect(Date.parse(gap.to)).toBeGreaterThanOrEqual(started);
-    expect(t.reports.get('whatsapp')).toBe(Number(prepare.get('last_ok_at')));
+    expect(await report()).toBe(Number(prepare.get('last_ok_at')));
     prepare.set('gap', null);
     noteStart(prepare);
     finishRun(prepare, startRun(prepare), { ok: true, received: 0 }, 1000);
     await t.collectors.save();
     expect((await t.call('')).body.apps[0].possible_gap).toBeNull();
-    prepare.set('gap', JSON.stringify({ from: at, to: Date.now() - 31 * 86_400_000 }));
+    prepare.set('gap', JSON.stringify({ from: at, to: at + 1, noticed: Date.now() - 31 * 86_400_000 }));
     expect((await t.call('')).body.apps[0].possible_gap).toBeNull();
     prepare.close();
-  });
-
-  test('pages are saved even when the time of the last report cannot be kept', async () => {
-    t = await setUp();
-    const queue = openQueue('whatsapp', t.root);
-    finishRun(queue, startRun(queue), { ok: true, received: 1 }, 1000);
-    queue.receive([{ key: 'a', chat: 'x@example', chatName: 'Alice Example', group: false, sentAt: '2026-12-20T18:00:00Z', direction: 'in', sender: 'x@example', senderName: 'Alice Example', text: 'kept', attachments: [] }]);
-    queue.close();
-    t.reports.set = () => { throw new Error('no answer'); };
-    await t.collectors.save();
-    expect(t.saved.join()).toContain('kept');
-    expect(t.logs.join()).toContain('no answer');
   });
 
   test('a QR code is only in the answer to its own GET, whole, and never in a log or a replayed answer', async () => {
@@ -161,13 +177,95 @@ describe('/admin/api/v1/message-connections', () => {
     expect(t.collectors.pairing('whatsapp')).toBeNull();
   });
 
+  test('a second number has a link, a key, a queue and a source of its own, and its first try leaves no row behind', async () => {
+    t = await setUp({});
+    await t.call('/whatsapp/pairing', { body: { method: 'phone_code', phone: PHONE } });
+    await until('the link', async () => (await t.call('/whatsapp/pairing')).body.status === 'connected');
+    expect((await t.call('/whatsapp:Two/pairing', { body: { method: 'qr' } })).status).toBe(404);
+    const open = (await t.call('/whatsapp:work/pairing', { body: { method: 'qr' } })).body;
+    expect(open).toMatchObject({ app: 'whatsapp', connection: 'whatsapp:work' });
+    expect((await t.call('')).body.apps.map((app: any) => [app.id, app.state])).toEqual([['whatsapp', 'working'], ['whatsapp:work', 'off']]);
+    await t.call('/whatsapp:work/pairing/cancel', { body: { id: open.id } });
+    expect((await t.call('')).body.apps.map((app: any) => app.id)).toEqual(['whatsapp']);
+
+    await t.call('/whatsapp:work/pairing', { body: { method: 'phone_code', phone: PHONE } });
+    await until('the refusal', async () => (await t.call('/whatsapp:work/pairing')).body.status === 'failed');
+    expect((await t.call('/whatsapp:work/pairing')).body.problem.code).toBe('linked_here');
+    await t.call('/whatsapp:work/pairing', { body: { method: 'phone_code', phone: '15550000200' } });
+    await until('the second link', async () => (await t.call('/whatsapp:work/pairing')).body.status === 'connected');
+    expect([...t.secrets.keys()].sort()).toEqual(['whatsapp:default', 'whatsapp:work']);
+    for (const [connection, text] of [['whatsapp', 'to the first'], ['whatsapp:work', 'to the second']] as const) { const queue = openQueueFile(connection, t.root); queue.receive([message(text, text)]); queue.close(); }
+    await t.collectors.save();
+    const sources = await t.pages.store.sources();
+    expect(sources.map(source => [source.id, source.ownerOnly, source.account.label, t.pages.store.pages(source).length])).toEqual([['whatsapp', true, '…0100', 1], ['whatsapp-work', true, '…0200', 1]]);
+    expect(t.pages.store.pages(sources[1]!)[0]!.markdown).toContain('to the second');
+
+    expect((await t.call('/whatsapp:work/off', { body: {} })).body).toMatchObject({ unlinked: true, app: { id: 'whatsapp:work', state: 'off' } });
+    expect((await t.call('')).body.apps.map((app: any) => [app.id, app.state])).toEqual([['whatsapp', 'working'], ['whatsapp:work', 'off']]);
+    expect([...t.secrets.keys()]).toEqual(['whatsapp:default']);
+  });
+
+  test('a machine that lost its files says that the phone has to be linked again, until it is or the owner turns it off', async () => {
+    t = await setUp({}, { elsewhere: 50 });
+    const link = async () => { await t.call('/whatsapp/pairing', { body: { method: 'phone_code', phone: PHONE } }); await until('the link', async () => (await t.call('/whatsapp/pairing')).body.status === 'connected'); };
+    await link();
+    await t.collectors.save();
+    await t.collectors.stop();
+    rmSync(messagesDir('whatsapp', t.root), { recursive: true });
+    const again = await setUp({}, { elsewhere: 50 });
+    Object.assign(again.collectors, { options: { ...(again.collectors as any).options, store: t.pages.store } });
+    await t.close(); t = { ...again, pages: t.pages };
+    await Bun.sleep(60);
+    await t.collectors.save();
+    expect((await t.call('')).body.apps).toEqual([expect.objectContaining({ id: 'whatsapp', state: 'needs_you', account_label: '…0100', problem: expect.objectContaining({ code: 'not_linked_here' }) })]);
+    await link();
+    await t.collectors.save();
+    expect((await t.call('')).body.apps).toMatchObject([{ id: 'whatsapp', state: 'working', problem: null }]);
+    expect((await t.pages.store.sources()).length).toBe(1);
+
+    await t.collectors.off('whatsapp'); await t.collectors.save();
+    rmSync(messagesDir('whatsapp', t.root), { recursive: true });
+    await t.collectors.save(); await Bun.sleep(60); await t.collectors.save();
+    expect((await t.call('')).body.apps).toMatchObject([{ id: 'whatsapp', state: 'off', problem: null }]);
+  });
+
+  test('a link that WhatsApp ended is named in the log, once', async () => {
+    t = await setUp({ FAKE_ENDS: '1' });
+    await t.call('/whatsapp/pairing', { body: { method: 'phone_code', phone: PHONE } });
+    await until('the line', () => t.logs.some(line => line.includes('collects nothing any more')));
+    await Bun.sleep(100);
+    expect(t.logs.filter(line => line.includes('WhatsApp ended the link to this server.')).length).toBe(1);
+    expect((await t.call('')).body.apps[0]).toMatchObject({ state: 'needs_you', problem: { code: 'logged_out' } });
+  });
+
+  test('a file the collector is writing to neither stops the server nor is anything lost by it', async () => {
+    t = await setUp();
+    const queue = openQueue('whatsapp', t.root);
+    queue.receive([message('a', 'kept')]);
+    queue.db.exec('BEGIN IMMEDIATE');
+    const began = performance.now();
+    let longest = 0;
+    let last = performance.now();
+    const beat = setInterval(() => { longest = Math.max(longest, performance.now() - last); last = performance.now(); }, 5);
+    const saving = t.collectors.save();
+    await Bun.sleep(1500);
+    clearInterval(beat);
+    queue.db.exec('COMMIT');
+    await saving;
+    expect(performance.now() - began).toBeGreaterThan(1400);
+    expect(longest).toBeLessThan(600);
+    for (let i = 0; i < 2; i++) await t.collectors.save();
+    expect(await t.pages.text()).toContain('kept');
+    queue.close();
+  });
+
   test('a collector that keeps breaking is started again and again, and after five times the owner sees it', async () => {
     t = await setUp({ FAKE_DIES: '1' });
     const queue = openQueue('whatsapp', t.root);
     queue.db.exec("CREATE TABLE login (type TEXT, id TEXT, value BLOB); CREATE TABLE undo (step INTEGER); INSERT INTO login VALUES ('creds','',x'00')");
     queue.set('on', '1'); queue.set('on_since', String(Date.now()));
     queue.close();
-    t.secrets.set('whatsapp:collector-key', { secret: { token: 'made-up' } });
+    t.secrets.set('whatsapp:default', { secret: { token: 'made-up' } });
     t.collectors.start();
     await until('the problem', async () => (await t.call('')).body.apps[0].problem);
     expect((await t.call('')).body.apps[0]).toMatchObject({ state: 'failing', problem: { code: 'restart_failed', message: expect.stringContaining('the made-up program broke') } });
@@ -212,22 +310,34 @@ describe('/admin/api/v1/message-connections', () => {
     queue.db.exec("CREATE TABLE login (type TEXT, id TEXT, value BLOB); CREATE TABLE undo (step INTEGER); INSERT INTO login VALUES ('creds','',x'00')");
     queue.set('on', '1'); queue.set('on_since', String(Date.now()));
     t.collectors.start();
-    await until('the try', () => t.logs.some(line => line.includes('key of the saved login is missing')));
+    await until('the try', () => t.logs.some(line => line.includes('key of the saved login is gone')));
     expect(t.secrets.size).toBe(0);
     expect(queue.db.query('SELECT count(*) AS n FROM login').get()).toEqual({ n: 1 });
     queue.close();
   });
 
+  test('when the key of a saved login is gone for good the owner is asked to link again, and can', async () => {
+    t = await setUp();
+    await t.call('/whatsapp/pairing', { body: { method: 'phone_code', phone: PHONE } });
+    await until('the link', async () => (await t.call('/whatsapp/pairing')).body.status === 'connected');
+    expect([...t.secrets.values()][0].meta.saved_as).toBe('gbrain');
+    t.secrets.clear();
+    await (t.collectors as any).running.get('whatsapp').kill();
+    await until('the row', async () => (await t.call('')).body.apps[0].state === 'needs_you');
+    expect((await t.call('')).body.apps[0].problem).toMatchObject({ code: 'login_outdated', message: expect.stringContaining('Link the phone again') });
+    expect((await t.call('/whatsapp/pairing', { body: { method: 'phone_code', phone: PHONE } })).status).toBeLessThan(300);
+    await until('the new link', async () => (await t.call('/whatsapp/pairing')).body.status === 'connected');
+    await until('the row', async () => (await t.call('')).body.apps[0].state === 'working');
+    expect(t.secrets.size).toBe(1);
+  });
+
   /** A server whose brain goes by another name, on the folder `root`. */
   const other = (root: string, over: { id?: () => Promise<string>; host?: boolean } = {}) => {
-    const taken: string[] = [];
+    const pages = memoryBrain();
     const lines: string[] = [];
-    const brain = { id: over.id ?? (async () => 'brain-b'), host: over.host ?? true };
-    const collectors = new MessageCollectors({ root, log: line => lines.push(line), brain, reports: { get: async () => null, set: async () => {} },
-      vault: { get: async key => t.secrets.get(key) ?? null, put: async () => {}, delete: async () => false },
-      writer: async () => ({ timezone: 'UTC', writer: { write: async batch => { taken.push(batch.text); }, outcome: async () => 'none', page: async () => 'none' } }),
-      command: { cmd: ['false'], env: {} }, times: { takeOver: 30, first: 30 } });
-    return { collectors, taken, lines, brain };
+    const brain = { id: over.id ?? (async () => 'brain-b'), host: over.host ?? true, sources: sourcesMade(pages.store) };
+    const collectors = new MessageCollectors({ root, log: line => lines.push(line), brain, settings, store: pages.store, vault: vault(t.secrets), command: { cmd: ['false'], env: {} }, times: { takeOver: 30, first: 30 } });
+    return { collectors, taken: pages.text, lines, brain };
   };
   const link = async () => {
     await t.call('/whatsapp/pairing', { body: { method: 'phone_code', phone: '15550000100' } });
@@ -254,11 +364,11 @@ describe('/admin/api/v1/message-connections', () => {
         await expect(team.collectors.off('whatsapp')).rejects.toThrow('another gbrain brain');
         await t.collectors.stop();
       }
-      expect(team.taken).toEqual([]);
+      expect(await team.taken()).toBe('');
       expect(queue.unsavedCount()).toBe(1);
       expect(queue.db.query('SELECT count(*) AS n FROM runs WHERE ok=0').get()).toEqual({ n: 0 });
       team.brain.id = async () => 'brain-a';
-      await until('the page', () => team.taken.join().includes('for the first brain only'));
+      await until('the page', async () => (await team.taken()).includes('for the first brain only'));
     } finally { await team.collectors.stop(); queue.close(); }
   });
 
@@ -274,7 +384,7 @@ describe('/admin/api/v1/message-connections', () => {
     const team = other(root);
     try {
       await team.collectors.save();
-      expect(team.taken).toEqual([]);
+      expect(await team.taken()).toBe('');
       expect(await team.collectors.connection('whatsapp')).toMatchObject({ unsaved_messages: 0, problem: { code: 'other_brain' } });
     } finally { await team.collectors.stop(); }
   });
@@ -289,12 +399,12 @@ describe('/admin/api/v1/message-connections', () => {
     queue.receive([message('a', 'not for the new name')]);
     await t.collectors.save();
     await Bun.sleep(300);
-    expect(t.saved.join()).not.toContain('not for the new name');
+    expect(await t.pages.text()).not.toContain('not for the new name');
     expect(queue.unsavedCount()).toBe(1);
     // It holds nothing any more, so the brain the messages belong to can go on.
     const owner = other(t.root, { id: async () => 'brain-a' });
     await owner.collectors.save();
-    expect(owner.taken.join()).toContain('not for the new name');
+    expect(await owner.taken()).toContain('not for the new name');
     await owner.collectors.stop();
     queue.close();
   });
@@ -324,12 +434,12 @@ describe('/admin/api/v1/message-connections', () => {
     expect(Date.parse(shown.report_good_until)).toBeGreaterThan(Date.parse(now));
     await t.collectors.save();
     expect(await t.call('/whatsapp/pairing', { body: { method: 'phone_code', phone: '15550000100' } })).toMatchObject({ status: 409 });
-    expect(t.saved).toEqual([]);
+    expect(await t.pages.text()).toBe('');
     expect(untouched()).toEqual(THEIRS);
     // The other brain's server can go on: nothing here holds the folder.
     const owner = other(t.root);
     await owner.collectors.save();
-    expect(owner.taken.join()).toContain('of the other brain');
+    expect(await owner.taken()).toContain('of the other brain');
     await owner.collectors.stop();
   });
 
@@ -342,7 +452,7 @@ describe('/admin/api/v1/message-connections', () => {
     await until('the end of the link', () => t.collectors.pairing('whatsapp')?.status === 'failed');
     expect(t.collectors.pairing('whatsapp')?.problem?.message).toContain('another brain');
     await t.collectors.save();
-    expect(t.saved).toEqual([]);
+    expect(await t.pages.text()).toBe('');
     expect(untouched()).toEqual(THEIRS);
   });
 
@@ -353,14 +463,14 @@ describe('/admin/api/v1/message-connections', () => {
     queue.receive([message('a', 'waits')]);
     t.brain.id = async () => { throw new Error('no answer'); };
     await t.collectors.save();
-    expect(t.saved).toEqual([]);
+    expect(await t.pages.text()).toBe('');
     expect(queue.unsavedCount()).toBe(1);
     const shown = await t.call('');
     expect(shown.status).toBeGreaterThanOrEqual(500);
     expect(JSON.stringify(shown.body)).not.toContain('0100');
     t.brain.id = async () => 'brain-a';
     await t.collectors.save();
-    expect(t.saved.join()).toContain('waits');
+    expect(await t.pages.text()).toContain('waits');
     queue.close();
   });
 
@@ -370,7 +480,7 @@ describe('/admin/api/v1/message-connections', () => {
     const team = other(t.root, { id: async () => { throw new Error('no answer'); } });
     await expect(team.collectors.connection('whatsapp')).rejects.toThrow('no answer');
     await team.collectors.save();
-    expect(team.taken).toEqual([]);
+    expect(await team.taken()).toBe('');
     await team.collectors.stop();
   });
 
@@ -383,12 +493,12 @@ describe('/admin/api/v1/message-connections', () => {
     const mounted = other(t.root, { host: false });
     await expect(mounted.collectors.startPairing('whatsapp', { method: 'qr' })).rejects.toThrow('main brain');
     await mounted.collectors.save();
-    expect(mounted.taken).toEqual([]);
+    expect(await mounted.taken()).toBe('');
     expect(moved.get('brain')).toBeNull();
     expect(await mounted.collectors.connection('whatsapp')).toMatchObject({ unsaved_messages: 0, problem: { code: 'other_brain' } });
     await mounted.collectors.stop();
     await t.collectors.save();
-    expect(t.saved.join()).toContain('moved here');
+    expect(await t.pages.text()).toContain('moved here');
     moved.close();
 
     const fresh = other(join(t.root, 'fresh'), { host: false });
@@ -409,7 +519,7 @@ describe('/admin/api/v1/message-connections', () => {
     queue.db.query("UPDATE arrivals SET error='no network'").run();
     await t.call('/whatsapp/off', { body: {} });
     expect(queue.arrivalCount()).toBe(1);
-    await until('the page', () => t.saved.join().includes('could not be read before'));
+    await until('the page', async () => (await t.pages.text()).includes('could not be read before'));
     expect((await t.call('')).body.apps[0]).toMatchObject({ state: 'off', unsaved_messages: 0 });
     queue.close();
   });
@@ -438,7 +548,7 @@ describe('/admin/api/v1/message-connections', () => {
     t = await setUp();
     await t.call('/whatsapp/pairing', { body: { method: 'phone_code', phone: '15550000100' } });
     await until('the link', async () => (await t.call('/whatsapp/pairing')).body.status === 'connected');
-    const second = new MessageCollectors({ root: t.root, log: () => {}, brain: t.brain, reports: { get: async () => null, set: async () => {} }, vault: { get: async () => null, put: async () => {}, delete: async () => false }, writer: async () => { throw new Error('not this one'); }, command: { cmd: ['false'], env: {} } });
+    const second = new MessageCollectors({ root: t.root, log: () => {}, brain: t.brain, settings, vault: vault(new Map()), store: memoryBrain().store, command: { cmd: ['false'], env: {} } });
     second.start();
     expect((await second.connection('whatsapp')).state).toBe('working');
     await expect(second.startPairing('whatsapp', { method: 'qr' })).rejects.toThrow('Another gbrain server');

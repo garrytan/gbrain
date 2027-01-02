@@ -63,6 +63,7 @@ export const ARTIFACTS: Artifact[] = [
   { name: 'lookup table copies', regen: ['bun', 'scripts/build-lookup-table.ts'], check: ['bun', 'scripts/build-lookup-table.ts', '--check'], mayShow: true },
   { name: 'harness adapter reference', regen: ['bun', 'run', 'scripts/build-harness-docs.ts'], check: ['bun', '-e', HARNESS_DOCS_CHECK], mayShow: true },
   { name: 'operation manifest', regen: ['bun', 'run', 'scripts/build-operation-manifest.ts'], check: [...BUN_TEST, 'test/operation-manifest.test.ts'] },
+  { name: 'card payment browser program', regen: ['bun', 'run', 'scripts/build-payment-browser.ts'], check: [...BUN_TEST, 'test/payments-browser-program.test.ts'] },
   { name: 'public surface (docs/contracts/public-surface.json)', regen: ['bun', 'scripts/build-public-surface.ts'], check: ['bun', 'scripts/build-public-surface.ts', '--check'] },
   { name: 'CLI reference (docs/CLI_REFERENCE.md)', regen: ['bun', 'scripts/generate-cli-reference.ts'], check: ['bun', 'scripts/generate-cli-reference.ts', '--check'], mayShow: true },
   { name: 'MCP tool catalog', regen: ['bun', 'run', 'scripts/generate-tool-catalog.ts'], check: ['bash', 'scripts/check-tool-catalog-fresh.sh'], mayShow: true },
@@ -73,12 +74,10 @@ export const ARTIFACTS: Artifact[] = [
   { name: 'CLI flag registry', regen: ['bun', 'run', 'scripts/generate-flag-registry.ts'], check: ['bun', 'run', 'scripts/generate-flag-registry.ts', '--check'] },
   { name: 'plugin tree + persona variants', regen: ['bun', 'run', 'scripts/generate-plugin-tree.ts', '--out', 'plugin', '--variants-out', 'plugin-variants'], check: ['bash', 'scripts/check-plugin-tree.sh'] },
   { name: 'slim OpenClaw context-engine plugin', regen: ['bun', 'scripts/generate-openclaw-context-engine-plugin.ts'], check: ['bun', 'scripts/generate-openclaw-context-engine-plugin.ts', '--check'] },
-  { name: 'shadow adapter digests', regen: ['bun', 'scripts/build-adapter-digests.ts'], check: ['bun', 'scripts/build-adapter-digests.ts', '--check'] },
   { name: 'relay source digests', regen: ['bun', 'scripts/build-relay-digests.ts'], check: ['bun', 'scripts/build-relay-digests.ts', '--check'] },
   { name: 'relay-session closure digests', regen: ['bun', 'scripts/build-relay-session-digests.ts'], check: ['bun', 'scripts/build-relay-session-digests.ts', '--check'] },
   { name: 'structural suites manifest', regen: ['bun', 'scripts/classify-tests.ts'], check: ['bun', 'scripts/classify-tests.ts', '--check'], mayShow: true },
   { name: 'QM memory-provider contract', regen: ['bun', 'scripts/build-qm-memory-contract.ts'], check: ['bun', 'scripts/build-qm-memory-contract.ts', '--check'] },
-  { name: 'Rust engine status page (internal/docs/designs/rust-engine/status.md)', regen: ['bun', 'scripts/build-rust-engine-status.ts'], check: ['bun', 'scripts/build-rust-engine-status.ts', '--check'], mayShow: true },
   { name: 'llms.txt + llms-full.txt', regen: ['bun', 'run', 'scripts/build-llms.ts'], check: [...BUN_TEST, 'test/build-llms.test.ts'], fresh: ['bun', 'scripts/build-llms.ts', '--check'], mayShow: true },
 ];
 

@@ -1,5 +1,5 @@
 /**
- * Doctor reads, second set: the statements doctor checks and the repairs they share (privacy labels, safe-chunk index,
+ * Doctor reads, second set: the statements doctor checks and the repairs they share (safe-chunk index,
  * credential re-seal, schema packs, derived visibility, segmented bodies, timeline history, atom fences and retirements,
  * embedding backlog and budget holds, extraction receipts, derived generations, ontology facts, atom provenance, the
  * extract rollup) ran through `executeRaw`. Each function runs the statement its caller ran, with the same text and
@@ -7,14 +7,6 @@
  * (src/commands/doctor/**, src/core/**). Doctor output on PGLite and Postgres does not change. Every statement is one
  * constant (pinned against its old composer by test/doctor-derived-sql.test.ts); the one open name is an embedding
  * column, put in by `withEmbeddingColumn` from a registry-checked name.
- *
- * The Rust engine answers the same members from its store (rust/crates/gbrain-store/src/cli_reads/doctor_derived.rs,
- * doctor_derived_health.rs and doctor_derived_ledgers.rs, rust/docs/store/cli-reads-doctor-derived.md). Two answers, per member:
- *  - served from the store's records;
- *  - the empty answer where the store keeps no writer for the relation at all (`page_extraction_state`,
- *    `page_embedding_budget`, `derived_generations`, `derived_generation_items`, `derived_generation_activations`,
- *    `belief_events`, `extract_rollup_7d` never get a row on a Rust brain), so the empty answer is the true one.
- * No member is left to refuse with `engine_capability_missing`.
  */
 import type { EngineRawRead } from './cli-reads-ops.ts';
 
@@ -23,7 +15,7 @@ import type { EngineRawRead } from './cli-reads-ops.ts';
  * deadline-bound executeRaw, so src/core/statement-deadline.ts keeps that bound on them (BOUNDED_TYPED_READS).
  */
 export const DOCTOR_DERIVED_MEMBERS: readonly string[] = [
-  'readIgnoredPrivacyLabelCounts', 'countSafeIndexPending', 'countCredentialProjectionPending', 'countPagesByTypeAndOwner',
+  'countSafeIndexPending', 'countCredentialProjectionPending', 'countPagesByTypeAndOwner',
   'listRecordedTombstones', 'countDerivedVisibility', 'listUntiledSegmentedPageRows', 'listTimelineHistoryBatch',
   'listAtomFenceCandidates', 'readPageCompiledTruths', 'readEmbeddingBacklogAge', 'listBudgetLimitedRows', 'readBudgetHoldAge',
   'listImageAssetFiles', 'listAmbiguousExtractionInputs', 'listExtractionInputReceipts', 'listUnpricedDerivationModels',
@@ -39,48 +31,6 @@ const COLUMN_NAME = /^[a-z_][a-z0-9_]*$/;
 export function withEmbeddingColumn(sql: string, column: string): string {
   if (!COLUMN_NAME.test(column)) throw new Error(`'${column}' is not an embedding column name`);
   return sql.replaceAll('"__COL__"', `"${column}"`);
-}
-
-// ---- privacy_label_ignored -------------------------------------------------------------------------------------
-
-export interface IgnoredPrivacyLabelRow { key: string; raw: string; is_string: boolean; pages: number; scanned: number; groups: number }
-
-const PRIVACY_LABEL_SQL = `WITH hits AS (SELECT p.frontmatter FROM pages p
-          WHERE p.deleted_at IS NULL 
-            AND (p.frontmatter ? 'access' OR p.frontmatter ? 'confidentiality') AND (p.frontmatter->>'visibility' IS NULL AND NOT (COALESCE(translate(btrim(p.frontmatter->>'access', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') IN ('private','restricted','confidential'), false) OR COALESCE(translate(btrim(p.frontmatter->>'confidentiality', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') IN ('confidential','secret','private','restricted'), false))
-    AND p.frontmatter->>'pinned_question' IS NULL AND COALESCE(p.type, '') NOT IN ('atom', 'question')
-    AND NOT (p.type = 'concept' AND p.frontmatter->>'synthesized_by' IS NOT NULL)
-    AND NOT (p.type = 'event' AND p.frontmatter->>'captured_via' LIKE 'life-chronicle:%')
-    AND p.frontmatter->>'derived_from' IS NULL AND p.frontmatter->>'source_slug' IS NULL
-    AND (NULLIF(btrim(p.frontmatter->>'access', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), '') IS NOT NULL OR NULLIF(btrim(p.frontmatter->>'confidentiality', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), '') IS NOT NULL))
-          LIMIT 100001)
-       SELECT l.key, l.raw, l.is_string, count(*)::int AS pages, (SELECT count(*)::int FROM hits) AS scanned, (count(*) OVER ())::int AS groups
-       FROM hits p CROSS JOIN LATERAL (VALUES ('access', p.frontmatter->>'access', jsonb_typeof(p.frontmatter->'access') = 'string'), ('confidentiality', p.frontmatter->>'confidentiality', jsonb_typeof(p.frontmatter->'confidentiality') = 'string')) AS l(key, raw, is_string)
-       WHERE NULLIF(btrim(l.raw, (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), '') IS NOT NULL
-       GROUP BY l.key, l.raw, l.is_string
-       ORDER BY pages DESC, l.key COLLATE "C", l.raw COLLATE "C", l.is_string
-       LIMIT 50`;
-const PRIVACY_LABEL_SCOPED_SQL = `WITH hits AS (SELECT p.frontmatter FROM pages p
-          WHERE p.deleted_at IS NULL AND p.source_id = ANY($1::text[])
-            AND (p.frontmatter ? 'access' OR p.frontmatter ? 'confidentiality') AND (p.frontmatter->>'visibility' IS NULL AND NOT (COALESCE(translate(btrim(p.frontmatter->>'access', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') IN ('private','restricted','confidential'), false) OR COALESCE(translate(btrim(p.frontmatter->>'confidentiality', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') IN ('confidential','secret','private','restricted'), false))
-    AND p.frontmatter->>'pinned_question' IS NULL AND COALESCE(p.type, '') NOT IN ('atom', 'question')
-    AND NOT (p.type = 'concept' AND p.frontmatter->>'synthesized_by' IS NOT NULL)
-    AND NOT (p.type = 'event' AND p.frontmatter->>'captured_via' LIKE 'life-chronicle:%')
-    AND p.frontmatter->>'derived_from' IS NULL AND p.frontmatter->>'source_slug' IS NULL
-    AND (NULLIF(btrim(p.frontmatter->>'access', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), '') IS NOT NULL OR NULLIF(btrim(p.frontmatter->>'confidentiality', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), '') IS NOT NULL))
-          LIMIT 100001)
-       SELECT l.key, l.raw, l.is_string, count(*)::int AS pages, (SELECT count(*)::int FROM hits) AS scanned, (count(*) OVER ())::int AS groups
-       FROM hits p CROSS JOIN LATERAL (VALUES ('access', p.frontmatter->>'access', jsonb_typeof(p.frontmatter->'access') = 'string'), ('confidentiality', p.frontmatter->>'confidentiality', jsonb_typeof(p.frontmatter->'confidentiality') = 'string')) AS l(key, raw, is_string)
-       WHERE NULLIF(btrim(l.raw, (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), '') IS NOT NULL
-       GROUP BY l.key, l.raw, l.is_string
-       ORDER BY pages DESC, l.key COLLATE "C", l.raw COLLATE "C", l.is_string
-       LIMIT 50`;
-
-/** The ignored-privacy-label values of live pages by key (at most 50), scanning at most 100001 pages; `sourceIds` narrows it. */
-export function readIgnoredPrivacyLabelCounts(raw: EngineRawRead, opts: { sourceIds?: string[]; timeoutMs: number }): Promise<IgnoredPrivacyLabelRow[]> {
-  return opts.sourceIds
-    ? raw<IgnoredPrivacyLabelRow>(PRIVACY_LABEL_SCOPED_SQL, [opts.sourceIds], { timeoutMs: opts.timeoutMs })
-    : raw<IgnoredPrivacyLabelRow>(PRIVACY_LABEL_SQL, [], { timeoutMs: opts.timeoutMs });
 }
 
 // ---- safe_index_pending, credential re-seal --------------------------------------------------------------------
@@ -508,7 +458,7 @@ const BUDGET_LIMITED_SQL = `SELECT p.source_id, b.state, COALESCE(b.reason, 'awa
            AND EXISTS (SELECT 1 FROM page_body_manifest lm WHERE lm.page_id = cc.page_id AND lm.occurrence_id = cc.occurrence_id
              AND lm.staging_id IS NULL AND lm.gen_from <= p.body_generation AND (lm.gen_to IS NULL OR lm.gen_to > p.body_generation)))) AND (cc."__COL__" IS NULL OR (p.body_storage IS DISTINCT FROM 'segmented' AND cc.embedded_at IS NULL)
       OR ($1::text IS NOT NULL AND p.embedding_signature IS NOT NULL AND p.embedding_signature <> $1::text))) w
-      WHERE b.state <> 'open' AND ((CASE WHEN p.body_storage = 'segmented' THEN p.body_bytes ELSE octet_length(p.compiled_truth) + octet_length(COALESCE(p.timeline, '')) END) > 1048576 OR b.reason IN ('archive_backfill', 'archive_open_day', 'call_import')) AND p.deleted_at IS NULL AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip') AND w.chunks > 0
+      WHERE b.state <> 'open' AND ((CASE WHEN p.body_storage = 'segmented' THEN p.body_bytes ELSE octet_length(p.compiled_truth) + octet_length(COALESCE(p.timeline, '')) END) > 1048576 OR b.reason IN ('archive_backfill', 'archive_open_day', 'old_size_mark', 'call_import', 'paid_calls_off', 'paid_calls_off:upgrade_backfill', 'paid_calls_off:archive_backfill', 'paid_calls_off:old_size_mark')) AND p.deleted_at IS NULL AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip') AND w.chunks > 0
       GROUP BY 1, 2, 3 ORDER BY p.source_id COLLATE "C", b.state COLLATE "C", COALESCE(b.reason, 'awaiting_approval') COLLATE "C"`;
 // chunk-visibility-ok: the chunkGenerationFilter('p', 'cc') predicate is inlined as literal text (check:engine-sql-dynamic forbids composed SQL), moved from held-embedding.ts
 const BUDGET_LIMITED_SOURCE_SQL = `SELECT p.source_id, b.state, COALESCE(b.reason, 'awaiting_approval') AS reason, count(*)::int AS pages,
@@ -520,7 +470,7 @@ const BUDGET_LIMITED_SOURCE_SQL = `SELECT p.source_id, b.state, COALESCE(b.reaso
            AND EXISTS (SELECT 1 FROM page_body_manifest lm WHERE lm.page_id = cc.page_id AND lm.occurrence_id = cc.occurrence_id
              AND lm.staging_id IS NULL AND lm.gen_from <= p.body_generation AND (lm.gen_to IS NULL OR lm.gen_to > p.body_generation)))) AND (cc."__COL__" IS NULL OR (p.body_storage IS DISTINCT FROM 'segmented' AND cc.embedded_at IS NULL)
       OR ($1::text IS NOT NULL AND p.embedding_signature IS NOT NULL AND p.embedding_signature <> $1::text))) w
-      WHERE b.state <> 'open' AND ((CASE WHEN p.body_storage = 'segmented' THEN p.body_bytes ELSE octet_length(p.compiled_truth) + octet_length(COALESCE(p.timeline, '')) END) > 1048576 OR b.reason IN ('archive_backfill', 'archive_open_day', 'call_import')) AND p.deleted_at IS NULL AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip') AND w.chunks > 0 AND p.source_id = $2
+      WHERE b.state <> 'open' AND ((CASE WHEN p.body_storage = 'segmented' THEN p.body_bytes ELSE octet_length(p.compiled_truth) + octet_length(COALESCE(p.timeline, '')) END) > 1048576 OR b.reason IN ('archive_backfill', 'archive_open_day', 'old_size_mark', 'call_import', 'paid_calls_off', 'paid_calls_off:upgrade_backfill', 'paid_calls_off:archive_backfill', 'paid_calls_off:old_size_mark')) AND p.deleted_at IS NULL AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip') AND w.chunks > 0 AND p.source_id = $2
       GROUP BY 1, 2, 3 ORDER BY p.source_id COLLATE "C", b.state COLLATE "C", COALESCE(b.reason, 'awaiting_approval') COLLATE "C"`;
 
 /** Held and capped large pages with chunks still waiting for `column`, by source, state and reason (`sourceId` narrows it). */
@@ -534,7 +484,7 @@ export interface BudgetHoldAge { stale: number; oldest: Date | string | null }
 
 const BUDGET_AGE_SQL = `SELECT count(*) FILTER (WHERE b.updated_at < now() - interval '1 day')::int AS stale, min(b.updated_at) AS oldest
        FROM page_embedding_budget b JOIN pages p ON p.id = b.page_id
-      WHERE b.state <> 'open' AND ((CASE WHEN p.body_storage = 'segmented' THEN p.body_bytes ELSE octet_length(p.compiled_truth) + octet_length(COALESCE(p.timeline, '')) END) > 1048576 OR b.reason IN ('archive_backfill', 'archive_open_day', 'call_import')) AND p.deleted_at IS NULL AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip')`;
+      WHERE b.state <> 'open' AND ((CASE WHEN p.body_storage = 'segmented' THEN p.body_bytes ELSE octet_length(p.compiled_truth) + octet_length(COALESCE(p.timeline, '')) END) > 1048576 OR b.reason IN ('archive_backfill', 'archive_open_day', 'old_size_mark', 'call_import', 'paid_calls_off', 'paid_calls_off:upgrade_backfill', 'paid_calls_off:archive_backfill', 'paid_calls_off:old_size_mark')) AND p.deleted_at IS NULL AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip')`;
 
 /** How many applying budget holds are older than a day, and the oldest update time. */
 export async function readBudgetHoldAge(raw: EngineRawRead): Promise<BudgetHoldAge | undefined> {
@@ -570,9 +520,22 @@ export function listAmbiguousExtractionInputs(raw: EngineRawRead): Promise<Ambig
   return raw<AmbiguousExtractionRow>(AMBIGUOUS_EXTRACTION_SQL);
 }
 
-const EXTRACTION_RECEIPTS_SQL = `WITH receipts AS (
-         SELECT s.page_id, s.pipeline, COALESCE(s.input_truncated->>'kind', 'unknown') AS kind, s.updated_at, NULL::text AS detail
-           FROM page_extraction_state s WHERE s.input_truncated IS NOT NULL AND COALESCE(s.input_truncated->>'kind', '') NOT IN ('detection_ambiguous', 'grammar_chosen')
+export const EXTRACTION_RECEIPTS_SQL = `WITH receipts AS (
+         SELECT s.page_id, s.pipeline, COALESCE(s.input_truncated->>'kind', 'unknown') AS kind, s.updated_at,
+                CASE WHEN s.input_truncated->>'kind' = 'extraction_retry_paused' THEN
+                  ' ' || COALESCE(s.input_truncated->>'last_error_code', '?') || ' ' ||
+                  COALESCE(s.input_truncated->>'attempts', '?') || '/' || COALESCE(s.input_truncated->>'limit', '?') ||
+                  ' window ' || COALESCE(s.input_truncated->'last_window'->>'ordinal', 'all') END AS detail
+           FROM page_extraction_state s JOIN pages q ON q.id = s.page_id
+          WHERE s.input_truncated IS NOT NULL AND COALESCE(s.input_truncated->>'kind', '') NOT IN ('detection_ambiguous', 'grammar_chosen', 'extraction_retry_pending')
+            AND (s.input_truncated->>'kind' IS DISTINCT FROM 'extraction_retry_paused' OR s.page_id = ANY($1::bigint[]) OR (
+              $1::bigint[] IS NULL
+              AND (q.content_hash IS NULL OR COALESCE(s.input_truncated->>'version_token', '') NOT LIKE 'page-%'
+                OR s.input_truncated->>'version_token' = 'page-' || q.content_hash || '-' ||
+                  COALESCE(TO_CHAR(q.effective_date AT TIME ZONE 'UTC', 'YYYY-MM-DD'), 'none'))
+              AND NOT EXISTS (SELECT 1 FROM facts f WHERE f.source_id=q.source_id AND f.source_markdown_slug=q.slug
+                AND f.expired_at IS NULL AND f.source IN ('cli:extract-conversation-facts:terminal:v2', 'cli:extract-conversation-facts:non-extractable:v2')
+                AND f.source_session = f.source || ':' || q.slug || ':' || (s.input_truncated->>'version_token'))))
          UNION ALL
          SELECT d.page_id, d.pipeline, CASE WHEN d.receipt->>'reason' = 'purge_sweep_pending' THEN 'purge_sweep_pending' ELSE COALESCE(d.receipt->>'kind', 'unknown') END AS kind,
                 max(d.updated_at) AS updated_at,
@@ -582,14 +545,27 @@ const EXTRACTION_RECEIPTS_SQL = `WITH receipts AS (
             AND NOT EXISTS (SELECT 1 FROM page_extraction_state h WHERE h.page_id = d.page_id AND h.pipeline = d.pipeline AND h.input_truncated->>'kind' = 'detection_ambiguous')
           GROUP BY 1, 2, 3)
        SELECT r.pipeline, r.kind, count(DISTINCT r.page_id)::int AS pages,
-              (array_agg(p.source_id || ':' || p.slug || COALESCE(r.detail, '') ORDER BY r.updated_at DESC))[1:3] AS samples
+              (array_agg(p.source_id || ':' || p.slug || COALESCE(r.detail, '') ORDER BY r.updated_at DESC, r.page_id))[1:3] AS samples
          FROM receipts r JOIN pages p ON p.id = r.page_id AND p.deleted_at IS NULL
         GROUP BY 1, 2 ORDER BY r.pipeline COLLATE "C", r.kind COLLATE "C"`;
 
 /** The page extraction receipts that read only part of their input, by pipeline and kind. */
 export function listExtractionInputReceipts(raw: EngineRawRead): Promise<ExtractionReceiptRow[]> {
-  return raw<ExtractionReceiptRow>(EXTRACTION_RECEIPTS_SQL);
+  return raw<ExtractionReceiptRow>(EXTRACTION_RECEIPTS_SQL, [null]);
 }
+
+export interface UnfinishedSectionsRow { source_id: string; slug: string; saved: number; total: number; pages: number; remaining: number }
+
+// A raw_transcript or unhashed page cannot have its version recomputed here, so its last saved count is shown.
+export const UNFINISHED_SECTIONS_SQL = `SELECT source_id, slug, saved, total, count(*) OVER ()::int AS pages, sum(total - saved) OVER ()::int AS remaining
+         FROM (SELECT p.source_id, p.slug, d.updated_at, d.page_id, jsonb_array_length(d.output->'completed') AS saved, (d.output->>'segment_count')::int AS total
+                 FROM page_segment_derivations d JOIN pages p ON p.id = d.page_id AND p.deleted_at IS NULL
+                WHERE d.pipeline = 'conversation_facts' AND d.state = 'partial' AND d.occurrence_id = 0 AND d.output->>'segment_count' IS NOT NULL
+                  AND ($1::text[] IS NULL OR p.source_id || ':' || p.slug = ANY($1::text[]))
+                  AND (p.content_hash IS NULL OR COALESCE(BTRIM(p.frontmatter->>'raw_transcript'), '') <> ''
+                    OR d.segment_sha256 = sha256(convert_to('page-' || p.content_hash || '-' ||
+                      COALESCE(TO_CHAR(p.effective_date AT TIME ZONE 'UTC', 'YYYY-MM-DD'), 'none'), 'UTF8')))) u
+        ORDER BY updated_at DESC, page_id LIMIT $2`;
 
 export interface UnpricedModelRow { model: string; pipelines: string[]; pages: number; samples: string[] }
 

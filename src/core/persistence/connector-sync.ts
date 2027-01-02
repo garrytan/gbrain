@@ -42,25 +42,31 @@ import { LockStolenError, syncLockId, withRefreshingLock, type DbLockHandle } fr
 import { ownedGoogleReceipts, prepareGoogleReceiptPatch, type GoogleReceipts } from './connector-google-receipts.ts';
 import { connectorCheckpointKeys, connectorIdentity, connectorIdentityMatches, type ConnectorIdentity, type ConnectorKind } from './connector-identity.ts';
 import { connectorDirKey } from './connector-kinds.ts';
+import { LabelsUnsettledError, pagesLeftFor, withStoredLabels } from '../connectors/owner-labels.ts';
 import { CONNECTOR_PURGED_LIMIT, readManagedConnectorState, recordConnectorSyncAttempt, sameConnectorAccount, writeManagedConnectorState, type ConnectorAccount, type ConnectorPendingEntry, type ConnectorPurgedItem, type ConnectorRunCounts, type ConnectorState } from './connector-state.ts';
 import { connectorConfigDigest } from './connector-account-mismatch.ts';
 import { connectorAccountChanged, connectorFenceHint, docsAnchor, receiptDeliveredHint, CONNECTOR_INTENT_OUTDATED_OLD_HOST, CONNECTOR_INTENT_OUTDATED_PRE_UPGRADE } from './connector-errors.ts';
 import { inspectUnchanged, screeningRequest } from './noop-kernel.ts';
 import { conceptPreservationHold, preserveCanonicalFences } from '../cycle/concept-publication.ts';
+import { bodyUnread, fenceBody } from '../page-body/page-shape.ts';
 import { FACTS_FENCE_BEGIN } from '../facts-fence.ts';
 import { TAKES_FENCE_BEGIN } from '../takes-fence.ts';
 import { readJournalLimits } from './limits.ts';
-import { withCoordinatedWrite } from './context.ts';
+import { withCoordinatedWrite, withTrustKeep } from './context.ts';
+import { canHandOver, pageItemLeaves, withFencesInBody } from '../connectors/fence-carry.ts';
+import { carryPageRecords } from '../page-state/carry-records.ts';
+import { markMovedOn } from './moved-on.ts';
 import { maintenanceAttribution, suppliedTrustMarkerView } from './attribution.ts';
 import { readConnectorV2Cutoff } from './connector-checkpoint-migration.ts';
 import { declarePersistenceProtocol } from './protocol.ts';
+import { purgedItemSkipped, purgedPageOfItem, readAllAgain, type PurgedPage } from '../connectors/purged-item.ts';
 import { intentCarriesPurgedContent } from './purged-intent.ts';
 import { PERSISTENCE_IPC_MAX_BYTES } from './ipc.ts';
 import { prepareFactsBackstop, type FactsBackstopStatus } from './effect-facts.ts';
 import { CONNECTOR_FACTS_PAGE_LIMIT } from '../connectors/api-source.ts';
-import type { GoogleSourceConfig } from '../google/types.ts';
+import type { GoogleSourceConfig } from '../google/types.ts'; import { carryOwnText } from '../google/own-text.ts';
 import { isTrustTier, minTrust } from '../trust/tier.ts';
-import { CONNECTOR_AUTHOR_PREFIX } from './content-author-schema.ts';
+import { CONNECTOR_AUTHOR_PREFIX, CONNECTOR_NOTES_AUTHOR_PREFIX } from './content-author-schema.ts';
 import { carryOwnerTranscriptFence } from '../published-works/transcript-fence.ts';
 
 interface ConnectorLease { handle: DbLockHandle; signal: AbortSignal; }
@@ -83,6 +89,8 @@ const LEASE_SQL = `SELECT id FROM gbrain_cycle_locks
       WHERE id=$1 AND acquisition_token=$2::uuid AND extract(epoch from acquired_at)::text=$3
         AND ttl_expires_at>now() FOR SHARE`;
 const SOURCE_SQL = 'SELECT incarnation,archived,local_path,config FROM sources WHERE id=$1';
+/** The same row for an import that writes, which also has to know whether the source has purged pages. */
+const PUBLISHED_SOURCE_SQL = 'SELECT incarnation,archived,local_path,config,EXISTS(SELECT 1 FROM page_purges WHERE source_id=$1) AS purges FROM sources WHERE id=$1';
 /**
  * #9990: plain reads of rows that stay put for a whole run (the lease, the source row, the owner binding, the writer
  * grant, the mirror and slug-root modes), which one connector call (a page read, an import, a delete) used to send up to
@@ -140,6 +148,13 @@ function callReads(engine: BrainEngine): BrainEngine {
  * rest of the run goes on. Every other failed receipt still fails the run or joins the retry set.
  */
 const purgedRefusal = (row: WriteRequest) => row.state === 'failed' && row.error_code === 'purged_content';
+/** Refused over a table below the timeline of a page that is not live under this name, and the table can go along now: no repair of that page changes the request, so it is tried again. One that still can't be read stays refused, on one receipt. */
+const movedFenceRefusal = async (engine: BrainEngine, row: WriteRequest, snapshot: PageSnapshot | null) => {
+  if (row.state !== 'failed' || row.error_code !== 'connector_fence_below_timeline') return false;
+  if (!snapshot?.page.deleted_at) return !snapshot;
+  const { page } = (await materializedSnapshot(engine, snapshot))!;
+  return !bodyUnread(page) && !conceptPreservationHold({ ...fenceBody(page), ...await withFencesInBody(page) });
+};
 interface StoredCheckpoint { fingerprint: string; completed_keys: unknown[]; at: number | string }
 type GoogleCursorEntry = { generation?: number; state?: { gmail_backfill_done?: boolean; gmail_newest_ms?: number | null } | null };
 
@@ -193,6 +208,8 @@ interface ConnectorIntent extends Record<string, unknown> {
   content?: string;
   googleReceipts?: GoogleReceipts;
   googlePageId?: number;
+  /** A delete: the page that has the item now. */
+  movedTo?: string;
   noEmbed: boolean;
   noSchemaPack: boolean;
   /** #9552: a Slack or meetings import queues no automatic fact extraction (`--no-extract`, or past the run's limit). Not part of the request identity. */
@@ -316,10 +333,9 @@ async function connectorFileTarget(engine: BrainEngine, row: Pick<WriteRequest, 
  * (docs/designs/GIT_CANONICAL_MEMORY.md), so a connector import of one (a calendar event the provider marks private,
  * or a re-render of a page already private) publishes no file. Submission and publication decide it the same way.
  */
-async function strictPrivateImport(engine: BrainEngine, sourceId: string, content: string, sourcePath: string, snapshot: PageSnapshot | null): Promise<boolean> {
+async function strictPrivateImport(engine: BrainEngine, sourceId: string, content: string, sourcePath: string): Promise<boolean> {
   const parsed = parseMarkdown(content, sourcePath);
-  const frontmatter = snapshot?.page.frontmatter.visibility === 'private' ? { ...parsed.frontmatter, visibility: 'private' } : parsed.frontmatter;
-  return isPrivacyPrivatePage({ type: parsed.type, frontmatter }) && await withholdsPrivatePages(engine, sourceId);
+  return isPrivacyPrivatePage({ type: parsed.type, frontmatter: parsed.frontmatter }) && await withholdsPrivatePages(engine, sourceId);
 }
 
 /**
@@ -330,14 +346,14 @@ async function strictPrivateImport(engine: BrainEngine, sourceId: string, conten
  */
 async function strictPrivateFile(engine: BrainEngine, row: Pick<WriteRequest, 'source_id' | 'worktree_id' | 'slug'>, content: string, sourcePath: string,
   snapshot: PageSnapshot | null): Promise<{ file: PreparedMutation['file'] } | null> {
-  if (!await strictPrivateImport(engine, row.source_id, content, sourcePath, snapshot)) return null;
+  if (!await strictPrivateImport(engine, row.source_id, content, sourcePath)) return null;
   const turning = snapshot && !snapshot.page.deleted_at && !isPrivacyPrivatePage({ type: snapshot.page.type, frontmatter: snapshot.page.frontmatter });
   return { file: turning ? await preparePrivateTransition(engine, row, snapshot) : undefined };
 }
 
 /** #9552: the connectors whose imports queue fact extraction, as an unmanaged sync does; never Google mail or GitHub. */
 function factsConnector(connector: ConnectorKind): boolean {
-  return connector === 'slack' || connector === 'meetings' || connector === 'imessage';
+  return connector === 'slack' || connector === 'meetings' || connector === 'imessage' || connector === 'collector';
 }
 
 export async function beginConnectorSync(engine: BrainEngine, sourceId: string, connector: ConnectorKind,
@@ -768,17 +784,20 @@ export class ManagedConnectorSync {
       { source_id: this.sourceId, worktree_id: this.binding.worktree_id, slug }, snapshot, serializePageToMarkdown(snapshot.page, snapshot.tags));
     return snapshot?.page ?? null;
   }
-  /** `purged` marks a skip because the content matches a page purge tombstone (#8938), so the caller derives nothing from it. */
-  async importMarkdown(sourcePath: string, content: string): Promise<{ slug: string; chunks: number; status: 'imported' | 'skipped'; created: boolean; purged?: true; pending?: true; writeId?: string }> {
+  /** `item`: the collector's item the page shows; a page that names another one, or none, is left alone. `purged` marks a skip because the content matches a page purge tombstone (#8938), so the caller derives nothing from it. */
+  async importMarkdown(sourcePath: string, content: string, item?: string): Promise<{ slug: string; chunks: number; status: 'imported' | 'skipped'; created: boolean; purged?: true; pending?: true; writeId?: string }> {
     const slug = slugifyPath(sourcePath);
-    const done = await this.submit('connector_v2_import', slug, sourcePath, { content });
+    content = await withStoredLabels(this.engine, this.sourceId, content, slug);
+    const done = await this.submit('connector_v2_import', slug, sourcePath, { content }, false, item);
     if (!done.row) return { slug, chunks: 0, status: 'skipped', created: false, ...(done.purged ? { purged: true as const } : {}) };
     if (done.pending) return { slug, chunks: 0, status: 'imported', created: done.created, pending: true, writeId: done.row.id };
     return { slug, chunks: Number(done.row.outcome?.chunks ?? 0), status: done.row.outcome?.noop ? 'skipped' : 'imported', created: done.row.outcome?.status === 'created' };
   }
-  async delete(slug: string, sourcePath: string | null): Promise<boolean> {
+  /** `movedTo`: the item's page has this name now, so everything else the deleted page holds goes there first (#13087). */
+  async delete(slug: string, sourcePath: string | null, movedTo?: string): Promise<boolean> {
     slug = slugifyPath(`${slug}.md`);
-    const done = await this.submit('connector_v2_delete', slug, sourcePath, {});
+    if (movedTo && !await canHandOver(this.engine, this.sourceId, slug, movedTo)) return false;
+    const done = await this.submit('connector_v2_delete', slug, sourcePath, movedTo ? { movedTo } : {});
     if (!done.row) return false;
     return done.pending || done.row.outcome?.noop !== true;
   }
@@ -1003,14 +1022,14 @@ export class ManagedConnectorSync {
    * checkpoint waits on, and it never joins the automatic retry set. The item stays skipped on every run that lists the
    * same content until the owner clears the tombstone (`gbrain pages unpurge <slug>`).
    */
-  private skipPurged(slug: string, row: WriteRequest | null): void {
+  private skipPurged(slug: string, row: WriteRequest | null, item?: PurgedPage): void {
     if (row) {
       this.receipts = this.receipts.filter(id => id !== row.id);
       for (const stage of this.staged) stage.receipts = stage.receipts.filter(id => id !== row.id);
     }
     this.counts.purged_skipped++;
     this.purged.push({ slug, request_id: row?.request_id ?? null, at: new Date().toISOString() });
-    process.stderr.write(`[connector] ${this.sourceId}: skipped ${slug}: its content matches a page purge tombstone${row ? ` (request ${row.request_id})` : ''}; `
+    process.stderr.write(item ? `[connector] ${this.sourceId}: ${purgedItemSkipped(this.sourceId, slug, item, this.connector, true)}\n` : `[connector] ${this.sourceId}: skipped ${slug}: its content matches a page purge tombstone${row ? ` (request ${row.request_id})` : ''}; `
       + `the rest of the sync continues. To let it back in: gbrain pages unpurge ${slug}\n`);
   }
   /**
@@ -1025,15 +1044,18 @@ export class ManagedConnectorSync {
    * #6831: screens a page import against the source's page purge tombstones before admission, with the content hash
    * the pages guard compares (`intentCarriesPurgedContent`), so a purged item that keeps being listed costs no refused
    * receipt per run. A miss here (the publication renders different bytes, or a purge lands mid-run) still ends in the
-   * guard's refusal, which `submit` and the pending-set paths skip the same way.
+   * guard's refusal, which `submit` and the pending-set paths skip the same way. An item whose page was purged and that
+   * has another text now is skipped too: the answer then names the purged page.
    */
-  private async carriesPurgedPage(slug: string, content: string | undefined): Promise<boolean> {
-    return this.hasPagePurges && this.purgedNow(slug, content);
+  private async carriesPurgedPage(slug: string, content: string | undefined): Promise<{ item?: PurgedPage } | null> {
+    return this.hasPagePurges ? this.purgedNow(slug, content) : null;
   }
-  /** Whether a page tombstone of the source matches this content now, read without the per-run presence shortcut. */
-  private async purgedNow(slug: string, content: string | undefined): Promise<boolean> {
-    if (!content) return false;
-    return intentCarriesPurgedContent(this.engine, { source_id: this.sourceId, slug, intent: { content } }, { facts: false, pages: true });
+  /** Whether a page tombstone of the source matches this content or its item now, read without the per-run presence shortcut. */
+  private async purgedNow(slug: string, content: string | undefined): Promise<{ item?: PurgedPage } | null> {
+    if (!content) return null;
+    if (await intentCarriesPurgedContent(this.engine, { source_id: this.sourceId, slug, intent: { content } }, { facts: false, pages: true })) return {};
+    const item = await purgedPageOfItem(this.engine, this.sourceId, content, slug);
+    return item ? { item } : null;
   }
   /**
    * Fix wave 4: marks connector items held by this run. Only their terminal,
@@ -1114,7 +1136,7 @@ export class ManagedConnectorSync {
       if (kind === 'connector_v2_delete') {
         if (this.binding || prepared.noop !== true) return false;
       } else {
-        const databaseOnly = !this.binding || !prepared.file && await strictPrivateImport(reads, this.sourceId, intent.content ?? '', sourcePath ?? `${slug}.md`, snapshot);
+        const databaseOnly = !this.binding || !prepared.file && await strictPrivateImport(reads, this.sourceId, intent.content ?? '', sourcePath ?? `${slug}.md`);
         // #10559: like working-tree sync (#5751), a pending contextual-mode stamp is waived: a no-op publication never
         // stamps it, so admitting it wrote a receipt for the same unchanged page on every sweep that re-fetched it.
         const verdict = await inspectUnchanged(reads, { prepared, snapshot, sourcePath, databaseOnly, waive: ['contextual_mode'] });
@@ -1128,13 +1150,14 @@ export class ManagedConnectorSync {
     }
   }
   /** `inflight`: a cursor save still pending after its wait is kept as the run's in-flight save instead of stopping the sweep. */
-  private async submit(kind: ConnectorIntentKind, slug: string, sourcePath: string | null, extra: Partial<ConnectorIntent>, inflight = false):
+  private async submit(kind: ConnectorIntentKind, slug: string, sourcePath: string | null, extra: Partial<ConnectorIntent>, inflight = false, item?: string):
     Promise<{ row: WriteRequest | null; pending: boolean; created: boolean; purged?: true }> {
     await this.awaitPagePending(slug);
     await this.awaitPageMirror(slug);
     const reads = callReads(this.engine);
     await this.recover(slug, reads);
     const snapshot = await this.engine.readPageSnapshot(slug, { sourceId: this.sourceId, includeDeleted: true });
+    if (item !== undefined && snapshot && snapshot.page.frontmatter.collector_item !== item) throw opError('page_identity_changed', 'The page at this path shows something else.', `${slug} in ${this.sourceId} was written since the collector looked, so its item is set aside and nothing was written.`);
     if (kind === 'connector_v2_google_receipts') {
       if (!snapshot || snapshot.page.id !== extra.googlePageId) throw opError('page_identity_changed', 'The historical Gmail page was deleted or recreated.',
         `Page ${slug} in ${this.sourceId} was deleted or recreated after the attachment repair read it, so its receipts were not patched. Read the current page, then run gbrain google attachments backfill --source ${this.sourceId} again.`,
@@ -1193,9 +1216,11 @@ export class ManagedConnectorSync {
     // #6831: a replayed purged refusal stays skipped (even under --retry-failed) while its tombstone stands; once the
     // owner cleared it, the item gets one automatic retry through the guarded retry path below.
     if (kind === 'connector_v2_import' && row && purgedRefusal(row) && row.request_id === (this.retryApprovals.get(baseRequestId) ?? baseRequestId)) {
-      if (await this.purgedNow(slug, extra.content)) { this.skipPurged(slug, row); return { row: null, pending: false, created: false, purged: true }; }
+      const purged = await this.purgedNow(slug, extra.content);
+      if (purged) { this.skipPurged(slug, row, purged.item); return { row: null, pending: false, created: false, purged: true }; }
       this.autoRetry.add(baseRequestId);
     }
+    if (row && await movedFenceRefusal(this.engine, row, snapshot)) this.autoRetry.add(baseRequestId);
     const automatic = this.autoRetry.has(baseRequestId);
     const mayRetry = (row: WriteRequest | null) => (this.retryFailed || automatic) && row && ['failed', 'conflict'].includes(row.state) &&
       row.request_id === (this.retryApprovals.get(baseRequestId) ?? baseRequestId);
@@ -1254,8 +1279,9 @@ export class ManagedConnectorSync {
         this.counts.skipped_unchanged++;
         return { row: null, pending: false, created: false };
       }
-      if (kind === 'connector_v2_import' && await this.carriesPurgedPage(slug, extra.content)) {
-        this.skipPurged(slug, null);
+      const purged = kind === 'connector_v2_import' ? await this.carriesPurgedPage(slug, extra.content) : null;
+      if (purged) {
+        this.skipPurged(slug, null, purged.item);
         return { row: null, pending: false, created: false, purged: true };
       }
       row = await this.engine.transaction(async tx => {
@@ -1325,9 +1351,9 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
     throw connectorPublicationRefusal('permission_denied', 'Connector database-only authority does not match its binding.', row,
       `The request's database-only authority no longer matches whether ${row.source_id} has a worktree binding (the source was bound or unbound after admission).`);
   }
-  const validate = async (tx: BrainEngine) => {
+  const validateWith = async (tx: BrainEngine, sourceSql: string) => {
     await validateSyncAuthority(tx, p.syncAuthority, row.slug);
-    const [source] = await tx.executeRaw<ConnectorSource>('SELECT incarnation,archived,local_path,config FROM sources WHERE id=$1', [row.source_id]);
+    const [source] = await tx.executeRaw<ConnectorSource & { purges?: boolean }>(sourceSql, [row.source_id]);
     if (!source || source.archived || source.incarnation !== row.source_incarnation || source.config.kind !== p.connector ||
         !connectorIdentityMatches(connectorIdentity(p.connector, source.config, source.local_path), p.configHash) || source.local_path !== p.sourceRoot) {
       throw connectorPublicationRefusal('source_changed', 'The connector configuration changed after admission.', row,
@@ -1351,7 +1377,12 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
       if (!ownRun && digest(cursorOnly(checkpoint?.completed_keys)) !== digest(cursorOnly(p.checkpointBefore))) throw connectorPublicationRefusal('revision_conflict', 'The connector checkpoint changed before publication.', row,
         `Another run moved the connector cursor of ${row.source_id} before this write published.`);
     }
+    // The page can have been purged while this write waited, or since the sync began.
+    const purged = source.purges && p.kind === 'connector_v2_import' && typeof p.content === 'string' ? await purgedPageOfItem(tx, row.source_id, p.content, row.slug) : null;
+    if (purged) throw connectorPublicationRefusal('purged_content', 'The page of this item was purged.', row,
+      `The owner purged ${purged.slug} in ${row.source_id}, the page of this item, so the item stays out of the brain. To let it back in: gbrain pages unpurge ${purged.slug} --source ${row.source_id}, then ${readAllAgain(row.source_id, String(source.config.kind ?? ''), true)}`);
   };
+  const validate = (tx: BrainEngine) => validateWith(tx, SOURCE_SQL);
   await validate(engine);
   if (p.kind === 'connector_v2_checkpoint') return { observedRevision: null, sourceExclusive: true, validate, apply: async tx => {
     const [current] = await tx.executeRaw<{ completed_keys: unknown[] }>("SELECT completed_keys FROM op_checkpoints WHERE op='managed-connector' AND fingerprint=$1 FOR UPDATE", [p.checkpointKey]);
@@ -1379,10 +1410,20 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
   const deleteFile = p.kind === 'connector_v2_delete' ? await prepareFileTarget(engine, row, snapshot, null) : undefined;
   if (p.kind === 'connector_v2_delete') return { observedRevision: snapshot?.revision ?? null, sourceExclusive: true, validate,
     file: deleteFile, ...databaseOnlyPublication(row, deleteFile),
+    ...(p.movedTo ? { additionalPageKeys: [{ sourceId: row.source_id, slug: p.movedTo }] } : {}),
     noop: !snapshot || snapshot.page.deleted_at != null, apply: async tx => {
       if (snapshot && snapshot.page.deleted_at == null) {
-        await tx.createVersion(row.slug, { sourceId: row.source_id });
-        await tx.softDeletePage(row.slug, { sourceId: row.source_id });
+        const last = await tx.createVersion(row.slug, { sourceId: row.source_id });
+        if (p.movedTo && !await tx.getPage(p.movedTo, { sourceId: row.source_id })) throw connectorPublicationRefusal('revision_conflict', 'The page that replaced this one is gone.', row,
+          `Page ${p.movedTo} in ${row.source_id} was deleted before ${row.slug} could hand its records over, so ${row.slug} stays.`);
+        if (p.movedTo && !await canHandOver(tx, row.source_id, row.slug, p.movedTo)) throw connectorPublicationRefusal('revision_conflict', 'Two pages of one item hold different records.', row,
+          `${row.slug} and ${p.movedTo} in ${row.source_id} each hold notes, facts, takes or tags the other lacks, so ${row.slug} stays.`);
+        if (p.movedTo) await tx.createVersion(p.movedTo, { sourceId: row.source_id });
+        const moved = p.movedTo ? await carryPageRecords(tx, row.source_id, row.slug, p.movedTo) : undefined;
+        // The history went along; the text this delete starts from stays with the deleted page.
+        if (moved) await tx.executeRaw("UPDATE page_versions SET page_id = $2 WHERE id = $1 AND body_storage IS DISTINCT FROM 'segmented'", [last.id, moved.from]);
+        await withTrustKeep(tx, ['pages'], () => tx.softDeletePage(row.slug, { sourceId: row.source_id }));
+        if (moved) await markMovedOn(tx, moved.from, moved.to);
       }
       return { status: 'soft_deleted', slug: row.slug, source_id: row.source_id, noop: !snapshot || snapshot.page.deleted_at != null };
     } };
@@ -1400,33 +1441,44 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
       `The recorded source path is empty, escapes the source, or does not map to ${row.slug}.`);
   }
   const activePack = p.noSchemaPack ? undefined : (await loadActivePackForEngine(engine, { remote: false, sourceId: row.source_id }).catch(() => null))?.manifest;
-  const parsed = parseMarkdown(p.content, row.slug, { activePack });
+  // The write may have waited: the page, or the one it replaces, can have other labels by now.
+  const rendered = await withStoredLabels(engine, row.source_id, p.content, row.slug).catch(error => {
+    throw error instanceof LabelsUnsettledError ? connectorPublicationRefusal('revision_conflict', error.message, row, `Page ${row.slug} in ${row.source_id} was not written.`) : error;
+  });
+  const parsed = parseMarkdown(rendered, row.slug, { activePack });
   if (parsed.slug !== row.slug) throw connectorPublicationRefusal('invalid_params', 'The connector content changes its page identity.', row,
     `The provider content's frontmatter names a slug other than ${row.slug}.`);
-  // #5567: carry materialized and database-only timeline rows forward into the connector render.
-  const carried = await materializeTimeline(engine, parsed, row.slug, snapshot, 'preserving');
-  // Facts and takes fences added on the brain (remember, loop extraction) are not part of the provider's render;
-  // carry them over verbatim so a re-render does not expire those facts. A render that brings its own fence
-  // (a provider body that contains one) owns it, and ambiguous stored fences are left to the existing path.
+  // No connector renders a timeline: the stored one, added on the brain, stays word for word, with its database rows (#5567, fence-carry.ts).
+  // An item that got another name has its additions on the page it leaves, which is deleted next (#13087).
+  const keepsOwnText = p.connector !== 'published-works';
+  const leftFor = keepsOwnText && (!snapshot || snapshot.page.deleted_at) ? await pagesLeftFor(engine, row.source_id, parsed.frontmatter, row.slug) : [];
+  const leaves = await pageItemLeaves(engine, row.source_id, row.slug, p.connector === 'google' || p.connector === 'apple-contacts' ? leftFor : [], 'Managed connector fence carry');
+  const left = leaves === 'kept' ? null : leaves;
+  const leftTags = left?.tags.filter(tag => !parsed.tags.includes(tag)) ?? [];
+  if (snapshot?.page.deleted_at) Object.assign(snapshot.page, await withFencesInBody(snapshot.page));
+  const kept = left ?? (leaves === 'kept' ? null : snapshot);
+  const storedTimeline = parsed.timeline?.trim() ? '' : kept?.page.timeline?.trim() ?? '';
+  const carried = await materializeTimeline(engine, storedTimeline ? { ...parsed, timeline: storedTimeline } : parsed, row.slug, snapshot, 'preserving');
+  // Facts and takes fences added on the brain (remember, loop extraction) are carried over verbatim, so a re-render does
+  // not expire them. A render that brings its own fence owns it; ambiguous stored fences are left to the existing path.
   const hasFence = (text: string | null | undefined) => [FACTS_FENCE_BEGIN, TAKES_FENCE_BEGIN].some(begin => (text ?? '').includes(begin));
   // Fix wave 4: a stored fence the render cannot carry verbatim (below the timeline sentinel, duplicated,
   // unbalanced or unparseable) is refused instead of silently expiring its rows on re-render.
-  const storedFence = snapshot && !hasFence(parsed.compiled_truth) && (hasFence(snapshot.page.compiled_truth) || hasFence(snapshot.page.timeline));
-  const hold = storedFence ? conceptPreservationHold(snapshot!.page) : null;
+  const storedFence = kept && !hasFence(parsed.compiled_truth) && (hasFence(kept.page.compiled_truth) || hasFence(kept.page.timeline));
+  const hold = storedFence ? conceptPreservationHold(kept!.page) : null;
   if (hold) throw connectorFenceRefusal(row.source_id, row.slug, hold);
-  const fenced = storedFence && hasFence(snapshot!.page.compiled_truth)
-    ? preserveCanonicalFences(snapshot!.page, parsed.compiled_truth) : parsed.compiled_truth;
-  const content = carryOwnerTranscriptFence(p.connector === 'published-works' ? (snapshot?.page ?? null) : null, (carried.materialized || fenced !== parsed.compiled_truth) && snapshot
-    ? serializePageToMarkdown({ ...snapshot.page, ...parsed, compiled_truth: fenced, timeline: carried.timeline, type: parsed.typeExplicit ? parsed.type : snapshot.page.type }, parsed.tags)
-    : p.content, p.sourcePath);
+  const provided = storedFence && hasFence(kept!.page.compiled_truth) ? preserveCanonicalFences(kept!.page, parsed.compiled_truth) : parsed.compiled_truth;
+  const fenced = keepsOwnText ? await carryOwnText(engine, p.connector as ConnectorKind, row.source_id, row.slug, snapshot?.page, parsed, provided, leftFor) : provided;
+  const content = carryOwnerTranscriptFence(p.connector === 'published-works' ? (snapshot?.page ?? null) : null, fenced !== provided || (carried.materialized || storedTimeline || fenced !== parsed.compiled_truth || leftTags.length > 0) && kept
+    ? serializePageToMarkdown({ ...kept?.page, ...parsed, compiled_truth: fenced, timeline: carried.timeline, type: parsed.typeExplicit || !kept ? parsed.type : kept.page.type } as Page, [...parsed.tags, ...leftTags])
+    : rendered, p.sourcePath);
   let prepared: PreparedContentImport | undefined;
   const tier = 'external_untrusted';
   const result = await importFromContent(engine, row.slug, content, { sourceId: row.source_id, sourcePath: p.sourcePath,
-    filename: basename(p.sourcePath).replace(/\.mdx?$/i, ''), noEmbed: true, allowEmptyOverwrite: true, activePack, content_author: `${CONNECTOR_AUTHOR_PREFIX}${p.connector}`,
+    filename: basename(p.sourcePath).replace(/\.mdx?$/i, ''), noEmbed: true, allowEmptyOverwrite: true, activePack, content_author: fenced === provided ? `${CONNECTOR_AUTHOR_PREFIX}${p.connector}` : parseMarkdown(content, row.slug, { activePack }).timeline?.trim() ? null : `${CONNECTOR_NOTES_AUTHOR_PREFIX}${p.connector}`,
     // #5575 A3: connector free text (mail bodies, invite descriptions, issue text) is external and gated.
     writeGate: { tier, origin: { channel: `connector:${p.connector}`, connector: String(p.connector), source_uri: p.sourcePath }, requestId: row.id },
     prepareFrontmatter: page => {
-      if (snapshot?.page.frontmatter.visibility === 'private') page.frontmatter.visibility = 'private';
       // #9676: every import renders the marker (#8052 carried an existing one only), as the least trusted of the stored marker
       // and this import's tier, so the file and the stored tier agree from the first write and a marker never raises the page.
       const stored = snapshot?.page.frontmatter.trust_tier;
@@ -1447,7 +1499,7 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
   // #10629: a no-op never rewrites the file, so its target keeps the stored marker (or its absence, on a page imported
   // before #9676), not the one this import stamped; otherwise the no-op check admits it as canonical_file_differs every sweep.
   if (ready.noop && snapshot) page.frontmatter = suppliedTrustMarkerView(page.frontmatter, snapshot.page.frontmatter.trust_tier);
-  const strictPrivate = await strictPrivateFile(engine, row, p.content, p.sourcePath, snapshot);
+  const strictPrivate = await strictPrivateFile(engine, row, rendered, p.sourcePath, snapshot);
   const target = strictPrivate ? strictPrivate.file
     : await connectorFileTarget(engine, row, snapshot, serializePageToMarkdown(page, tags), p.sourcePath, p.canonicalRoot);
   // Google pages hold private mail: derived here from the stored connector, never submitted, so request ids are unchanged.
@@ -1455,7 +1507,11 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
   if (file && (file.path !== p.filePath || file.expectedBeforeHash !== p.fileBeforeHash)) throw connectorPublicationRefusal('source_changed', 'The connector canonical file changed during preparation.', row,
     `The canonical file of ${row.slug} in ${row.source_id} changed on disk while this connector write was being prepared.`);
   return { observedRevision: ready.observedRevision, sourceExclusive: true,
-    validate: async tx => { await validate(tx); await ready.validate(tx); await assertTimelineRowsShown(tx, carried.rows); },
+    validate: async tx => {
+      await validateWith(tx, ready.noop && !snapshot?.page.deleted_at ? SOURCE_SQL : PUBLISHED_SOURCE_SQL); await ready.validate(tx); await assertTimelineRowsShown(tx, carried.rows);
+      if (await withStoredLabels(tx, row.source_id, p.content!, row.slug) !== rendered) throw connectorPublicationRefusal('revision_conflict', 'The connector page changed during preparation.', row,
+        `Who may read ${row.slug} in ${row.source_id} changed while this connector write was being prepared.`);
+    },
     file, ...databaseOnlyPublication(row, file), noop: ready.noop, deferEmbedding: p.noEmbed,
     ...(ready.afterCommit ? { afterCommit: (target: BrainEngine) => ready.afterCommit!(target) } : {}), apply: async tx => {
     const installed = await ready.apply(tx);

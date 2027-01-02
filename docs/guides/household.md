@@ -99,6 +99,7 @@ shared with helpers, so it is refused until the replace runs. Explicitly passing
 `--about`, `--role`, or `--source` selector (or an empty or `null` `source_id`, `about`, or `role` on `household_replace`) fails closed with
 `invalid_params` before changing any record instead of falling back to the ambient source or a whole-source replace; `gbrain household due`,
 `add`, `mark`, and `list` likewise reject blank scoping flags (and `due` rejects multi-slug `--about`).
+Without `--source`, every `gbrain household` command works in the source `default`, also when `gbrain sources current` names another one.
 
 To set up the people, groups, folder rules and keys in one step, run `gbrain setup <harness> --shape household`
 ([tutorial](../tutorials/household-brain.md)).
@@ -148,7 +149,7 @@ group) ends in `[DM only]`, so an agent in a group chat uses it for the work but
 owner still gets every line. If the shared session-start budget cannot fit
 it, it shrinks to one line (`at_risk: 3 items need you; call at_risk.`). OpenClaw gets the same block once per
 session through gbrain's core-memory lane when `gbrain serve` answers it, and pull callers get it from `context_pack`
-with `at_risk: true` (private records only with `include_private: true` on a trusted local call). Only the owner's
+with `at_risk: true` (private records for the brain owner only, and not with `include_private: false`). Only the owner's
 own local session is pushed the block: a member-bound or read-only serve, `gbrain serve --http` and OpenClaw's
 direct-Postgres path push nothing, and their callers ask `at_risk` instead. Quarantined pages and pages under the
 caller's trust floor never count.
@@ -193,7 +194,7 @@ checks that with real agents on a keyless brain with no git repository, seeded w
 
 It costs a few dollars of model use, so it runs only when you ask:
 `GBRAIN_TEST_LIVE_HOUSEHOLD=1 GBRAIN_TEST_KEEP_PROVIDER_KEYS=1 bun test test/e2e/household-cross-harness-real.serial.test.ts`,
-with the `claude` (2.1.280 or newer, for Opus 5.5) and `codex` commands, and `ANTHROPIC_API_KEY` plus `CODEX_API_KEY`
+with the `claude` (2.1.354 or newer, for Opus 5.6) and `codex` (0.177.3 or newer, for GPT-6.3 Astra) commands, and `ANTHROPIC_API_KEY` plus `CODEX_API_KEY`
 or `OPENAI_API_KEY`. If you ask for it and something is missing, it fails and names what. It uses no judge and publishes
 no number. The seed script refuses a directory that already has a `.gbrain` folder, and removes the folder it made if seeding fails.
 
@@ -255,9 +256,5 @@ when the old one is archived. This applies to every write, `put_page` and `edit_
 
 ## account_number_key
 
-A field, the body or the timeline of a household record looked like a full account, card or routing number (on any
-write: the household tools, `put_page`, `edit_page` or sync), so nothing was saved and the value is not repeated back.
-Leave the number out (the last four digits in a title are fine) and keep it in your bank or password manager.
-A frontmatter key shaped like a number counts too, and its name is not repeated back either. Calendar dates and date
-ranges (`2026-12-03 - 2027-01-03`) are never read as numbers. Keys named `account`, `acct`, `iban` or `routing`
-count on their own; a plain `bank` or `card` key only counts when it names the number (`card_number`, `bank_no`).
+Older versions refused a household record that held something shaped like an account, card or phone number. Nothing
+returns this code any more: records are saved as written. Make the same write again, or run `gbrain sync`.

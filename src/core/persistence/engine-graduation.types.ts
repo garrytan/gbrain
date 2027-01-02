@@ -93,8 +93,7 @@ export interface InventoryEntry {
   kind: 'table' | 'view';
   class: InventoryClass;
   /**
-   * Which engines hold this relation. `rust` is false on every row until the Rust engine stores the relation
-   * (docs/designs/RUST_ENGINE.md); a later PR that adds Rust storage for a relation flips its row.
+   * Which engines hold this relation.
    */
   engines: { pglite: boolean; postgres: boolean; rust: boolean };
   lossKind: LossKind;
@@ -173,8 +172,10 @@ export interface TargetProbe {
   embeddingColumns: readonly EmbeddingColumn[];
   /** Other sessions on the target database (informational). */
   otherSessions: number;
-  /** The connecting role: initSchema needs superuser, or BYPASSRLS plus a pre-created auto-RLS event trigger it owns the function of. */
+  /** The connecting role. On a server with a Data API role, initSchema needs superuser, or BYPASSRLS plus a pre-created auto-RLS event trigger. */
   role?: { name: string; superuser: boolean; bypassRls: boolean };
+  /** A PostgREST role (anon, authenticated, authenticator, service_role) exists, so the public schema may be served to others. */
+  dataApi?: boolean;
   /** The v35 `auto_rls_on_create_table` event trigger and the owner of `public.auto_enable_rls()` (null when absent). */
   autoRls?: { eventTrigger: boolean; functionOwner: string | null };
 }
@@ -207,6 +208,12 @@ export interface TableCheckpoint {
   /** Batches copied so far; a table whose state is not 'copied' is re-copied with its FK closure. */
   batches: number;
   disabledTriggers: boolean;
+}
+
+/** A schema in the target database with every table that held rows before `--force` replaced them. gbrain never reads or deletes it. */
+export interface KeptCopy {
+  schema: string;
+  tables: readonly { relation: string; rows: number }[];
 }
 
 export interface GraduationManifest {
@@ -245,6 +252,8 @@ export interface GraduationManifest {
   batchSize?: number;
   /** The run was approved with --force (its plan hash bound the target's destructive snapshot). */
   force?: boolean;
+  /** `--force`: where the target's earlier contents were copied before anything there was replaced. */
+  keptCopy?: KeptCopy;
   /** Mount ids whose database_path named the source, rewritten at the routing flip. */
   rewrittenMounts?: readonly string[];
 }
@@ -299,6 +308,8 @@ export interface GraduationPlan {
   triggerBypass: TriggerBypass | null;
   tables: readonly TablePlanRow[];
   blockers: readonly GraduationBlocker[];
+  /** `--force` on a target that holds data: every table the run replaces and the rows it holds now, pages first. */
+  wipes?: readonly { relation: string; rows: number }[];
   estimateSeconds: { copy: number; verify: number; doctor: number; total: number };
   /** "measured at run start" when a live serve holds the source. */
   sourceMeasured: 'now' | 'at_run_start';
@@ -338,6 +349,8 @@ export interface GraduationReceipt {
   targetDisplayUrl?: string;
   /** Where the source data dir was moved (`<path>.graduated-<run_id>`). */
   retainedPath?: string;
+  /** What a `--force` run replaced on the target. */
+  keptCopy?: KeptCopy;
   /** True when a live serve handed the source over through the intent marker. */
   serveHandoff?: boolean;
   /** Failing doctor check names on each side; the cutover gate is `target` empty. */
@@ -410,6 +423,8 @@ export interface GraduationStatusDoc {
   /** A live process owns the run (its kernel lock is held). */
   liveRun: { pid: number } | null;
   tables: readonly TableCheckpoint[];
+  /** What a `--force` run replaced on the target. */
+  keptCopy?: KeptCopy;
   /** graduation_split_brain: both paths side by side so the agent can relay a concrete choice. */
   splitBrain?: readonly { path: string; brainId: string | null; rows: number; newestWriteAt: string | null }[];
   /** The next command for this state (resume, rollback, nothing), echoing the user's spelling. */
@@ -422,6 +437,8 @@ export interface GraduationRollbackResult {
   restoredPath: string | null;
   /** Operational differences dropped by the rollback (telemetry, logs, queue state). */
   dropped: readonly { relation: string; rows: number; lossKind: LossKind }[];
+  /** What a `--force` run had replaced on the target; a rollback leaves the copy there. */
+  keptCopy?: KeptCopy;
 }
 
 export interface GraduationEngines {

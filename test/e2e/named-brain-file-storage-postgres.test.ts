@@ -63,7 +63,8 @@ describeDb('file storage when a named brain is chosen', () => {
     await brains.team.executeRaw(`INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, mime_type, size_bytes, content_hash)
       SELECT source_id, slug, id, 'floor-plan.txt', 'people/example/floor-plan.txt', 'text/plain', 1, 'sha256:00' FROM pages WHERE slug = 'people/example'`);
     const before = fileHashes(storage);
-    const run = await brains.gbrain(['--brain', TEAM, 'delete', 'people/example', '--purge', '--force', '--json']);
+    const shown = await brains.gbrain(['--brain', TEAM, 'delete', 'people/example', '--purge', '--dry-run', '--json']);
+    const run = await brains.gbrain(['--brain', TEAM, 'delete', 'people/example', '--purge', '--expected-revision', JSON.parse(shown.stdout).expected_revision, '--json']);
     expect(fileHashes(storage)).toEqual(before);
     expect(await brains.slugs(brains.team), run.stderr).toEqual([]);
     expect(run.stdout).toContain('people/example/floor-plan.txt');

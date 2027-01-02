@@ -1,14 +1,16 @@
 import { throwIfHeld } from '../trust/gate-outcomes.ts';
+import { emitReplacedNotice } from './git-push-holds.ts';
+import { emitKeptFilesNotice } from '../kept-files.ts';
 import { screenWriteSecrets } from './write-secrets.ts';
 import { assertStorageSourceWriter } from '../storage-manifest/door.ts';
 import { forgetRequiresOwner, guardRemoteForget, remoteForgetRaced, supersessionGuarded } from '../trust/supersede-handlers.ts';
-import { storedTrustTier } from '../trust/tier.ts';
+import { isGuessOrigin, saveKeepsFact, storedTrustTier } from '../trust/tier.ts';
 import { randomUUID } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import type { OperationContext } from '../ops/contract.ts';
 import { opError, OperationError, verbError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
-import { enforceClientSlugFence, enforceSubagentSlugFence, federatedSearchScope, validatePageSlug } from '../ops/context.ts';
+import { enforceClientSlugFence, enforceSubagentSlugFence, federatedSearchScope, slugOutsideCallerFence, validatePageSlug } from '../ops/context.ts';
 import { hasScope } from '../scope.ts';
 import { isNullLikeEntity } from '../facts/write-single.ts';
 import { isFactWithdrawn, planFactWithdrawal } from '../facts/withdrawal.ts';
@@ -22,6 +24,8 @@ import { excludesPrivateWrites, storedOwnerSpeaksForItself } from './page-visibi
 import { emitFenceNotice, initializeLocalPersistence, requestPrincipalForContext } from './page-mutations.ts';
 import { authorizeStoredRequest, submissionAuthority } from './authority.ts';
 import { admitWrite, assertPageRequestIdentity, assertReplayIntent, getWriteRequest, intentDigest } from './journal.ts';
+import { withRefreshFenceBudget } from './admission-retry.ts';
+import { writeWaitLeft, type WriteWait } from './write-wait.ts';
 import { assertPersistenceAccepting, registerMutationPreparer, waitForWrite, writeResponse } from './service.ts';
 import { claimWorktree, getWorktreeBinding, type WorktreeBinding } from './ownership.ts';
 import { resolveFactWriteTarget } from './fact-write-target.ts';
@@ -30,10 +34,10 @@ import { readOnlyMirrorForgetError } from './unbound-source.ts';
 import { clientRequestIdOf, parseMutationPrecondition } from './preconditions.ts';
 import { grantedWriteSource, readsButWritesOnly, writeGrantRefusal } from './write-grant.ts';
 import type { WriteAuthority, WriteRequest } from './model.ts';
-import { activeUnlinkedCopy, prepareMemoryMutation } from './memory-prepare.ts';
+import { activeUnlinkedCopy, prepareMemoryMutation, unstatedFactDate } from './memory-prepare.ts';
+import { statedDetails } from '../facts/restatement.ts';
 import { requestChannelTrust } from '../trust/channel.ts';
 import type { FactCandidate, SingleFactIntent } from '../facts/single-prepare.ts';
-import { storedClaim } from '../facts/typed-claim.ts';
 import { moreTrustedCopyTier, ownerReachesFact, readForgetTarget, refuseForgetReachingOtherCopies, refuseMemberForgetReachingOtherCopies, refuseUndoReachingOtherFacts } from './forget-prepare.ts';
 import { callerIsOwner, currentCallerAccess, privateProvenanceFilterUnderPolicy, resolveExcludePrivatePages, withFolderRestricted, worldOnlyFacts } from '../search/private-visibility.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
@@ -42,7 +46,10 @@ import { callerMember, factVisibilitySql, memberFactPage, memberPageIsOwn, membe
 import { perCallWriteSource } from '../access/attest-sources.ts';
 import { MEMBER_PAGE_PREFIX } from '../access/principals.ts';
 import { isGitCheckoutRoot } from '../git-checkout.ts';
-import { crossEntityDuplicateNotice, entityPageMissingNotice } from '../interop-notices.ts';
+import { crossEntityDuplicateNotice, entityPageMissingNotice, privatePageElsewhereNotice } from '../interop-notices.ts';
+import type { Notice } from '../agent-output.ts';
+import { readSlugRedirect } from '../engine-sql/old-slug-facts.ts';
+import { NAME_KEY_PAGE_DIRS } from '../entities/basename-dirs.ts';
 import { findCrossEntityDuplicates } from '../facts/cross-entity-duplicate.ts';
 import { isConnectorPage } from '../facts/connector-pages.ts';
 import { boundedReads } from './bounded-reads.ts';
@@ -146,7 +153,7 @@ async function planRememberTarget(ctx: OperationContext, sourceId: string, sourc
   const { holdingHome, refuseUnheldFact } = await import('../facts/held-fact-move.ts');
   const home = !inferred && memberPage === null && entitySlug !== null && !snapshot && writeThrough ? await holdingHome(ctx.engine, sourceId, entitySlug) : null;
   // An exact page rule on the entity, or an access state this role cannot read: no holding page carries those readers.
-  if (home && 'refused' in home) await refuseUnheldFact(ctx.engine, sourceId, entitySlug!, home.refused, ctx.remote !== false);
+  if (home && 'refused' in home) await refuseUnheldFact(ctx.engine, sourceId, entitySlug!, home, ctx.remote !== false);
   const holdingSlug = home && 'slug' in home ? home.slug : null;
   const holding = holdingSlug ? await ctx.engine.readPageSnapshot(holdingSlug, { sourceId, includeDeleted: true }) ?? 'absent' : null;
   const held = holding !== null && (holding === 'absent' || !holding.page.deleted_at && (Boolean(holding.page.source_path) || holdingSlug !== UNATTRIBUTED_MEMORY_SLUG));
@@ -255,9 +262,7 @@ async function resolveRememberCompanionBinding(
   const { sourceId, source, slug, entitySlug, memberPage, p, factIntent, authority, excludePrivate, heldFor, sandbox, writeThrough, inferred } = input;
   const { binding } = input;
   if (heldFor) return binding;
-  const claim = storedClaim(p);
-  const retires = (d: { status: string; candidate: FactCandidate | null } | null) =>
-    d && (d.status === 'superseded' || (claim !== null && d.status === 'duplicate' && !storedClaim(d.candidate))) ? d.candidate : null;
+  const retires = (d: { status: string; candidate: FactCandidate | null } | null) => d?.status === 'superseded' ? d.candidate : null;
   let candidate = input.replacedCandidate;
   if (!candidate && p.replaces == null && entitySlug !== null && !memberPage) {
     const { decideReplacement, decideSingleFact } = await import('../facts/single-prepare.ts');
@@ -267,16 +272,16 @@ async function resolveRememberCompanionBinding(
         { pageSlug: slug, remote: ctx.remote !== false, excludePrivate, slugPrefixes: authority.slugPrefixes }).catch(() => null);
       candidate = retires(linked);
     }
-    if (!candidate && claim !== null) {
+    if (!candidate) {
       const exact = await decideSingleFact(ctx.engine, sourceId, factIntent, null, null, undefined, { excludePrivate });
       candidate = retires(exact);
     }
   }
   if (!candidate || !isHoldingSlug(candidate.source_markdown_slug) || slug === candidate.source_markdown_slug || candidate.row_num == null) return binding;
   const writerTier = requestChannelTrust({ id: '', operation: 'remember', authority, intent: p })?.tier ?? 'unknown';
-  const keepsUserSaid = p.content_origin === 'inferred'
-    && (candidate.write_origin as { content_origin?: unknown } | null | undefined)?.content_origin === 'user_said';
-  if (supersessionGuarded(writerTier, candidate.trust_tier) || keepsUserSaid) return binding;
+  const { sameClaimText } = await import('../facts/single-prepare.ts');
+  if (supersessionGuarded(writerTier, candidate.trust_tier)
+    || saveKeepsFact({ origin: p.content_origin, named: p.replaces != null, sameClaim: sameClaimText(candidate.fact, factIntent.fact) }, candidate.write_origin)) return binding;
   const companionSnapshot = await ctx.engine.readPageSnapshot(candidate.source_markdown_slug!, { sourceId, includeDeleted: true });
   const companionFileBacked = Boolean(companionSnapshot && !companionSnapshot.page.deleted_at && companionSnapshot.page.source_path?.trim());
   if (!companionFileBacked) return binding;
@@ -298,8 +303,9 @@ async function resolveRememberCompanionBinding(
   return target.binding;
 }
 
-export async function submitRememberMutation(ctx: OperationContext, params: Record<string, unknown>, waitMs?: number,
-  opts: { visibilityDefaulted?: boolean } = {}): Promise<Record<string, unknown>> {
+export async function submitRememberMutation(ctx: OperationContext, params: Record<string, unknown>, wait?: WriteWait,
+  opts: { visibilityDefaulted?: boolean; shareHeld?: string } = {}): Promise<Record<string, unknown>> {
+  const waitLeft = writeWaitLeft(wait);
   registerMutationPreparer('remember', prepareMemoryMutation);
   if (ctx.remote !== false && isRuleSlug(params.entity)) {
     const refused = ruleOwnerOnly(String(params.entity));
@@ -309,7 +315,7 @@ export async function submitRememberMutation(ctx: OperationContext, params: Reco
   params = screened.params;
   const { visibility: _defaulted, ...withoutDefault } = params;
   const sub = await submission(ctx, 'remember', params, opts.visibilityDefaulted ? withoutDefault : params);
-  if (sub.prior) { const prior = sub.prior; const settled = await waitForWrite(ctx.engine, prior, ctx.config, waitMs ?? ctx.writeWaitMs); return rememberLanded(ctx, settled, throwIfHeld(withRememberTarget(prior, () => writeResponse(settled))), { replay: true }); }
+  if (sub.prior) { const prior = sub.prior; const settled = await waitForWrite(ctx.engine, prior, ctx.config, waitLeft?.() ?? ctx.writeWaitMs); return rememberLanded(ctx, settled, throwIfHeld(withRememberTarget(prior, () => writeResponse(settled))), { replay: true }); }
   const { p, sourceId, principal, callerIntent, requestId, clientRequestId } = sub;
   const [source] = await ctx.engine.executeRaw<RememberSource & { role: string | null }>(
     "SELECT incarnation,archived,local_path,config->>'kind' AS kind,config->>'role' AS role FROM sources WHERE id=$1", [sourceId]);
@@ -342,15 +348,20 @@ export async function submitRememberMutation(ctx: OperationContext, params: Reco
   let entitySlug = linked?.target.slug ?? resolved?.slug ?? null;
   const { assertFactNotWithdrawn, decideReplacement, replacementVisibility } = await import('../facts/single-prepare.ts');
   const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
-  const claim = storedClaim(p);
   const sandbox = ctx.viaSubagent === true && !(ctx.allowedSlugPrefixes?.length);
   let plan!: Awaited<ReturnType<typeof planRememberTarget>>;
   let visibility!: 'world' | 'private';
   let heldFor: string | null = null;
+  let keptElsewhere: Notice | null = null;
   // A source-scoped absent identity serializes subjectless facts. Bound writers cannot use it to escape their namespace grant.
   for (;;) {
     plan = linked?.target ?? await planRememberTarget(ctx, sourceId, source, entitySlug, null, call, memberPage);
-    const defaultedVisibility = await rememberVisibility(ctx, call, plan.snapshot?.page);
+    let defaultedVisibility = await rememberVisibility(ctx, call, plan.snapshot?.page);
+    // This source has no page for the subject (a held fact's snapshot is the page that holds it), but the caller keeps a private one elsewhere.
+    if (call.visibilityDefaulted && defaultedVisibility === 'world' && p.share !== true && entitySlug !== null && (plan.heldFor || !plan.snapshot)) {
+      const page = await (await import('./private-fork.ts')).privatePageElsewhere(ctx, sourceId, entitySlug, entity ?? undefined);
+      if (page) { defaultedVisibility = 'private'; keptElsewhere = privatePageElsewhereNotice(sourceId, entitySlug, page); }
+    }
     visibility = call.visibilityDefaulted && p.replaces !== undefined && p.replaces !== null
       ? await replacementVisibility(ctx.engine, sourceId, Number(p.replaces), defaultedVisibility, { remote: ctx.remote !== false })
       : defaultedVisibility;
@@ -368,17 +379,17 @@ export async function submitRememberMutation(ctx: OperationContext, params: Reco
         p.share === true ? 'Share it on a page every reader of this source can read, or drop share to keep the fact on your own page.'
           : 'Share it on a page every reader of this source can read, or pass visibility "private" to keep the fact on your own page.'), { reason: 'share_target_restricted' });
     }
-    // GST-2897 B: a member's share about another enabled member is stored private until the brain owner confirms it.
-    heldFor = p.share === true && ownPage !== null && !ownerSpeaksForItself(ctx) ? await otherMemberSubject(ctx.engine, entitySlug) : null;
-    const factIntent = { fact: String(p.fact).trim(), kind: (p.kind ?? 'fact') as never, visibility, entity_slug: entitySlug, ...(memberPage ? { page_slug: memberPage } : {}) };
+    // GST-2897 B: a member's share about another enabled member is stored private until the brain owner confirms it. A replay runs
+    // without that member, so it carries the hold the first admission gave the share.
+    heldFor = opts.shareHeld ?? (p.share === true && ownPage !== null && !ownerSpeaksForItself(ctx) ? await otherMemberSubject(ctx.engine, entitySlug) : null);
+    const factIntent = { fact: String(p.fact).trim(), kind: (p.kind ?? 'fact') as never, visibility, entity_slug: entitySlug, ...(memberPage ? { page_slug: memberPage } : {}),
+      stated: statedDetails({ ...p, valid_until: validUntil }, await unstatedFactDate(ctx.engine, p, plan.slug, plan.snapshot)) };
     let replacedCandidate: FactCandidate | null = null;
     // Fail fast on an invalid target or a withdrawn claim; the coordinator re-checks both under its locks before publishing.
     if (p.replaces !== undefined && p.replaces !== null) {
       const replaced = await decideReplacement(ctx.engine, sourceId, factIntent, Number(p.replaces),
-        { pageSlug: plan.slug, remote: ctx.remote !== false, excludePrivate, slugPrefixes: plan.authority.slugPrefixes });
-      if (replaced.status === 'superseded' || (claim !== null && replaced.status === 'duplicate' && !storedClaim(replaced.candidate))) {
-        replacedCandidate = replaced.candidate;
-      }
+        { pageSlug: plan.slug, remote: ctx.remote !== false, excludePrivate, slugPrefixes: plan.authority.slugPrefixes, userSaid: p.content_origin === 'user_said', endsCopy: !isGuessOrigin(p.content_origin) });
+      if (replaced.status === 'superseded') replacedCandidate = replaced.candidate;
     }
     await assertFactNotWithdrawn(ctx.engine, sourceId, factIntent, { excludePrivate, remote: ctx.remote !== false });
     try {
@@ -389,7 +400,7 @@ export async function submitRememberMutation(ctx: OperationContext, params: Reco
       break;
     } catch (error) {
       if (linked === null || !(error instanceof InferredTargetRejected || error instanceof OperationError)) throw error;
-      inference = { warning: 'ENTITY_LINK_FAILED' }; linked = null; entitySlug = null;
+      inference = { warning: 'ENTITY_LINK_FAILED' }; linked = null; entitySlug = null; keptElsewhere = null;
     }
   }
   const { slug, authority, snapshot, fence, binding, writeThrough, connectorPage } = plan;
@@ -405,10 +416,10 @@ export async function submitRememberMutation(ctx: OperationContext, params: Reco
       snapshot,
       binding,
       remote: ctx.remote !== false,
-      remainingWaitMs: waitMs ?? ctx.writeWaitMs,
+      remainingWaitMs: waitLeft?.() ?? ctx.writeWaitMs,
     });
   }
-  const row = await admitWrite(ctx.engine, { origin: ctx.admissionOrigin, principal, operation: 'remember', sourceId, sourceIncarnation: source.incarnation,
+  const row = await withRefreshFenceBudget(() => admitWrite(ctx.engine, { origin: ctx.admissionOrigin, principal, operation: 'remember', sourceId, sourceIncarnation: source.incarnation,
     slug, pageId: snapshot?.page.id ?? null, requestId, clientRequestId, callerIntent,
     // The transport's session (MCP `_meta.session_id`) is recorded on the fact, as extract_facts records
     // it, so recall's session_id filter finds single facts too. Identity only — never a trust surface.
@@ -416,10 +427,13 @@ export async function submitRememberMutation(ctx: OperationContext, params: Reco
       visibility, ...(call.visibilityDefaulted ? { visibility_defaulted: true } : {}), ...(scopePage ? { scope_page: true } : memberPage ? { member_page: true } : {}),
       ...(linked ? { entity_inferred: linked.via } : {}), ...(inference && 'warning' in inference ? { entity_warning: inference.warning } : {}),
       session_id: ctx.sessionId ?? null, share_held: heldFor ?? undefined },
-    authority, worktreeId: writeThrough ? binding?.worktree_id : null, topologyGeneration: writeThrough ? binding?.topology_generation : null, deferrable: true });
-  const written = await waitForWrite(ctx.engine, row, ctx.config, waitMs ?? ctx.writeWaitMs);
+    authority, worktreeId: writeThrough ? binding?.worktree_id : null, topologyGeneration: writeThrough ? binding?.topology_generation : null, deferrable: true }), waitLeft);
+  const written = await waitForWrite(ctx.engine, row, ctx.config, waitLeft?.() ?? ctx.writeWaitMs);
   const response = { ...throwIfHeld(withRememberTarget(row, () => writeResponse(written))), ...(screened.redacted ? { secrets_redacted: screened.redacted } : {}) };
   emitFenceNotice(ctx, response, row.slug);
+  await emitReplacedNotice(ctx, row.source_id);
+  await emitKeptFilesNotice(ctx, row.source_id);
+  if (keptElsewhere) ctx.emitNotice?.(keptElsewhere);
   return rememberLanded(ctx, written, response);
 }
 
@@ -449,20 +463,30 @@ function callerCanReadWriteSource(ctx: OperationContext, sourceId: string): bool
   }
 }
 
+/** #13121: the one page this caller may read that had the bare name `key` before it was renamed, for the notice; the name is never resolved to it. */
+async function pageRenamedFromName(ctx: OperationContext, sourceId: string, key: string): Promise<string | null> {
+  if (!ctx.emitNotice || key.includes('/') || !callerCanReadWriteSource(ctx, sourceId)) return null;
+  const [page, ...others] = await readSlugRedirect(ctx.engine, sourceId, NAME_KEY_PAGE_DIRS.map(dir => `${dir}/${key}`));
+  if (!page || others.length || slugOutsideCallerFence(ctx, page)) return null;
+  const { resolveEntitySlugWithSource } = await import('../entities/resolve.ts');
+  const found = await resolveEntitySlugWithSource(ctx.engine, sourceId, page, { excludePrivate: await resolveExcludePrivatePages(ctx.engine, ctx.remote), forCaller: true });
+  return found?.source === 'exact_page' && found.slug === page ? page : null;
+}
+
 const DUPLICATE_LOOKUP_MS = 2_000;
 const CANCEL_GRACE_MS = 250;
 
 async function rememberLanded<T extends Record<string, unknown>>(ctx: OperationContext, row: WriteRequest, response: T, opts: { replay?: boolean } = {}): Promise<T> {
   const intent = row.intent as { visibility?: unknown; fence?: unknown; entity_slug?: unknown; fact?: unknown; member_page?: unknown } | null;
   if (row.authority.heldFor) ctx.emitNotice?.(entityPageMissingNotice(row.source_id, row.authority.heldFor,
-    { slug: row.slug, committed: (response.persistence as { mode?: unknown } | undefined)?.mode === 'filesystem' }));
+    { slug: row.slug, committed: (response.persistence as { mode?: unknown } | undefined)?.mode === 'filesystem' }, await pageRenamedFromName(ctx, row.source_id, row.authority.heldFor)));
   if ((response.write_through as { skipped?: unknown } | undefined)?.skipped === 'entity_page_missing' && typeof intent?.entity_slug === 'string') {
     const binding = await getWorktreeBinding(ctx.engine, row.source_id);
     const root = binding?.local_path || await ctx.engine.readSourceLocalPath(row.source_id)
       || (row.source_id === 'default' ? await ctx.engine.getConfig('sync.repo_path') : null);
     // The checkout itself must be the repository: a folder that merely sits under one (a home directory kept in Git) is not.
     if (binding?.canonical_git === true || binding?.git_durability === 'enabled' || root && isGitCheckoutRoot(root)) {
-      ctx.emitNotice?.(entityPageMissingNotice(row.source_id, intent.entity_slug));
+      ctx.emitNotice?.(entityPageMissingNotice(row.source_id, intent.entity_slug, undefined, await pageRenamedFromName(ctx, row.source_id, intent.entity_slug)));
     }
   }
   const savedStatus = response.status;
@@ -516,24 +540,36 @@ function withRememberTarget<T>(row: WriteRequest, reply: () => T): T {
 
 /**
  * #7248: an explicit entity names its page. A reference with a folder keeps
- * the lenient resolution (an existing page, else that exact slug for a page
- * not written yet); a folder-less one must resolve to exactly one readable
+ * the lenient resolution (an existing page, the page renamed away from that
+ * slug, else that exact slug for a page not written yet), and a page this
+ * caller may not read, or a new slug outside its write prefixes, is never
+ * named: its fact keeps the slug it was given (#13121); a folder-less one must resolve to exactly one readable
  * entity page by identity evidence, else the call is refused with the pages
  * it could mean instead of keying the fact under a bare slug no page carries.
- * `./notes.md` has no folder either. A name no page resembles keeps its
- * slugified key, as a fact about an entity with no page yet always has.
+ * `./notes.md` has no folder either. A name no page resembles keeps its own
+ * key (entities/name-key.ts), as a fact about an entity with no page yet always has.
  */
 async function resolveRememberEntity(ctx: OperationContext, sourceId: string, given: string): Promise<{ slug: string }> {
-  const entity = given.trim().replace(/^(?:\.?\/)+(?=[^\s/]+\.mdx?$)/i, '');
-  const { entityReferenceCandidates, resolveEntitySlugWithSource, resolveStrictEntityReference } = await import('../entities/resolve.ts');
-  if (entity.includes('/')) return (await resolveEntitySlugWithSource(ctx.engine, sourceId, entity))!;
+  const { entityReferenceCandidates, resolveEntityForCaller, resolveStrictEntityReference } = await import('../entities/resolve.ts');
+  const { fileNameWithoutDotSlash, nameKey, pageSharingKey, resolveEntityForSave } = await import('../entities/name-key.ts');
+  const entity = fileNameWithoutDotSlash(given);
   const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
-  const strict = await resolveStrictEntityReference(ctx.engine, sourceId, entity, { sameName: true, excludePrivate, forCaller: true, wholeWordBasename: true });
+  if (entity.includes('/')) {
+    const page = { excludePrivate, acceptRename: (slug: string) => !slugOutsideCallerFence(ctx, slug) };
+    const found = (await resolveEntityForCaller(ctx.engine, sourceId, entity, page))!;
+    // A page found by a likeness of names must also agree on the signs (resolveNameForSave).
+    return found.source === 'fuzzy_match' ? (await resolveEntityForCaller(ctx.engine, sourceId, entity, { ...page, forSave: true }))! : found;
+  }
+  const read = { excludePrivate, forCaller: true, forSave: true };
+  const strict = await resolveStrictEntityReference(ctx.engine, sourceId, entity, { ...read, sameName: true, wholeWordBasename: true });
   if (strict.slug !== null) return { slug: strict.slug };
-  const candidates = await entityReferenceCandidates(ctx.engine, sourceId, entity, { excludePrivate, forCaller: true });
-  if (strict.miss === 'no_page' && !candidates.length) {
-    const unnamed = await resolveEntitySlugWithSource(ctx.engine, sourceId, entity);
+  let candidates = await entityReferenceCandidates(ctx.engine, sourceId, entity, read);
+  let miss = strict.miss;
+  if (miss === 'no_page' && !candidates.length) {
+    const unnamed = await resolveEntityForSave(ctx.engine, sourceId, entity);
     if (unnamed?.source === 'fallback_slugify') return { slug: unnamed.slug };
+    const shared = unnamed ? null : await pageSharingKey(ctx.engine, sourceId, entity, nameKey(entity) ?? '');
+    if (shared && await ctx.engine.readPageSnapshot(shared, { sourceId, excludePrivate })) { miss = 'not_entity'; candidates = [shared]; }
   }
   const named = candidates.length ? ` It could mean: ${candidates.join(', ')}.` : '';
   const what = {
@@ -541,11 +577,11 @@ async function resolveRememberEntity(ctx: OperationContext, sourceId: string, gi
     unverified: `entity "${entity}" is not a page name; it only begins one.`,
     not_entity: `entity "${entity}" names a page that is not a person, company or other entity.`,
     no_page: `No page is named "${entity}".`,
-  }[strict.miss];
-  const example = candidates[0] ?? `people/${entity.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}`;
+  }[miss];
+  const example = candidates[0]?.replace(/^(?=[^/]+$)/, '/') ?? `people/${entity.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}`;
   const error = verbError('invalid_params', `${what}${named} Nothing was saved.`,
     `Pass entity as the page slug with its folder, e.g. entity: "${example}". A slug with a folder saves under that page, even one not written yet; a name without one must match exactly one page.`);
-  error.reason = `entity_${strict.miss}`;
+  error.reason = `entity_${miss}`;
   if (candidates.length) error.detail = `candidates: ${candidates.join(', ')}`;
   throw error;
 }
@@ -555,10 +591,11 @@ async function resolveRememberEntity(ctx: OperationContext, sourceId: string, gi
  * struck and committed first, then the ledger row, expiries and chunk invalidation commit in its transaction. The
  * checks here fail fast before admission; preparation and publication repeat them under their locks.
  */
-export async function submitForgetMutation(ctx: OperationContext, operation: 'forget' | 'forget_fact', params: Record<string, unknown>, waitMs?: number): Promise<Record<string, unknown>> {
+export async function submitForgetMutation(ctx: OperationContext, operation: 'forget' | 'forget_fact', params: Record<string, unknown>, wait?: WriteWait): Promise<Record<string, unknown>> {
+  const waitLeft = writeWaitLeft(wait);
   const sub = await submission(ctx, operation, params);
   if (sub.prior) {
-    const replayed = await waitForWrite(ctx.engine, sub.prior, ctx.config, waitMs ?? ctx.writeWaitMs);
+    const replayed = await waitForWrite(ctx.engine, sub.prior, ctx.config, waitLeft?.() ?? ctx.writeWaitMs);
     return withStaleCompiledViews(ctx, replayed, await withSimilarActive(ctx, operation, sub.sourceId, sub.p, writeResponse(replayed)));
   }
   const { p, sourceId, principal, callerIntent, requestId, clientRequestId } = sub;
@@ -585,8 +622,8 @@ export async function submitForgetMutation(ctx: OperationContext, operation: 'fo
     ? `Fact #${rawId} is one this credential reads but cannot withdraw. Nothing was forgotten.`
     : `Fact #${rawId} is not on your member page ${ownPage}, so this credential cannot withdraw it. Nothing was forgotten.`,
   ownerSpeaksForItself(ctx)
-    ? `The brain owner's credential withdraws shared facts, facts on its member page and other facts it reads on pages it can write. The brain host withdraws this one with gbrain forget ${rawId}.`
-    : `A member credential withdraws the facts on its own member page and the shared facts about itself (its people/${member} page). The brain host withdraws this one with gbrain forget ${rawId}.`);
+    ? `The brain owner's credential withdraws shared facts, facts on its member page and other facts it reads on pages it can write. The brain host withdraws this one with gbrain forget ${rawId} (with more than one brain there, add --brain with this brain's id).`
+    : `A member credential withdraws the facts on its own member page and the shared facts about itself (its people/${member} page). The brain host withdraws this one with gbrain forget ${rawId} (with more than one brain there, add --brain with this brain's id).`);
   let ownerReach = false;
   if (ownPage && !mine) {
     // #9101: a fact the caller reads (one it shared, or a teammate's shared fact) is refused by name; a fact it cannot read stays not_found.
@@ -628,7 +665,7 @@ export async function submitForgetMutation(ctx: OperationContext, operation: 'fo
   if (ownPage) await refuseMemberForgetReachingOtherCopies(ctx.engine, sourceId, id, targetHidden, ownPage);
   else await refuseForgetReachingOtherCopies(ctx.engine, sourceId, fact, worldOnly, hidePrivate);
   // A copy of the claim the withdrawal would also end counts like the fact named: a more trusted one asks the owner.
-  const copyTier = remote ? await moreTrustedCopyTier(ctx.engine, sourceId, id) : null;
+  const copyTier = remote ? await moreTrustedCopyTier(ctx.engine, sourceId, id, worldOnly) : null;
   if (copyTier) throw await forgetRequiresOwner(ctx.engine, { sourceId, factId: id, principal, reason, factTier: copyTier, writerTier: 'agent_written', copy: true });
   const slug = fact.source_markdown_slug ?? fact.entity_slug ?? UNATTRIBUTED_MEMORY_SLUG;
   enforceClientSlugFence(ctx, slug, operation); enforceSubagentSlugFence(ctx, slug, operation);
@@ -668,11 +705,13 @@ export async function submitForgetMutation(ctx: OperationContext, operation: 'fo
   const binding = target?.kind === 'unbound' ? await claimWorktree(ctx.engine, sourceId, target.root, undefined, undefined, { automatic: true })
     : target?.binding ?? null;
   // GST-359 D: a member's own-page withdrawal is recorded for that page alone and queues no semantic review.
-  const row = await admitWrite(ctx.engine, { origin: ctx.admissionOrigin, principal, operation, sourceId, sourceIncarnation: source.incarnation,
+  const row = await withRefreshFenceBudget(() => admitWrite(ctx.engine, { origin: ctx.admissionOrigin, principal, operation, sourceId, sourceIncarnation: source.incarnation,
     slug, pageId: snapshot?.page.id ?? null, requestId, clientRequestId, callerIntent,
     intent: { ...callerIntent, reason, semantic_review: !ownPage && p.semantic_review !== false, ...(ownPage ? { member_page: ownPage } : {}), ...(ownerReach ? { owner_reach: true } : {}) }, authority,
-    worktreeId: binding?.worktree_id ?? null, topologyGeneration: binding?.topology_generation ?? null, deferrable: true });
-  const written = await waitForWrite(ctx.engine, row, ctx.config, waitMs ?? ctx.writeWaitMs);
+    worktreeId: binding?.worktree_id ?? null, topologyGeneration: binding?.topology_generation ?? null, deferrable: true }), waitLeft);
+  const written = await waitForWrite(ctx.engine, row, ctx.config, waitLeft?.() ?? ctx.writeWaitMs);
+  await emitReplacedNotice(ctx, sourceId);
+  await emitKeptFilesNotice(ctx, sourceId);
   const affectedSlugs = plan ? [...new Set([...plan.slugs, ...(heldOn ? [heldOn] : [])])] : (slug ? [slug] : []);
   return withStaleCompiledViews(ctx, written, await withSimilarActive(ctx, operation, sourceId, p, writeResponse(written)), affectedSlugs);
 }

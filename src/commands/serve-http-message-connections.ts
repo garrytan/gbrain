@@ -6,11 +6,11 @@ import { randomUUID } from 'node:crypto';
 import type { Express, Request, Response } from 'express';
 import { opensHostBrain } from '../core/brain-storage.ts';
 import type { BrainEngine } from '../core/engine.ts';
-import type { GBrainConfig } from '../core/config.ts';
-import { openVault } from '../core/creds/vault.ts';
+import { FileVaultBackend } from '../core/creds/vault.ts';
+import { BrainCollectorStore } from '../core/connectors/saving-brain.ts';
 import { isCollected, MessageCollectors, PairingRefused, type Pairing } from '../core/messages/collectors.ts';
-import { messageAppName, messageReports, messagesBrain, messageWriter } from '../core/messages/source.ts';
-import { isMessageApp } from '../core/messages/types.ts';
+import { messageAppName, messagesBrain, messageSettings, messageSourcesMade } from '../core/messages/source.ts';
+import { appOf, isConnection } from '../core/messages/types.ts';
 import { buildProblemDetails, ConnectionProblemError, isConnectionProblemError, normalizeConnectionError, type ConnectionErrorCode } from '../core/creds/problem-details.ts';
 import { createAdminLimiters } from './serve-http-admin-limits.ts';
 import { createAdminMutations, sendProblem, setSecurityHeaders } from './serve-http-connections.ts';
@@ -19,9 +19,10 @@ import type { ServeHttpContext } from './serve-http.ts';
 const stamp = () => ({ api_version: 'v1' as const, now: new Date().toISOString() });
 const refuse = (code: ConnectionErrorCode, detail: string): never => { throw new ConnectionProblemError(buildProblemDetails({ code, detail })); };
 
-function collectedApp(id: string) {
-  if (isMessageApp(id) && isCollected(id)) return id;
-  return refuse('CONNECTION_NOT_FOUND', isMessageApp(id) ? `This version of GBrain can't collect ${messageAppName(id)} yet.` : 'There is no such app.');
+/** `<app>`, or `<app>:<name>` for another number beside it. */
+function collected(id: string) {
+  if (isConnection(id) && isCollected(id)) return id;
+  return refuse('CONNECTION_NOT_FOUND', isConnection(id) ? `This version of GBrain can't collect ${messageAppName(appOf(id))} yet.` : 'There is no such app.');
 }
 
 function pairingRequest(body: Record<string, unknown>) {
@@ -32,8 +33,8 @@ function pairingRequest(body: Record<string, unknown>) {
 }
 
 /** The server's collectors, saving into this brain; `start` starts them. */
-export const messageCollectors = (engine: BrainEngine, config: GBrainConfig): MessageCollectors =>
-  new MessageCollectors({ vault: openVault(), brain: { id: () => messagesBrain(engine), host: opensHostBrain() }, writer: app => messageWriter(engine, config, app), reports: messageReports(engine), log: line => console.error(line) });
+export const messageCollectors = (engine: BrainEngine): MessageCollectors =>
+  new MessageCollectors({ vault: new FileVaultBackend(), store: new BrainCollectorStore(engine), brain: { id: () => messagesBrain(engine), host: opensHostBrain(), sources: messageSourcesMade(engine) }, settings: app => messageSettings(engine, app), log: line => console.error(line) });
 
 export function mountMessageConnections(app: Express, ctx: Pick<ServeHttpContext, 'issuerUrl' | 'requireAdmin'> & { adminLimits?: Partial<ServeHttpContext['adminLimits']> }, collectors: MessageCollectors): void {
   const { requireAdmin } = ctx;
@@ -62,24 +63,27 @@ export function mountMessageConnections(app: Express, ctx: Pick<ServeHttpContext
   app.get('/admin/api/v1/message-connections', requireAdmin, messageConnectionsLimit, read('list', async () => ({ ...stamp(), apps: await collectors.list() })));
 
   app.get('/admin/api/v1/message-connections/:id/pairing', requireAdmin, messageConnectionsLimit, read('pairing', id =>
-    shown(collectors.pairing(collectedApp(id)) ?? refuse('NO_OPEN_LINK', 'No link is being made.'))));
+    shown(collectors.pairing(collected(id)) ?? refuse('NO_OPEN_LINK', 'No link is being made.'))));
 
-  app.post('/admin/api/v1/message-connections/:id/on', requireAdmin, messageConnectionsLimit, guardMessageMutation, change('message_on', 'on', async id =>
-    refuse('INVALID_REQUEST', `${messageAppName(collectedApp(id))} is turned on by linking it.`)));
+  app.post('/admin/api/v1/message-connections/:id/on', requireAdmin, messageConnectionsLimit, guardMessageMutation, change('message_on', 'on', async id => {
+    const name = collected(id);
+    if (!await collectors.retry(name)) return refuse('INVALID_REQUEST', `${messageAppName(appOf(name))} is turned on by linking it.`);
+    return { ...stamp(), app: await collectors.connection(name) };
+  }));
 
   app.post('/admin/api/v1/message-connections/:id/off', requireAdmin, messageConnectionsLimit, guardMessageMutation, change('message_off', 'off', async id => {
-    const name = collectedApp(id);
+    const name = collected(id);
     const unlinked = await collectors.off(name);
     return { ...stamp(), app: await collectors.connection(name), unlinked };
   }));
 
   // The answer can be replayed for the same Idempotency-Key, so it never holds the code; the GET does.
   app.post('/admin/api/v1/message-connections/:id/pairing', requireAdmin, messageConnectionsLimit, guardMessageMutation, change('message_pairing', 'pairing', async (id, body) =>
-    ({ ...shown(await collectors.startPairing(collectedApp(id), pairingRequest(body))), status: 'preparing', code: null, code_expires_at: null })));
+    ({ ...shown(await collectors.startPairing(collected(id), pairingRequest(body))), status: 'preparing', code: null, code_expires_at: null })));
 
   app.post('/admin/api/v1/message-connections/:id/pairing/cancel', requireAdmin, messageConnectionsLimit, guardMessageMutation, change('message_pairing_cancel', 'pairing/cancel', async (id, body) => {
     if (typeof body.id !== 'string') return refuse('INVALID_REQUEST', 'id must be the ID of the link to end.');
-    await collectors.cancelPairing(collectedApp(id), body.id);
+    await collectors.cancelPairing(collected(id), body.id);
     return stamp();
   }));
 }

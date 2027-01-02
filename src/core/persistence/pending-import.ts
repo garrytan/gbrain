@@ -12,8 +12,8 @@
  * The refusal stays `source_changed` / `file_database_drift` (every reader of
  * drift keeps working) and carries reason `pending_import`, which the
  * coordinator records as the receipt's `error_detail.origin`. A refused
- * `remember` gets one replay attempt from the first managed sync that
- * imports the file (`replayImportedRemembers`, repair/failed-writes.ts); any other write
+ * `remember` gets one replay attempt from the first managed sync or refresh
+ * that imports the file (`replayImportedRemembers`, repair/failed-writes.ts); any other write
  * is resubmitted by its caller after that sync.
  */
 import { spawn } from '../spawn.ts';
@@ -27,6 +27,7 @@ import { gitChildEnv } from '../git-env.ts';
 import { HARDENED_GIT_ARGS, NO_LAZY_FETCH_ENV } from '../hardened-git.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
 import { relativeEscapesRoot } from '../path-confine.ts';
+import { gitBlobOid } from './digest.ts';
 import { PENDING_IMPORT_MESSAGE, PENDING_IMPORT_OWNER } from './verb-errors.ts';
 
 export const PENDING_IMPORT = 'pending_import';
@@ -166,6 +167,18 @@ export async function committedBlob(root: string, path: string, signal?: AbortSi
   const head = await headBlob(root, path, signal);
   if (!head) return null;
   return await quiet(gitRead(root, ['hash-object', '--', `./${relative(root, path).split(sep).join('/')}`], signal), signal) === head ? head : null;
+}
+
+/**
+ * #13834: the text HEAD holds for `path`, when the file there (`text`) is that commit checked out with Windows line endings
+ * (`eol=crlf`, `core.autocrlf`); null for any other file. Git itself answers whether the file is the committed one, so a
+ * file somebody converted, without Git converting it back, stays an edit.
+ */
+export async function committedBeforeCrlf(root: string, path: string, text: string, signal?: AbortSignal): Promise<string | null> {
+  const lf = text.replace(/\r\n/g, '\n');
+  if (lf === text) return null;
+  const head = await committedBlob(root, path, signal);
+  return head !== null && gitBlobOid(Buffer.from(lf), head.length === 64 ? 'sha256' : 'sha1') === head ? lf : null;
 }
 
 /**
@@ -537,7 +550,7 @@ export function pendingImportRefusal(row: { source_id: string; slug: string; ope
     : nonReplayableRemember
       ? { argv: status, consent: [], actor: remote ? 'host_admin' : 'agent', requires_exclusive: false,
         verify: { argv: status }, docs: 'docs/guides/write-refusals.md#pending_import',
-        why: `${PENDING_IMPORT_OWNER.replace('<source>', row.source_id)} This remember is not eligible for automatic replay (no pinned entity or producer-owned); inspect gbrain repair failed-writes --source ${row.source_id} or resubmit with a new request_id after sync imports the file.` }
+        why: `${PENDING_IMPORT_OWNER.replace('<source>', row.source_id)} This remember is not eligible for automatic replay (no pinned entity, kept on a member's own page, or producer-owned); inspect gbrain repair failed-writes --source ${row.source_id} or resubmit with a new request_id after sync imports the file.` }
       : { argv: status, consent: [], actor: remote ? 'host_admin' : 'agent', requires_exclusive: false,
         verify: { argv: status }, docs: 'docs/guides/write-refusals.md#pending_import',
         why: `${PENDING_IMPORT_OWNER.replace('<source>', row.source_id)} Once it has, read the page again and resubmit the intended write with a new request_id.` };

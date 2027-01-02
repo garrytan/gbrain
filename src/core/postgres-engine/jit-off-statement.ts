@@ -216,14 +216,17 @@ export async function runJitOffStatement<T>(conn: Sql, nested: boolean, sql: str
 /**
  * A read on the consumer's reserved lane with JIT off (#13704). The idle check costs more than `jit_optimize_above_cost` once
  * tens of thousands of effects wait, and Postgres then compiled it for 5 s to run it for 8 ms. The three statements are sent
- * together, so the lane pays one round trip; the promise settles after `COMMIT`, which rolls a failed read back.
+ * together, so the lane pays one round trip; the promise settles after `COMMIT`, which rolls a failed read back. `timeoutMs`
+ * bounds the read on the server (transaction-local `statement_timeout`): a reserved query cannot be cancelled from here, so
+ * without it a lock another session holds keeps the statement and its connection until the lock drops.
  */
 // engine-sql-ok: jit is a Postgres server setting; PGLite has no JIT provider
-export async function readReservedJitOff<T>(lane: ReservedConnection, sql: string, params: unknown[]): Promise<T[]> {
-  const [open, read, close] = await Promise.allSettled([
-    lane.executeRaw('BEGIN READ ONLY; SET LOCAL jit = off'), lane.executeRaw<T>(sql, params), lane.executeRaw('COMMIT'),
+export async function readReservedJitOff<T>(lane: ReservedConnection, sql: string, params: unknown[], timeoutMs?: number): Promise<T[]> {
+  const open = `BEGIN READ ONLY; SET LOCAL jit = off${timeoutMs === undefined ? '' : `; SET LOCAL statement_timeout = ${Math.max(1, Math.ceil(timeoutMs))}`}`;
+  const [opened, read, close] = await Promise.allSettled([
+    lane.executeRaw(open), lane.executeRaw<T>(sql, params), lane.executeRaw('COMMIT'),
   ]);
-  if (open.status === 'rejected') throw open.reason;
+  if (opened.status === 'rejected') throw opened.reason;
   if (read.status === 'rejected') throw read.reason;
   if (close.status === 'rejected') throw close.reason;
   return read.value;

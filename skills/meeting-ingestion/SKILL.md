@@ -1,16 +1,7 @@
 ---
 name: meeting-ingestion
 version: 2.2.0
-description: |
-  Ingest meeting transcripts from ANY meeting recorder into brain pages with
-  attendee enrichment, entity propagation, and timeline merge. One unified
-  pipeline: normalize the source into a standard transcript record, split
-  multi-meeting recordings, resolve speakers by evidence, create the page,
-  pass every surprising claim through the consistency check (transcript +
-  brain + plausibility), enrich every entity, then run the verification
-  checklist — substance AND sequence. A meeting is NOT fully ingested until
-  the enrich skill has processed every entity AND the verification checklist
-  passes, including the sequence verify (PASS or explicit user waive).
+description: Turn a meeting transcript or recording from any recorder into a brain page with the right speakers, and update the people and companies in it. Use for meeting notes, or to check the order of events.
 triggers:
   - "meeting transcript"
   - "process this meeting"
@@ -22,6 +13,15 @@ triggers:
   - "check the sequence"
   - "did I get the order right"
   - meeting transcript received
+  - "turn this transcript into notes"
+  - "save the call transcript"
+  - "ingest the transcript"
+  - "notes from the call"
+  - "here's the Zoom transcript"
+  - "recorded our call"
+  - "pull the decisions and owners from the transcript"
+  - "consultation audio"
+  - "extract the action items from the recording"
 tools:
   - search
   - query
@@ -124,10 +124,9 @@ evidence for every quote and claim check downstream. Put
 extraction would otherwise mine the raw transcript, garbles and banter
 included, beside the verified meeting page (Phase 5).
 
-**Keep the transcript as it was said.** GBrain saves what it's given, so don't
-mask names, numbers or keys on your own; leave out only what the user asks to
-leave out. For a user who wants credentials hidden, `gbrain config set
-secrets.on_write redact` does that while saving.
+**Keep the transcript as it was said.** Don't mask names, numbers or keys on
+your own. If the user asks to leave something out, keys included, leave it out
+of the text you save.
 
 ## Hardening notes
 

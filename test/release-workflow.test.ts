@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { load } from 'js-yaml';
 import { EXPECTED_BUILDER_IDS, expectedArchiveName, expectedAssetName } from '../src/core/binary-self-update.ts';
-import { RELEASE_ADDON_TARGETS, RUST_ADDON_MANIFEST_ASSET, rustAddonAssetName } from '../src/core/rust-engine/addon-manifest.ts';
+import { engineAssetName } from '../src/core/rust-next/program.ts';
 
 const ROOT = join(import.meta.dir, '..');
 const WORKFLOW = readFileSync(join(ROOT, '.github/workflows/release.yml'), 'utf8');
@@ -36,8 +36,9 @@ const EXPECTED_ARCHIVES = (
   ] as const
 ).map(([p, a]) => expectedArchiveName(p, a) as string);
 
-/** The Rust engine addon files `gbrain engine install rust` downloads from a release (addon-install.ts). */
-const RUST_ADDON_ASSETS = [...RELEASE_ADDON_TARGETS.map(rustAddonAssetName), RUST_ADDON_MANIFEST_ASSET];
+/** The Rust engine's program for each platform, which gbrain fetches for whoever chose that engine. */
+const ENGINE_PROGRAMS = [['darwin', 'arm64'], ['darwin', 'x64'], ['linux', 'arm64'], ['linux', 'x64']].map(([p, a]) => engineAssetName(p, a) as string);
+
 
 describe('release.yml ↔ binary-self-update asset contract', () => {
   test('release compiler is covered by the required native runtime matrix', () => {
@@ -102,13 +103,22 @@ describe('release.yml ↔ binary-self-update asset contract', () => {
 
   test('idempotency completeness check names every expected asset', () => {
     // The version job only skips when the existing release carries ALL assets;
-    // its sorted-join comparison string must stay in sync with the matrix and
-    // with the Rust engine addon files `gbrain engine install rust` downloads.
-    const all = [...EXPECTED_ASSETS, ...EXPECTED_ARCHIVES, ...RUST_ADDON_ASSETS, 'gbrain-skill-resolver.mjs', 'gbrain-skill-resolver.mjs.sha256'];
-    // The check is a subset check (the eval-gates pin workflow attaches one more asset later), so the sorted-join string is
-    // the `expected` list; test/eval-gates-pin.test.ts runs the check against each missing name.
+    // its sorted-join comparison string must stay in sync with the matrix.
+    const all = [...EXPECTED_ASSETS, ...EXPECTED_ARCHIVES, ...ENGINE_PROGRAMS, 'gbrain-skill-resolver.mjs', 'gbrain-skill-resolver.mjs.sha256'];
+    // The check is a subset check: older releases carry more assets. The next test runs it against each missing name.
     expect(WORKFLOW).toContain(`expected="${all.sort().join(',')}"`);
     expect(WORKFLOW).toContain('complete=true');
+  });
+
+  test('the completeness check passes with an extra asset and fails when any one name is missing', () => {
+    const start = WORKFLOW.indexOf('          expected="gbrain-darwin-arm64'), block = WORKFLOW.slice(start, WORKFLOW.indexOf('          done\n', start) + '          done\n'.length);
+    const complete = (assets: string[]): string => execFileSync('bash', ['-c', `assets="$1"\n${block}\necho "$complete"`, 'bash', assets.sort().join(',')], { encoding: 'utf8' }).trim();
+    const expected = /expected="([^"]+)"/.exec(block)![1]!.split(',');
+    expect(expected).toHaveLength(10);
+    expect(complete([...expected])).toBe('true');
+    expect(complete([...expected, 'gbrain-engine-rust-linux-x64-glibc.node'])).toBe('true');
+    for (const name of expected) expect(complete(expected.filter(n => n !== name))).toBe('false');
+    expect(complete([])).toBe('false');
   });
 
   test('release tag derives from the VERSION file, v-prefixed', () => {
@@ -173,61 +183,42 @@ describe('release.yml ↔ binary-self-update asset contract', () => {
   });
 });
 
-describe('release.yml ↔ gbrain engine install rust', () => {
-  const job = (name: string) => {
-    const start = WORKFLOW.indexOf(`\n  ${name}:\n`);
-    expect(start).toBeGreaterThan(-1);
-    const next = WORKFLOW.slice(start + 1).search(/\n  [a-z0-9-]+:\n/);
-    return WORKFLOW.slice(start, next < 0 ? undefined : start + 1 + next);
-  };
+describe('release.yml ↔ the program of the opt-in Rust engine', () => {
+  const jobs = (load(WORKFLOW) as { jobs: Record<string, any> }).jobs;
+  const steps = jobs.engine.steps as Array<Record<string, any>>;
+  const at = (text: string) => steps.findIndex(s => JSON.stringify(s).includes(text));
 
-  test('every release target is built on a native runner from the gated commit, with no build cache', () => {
-    const build = job('rust-addon');
-    for (const target of RELEASE_ADDON_TARGETS) expect(build).toContain(`addon_target: ${target}`);
-    // The gated release commit; a dry run (ci-gate skipped) builds the dispatched commit.
-    expect(build).toContain('ref: ${{ needs.ci-gate.outputs.sha || github.sha }}');
-    expect(build).toContain('bun run rust:build');
-    expect(build).toContain('bun rust/scripts/release-addon.ts stage --target "${{ matrix.addon_target }}"');
-    expect(build).not.toContain('actions/cache');
+  test('each platform gbrain fetches one for is built, used there, attested and uploaded, in that order', () => {
+    expect(jobs.engine.strategy.matrix.include.map((m: any) => m.program).sort()).toEqual([...ENGINE_PROGRAMS].sort());
+    const order = ['release-engine-build.ts', 'release-engine-smoke.ts', 'attest-build-provenance', 'upload-artifact'].map(at);
+    expect(order).not.toContain(-1);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    for (const used of ['release-engine-smoke.ts', 'attest-build-provenance', 'upload-artifact']) expect(JSON.stringify(steps[at(used)])).toContain('bin/${{ matrix.program }}');
+    expect(steps[at('release-engine-smoke.ts')]!.if).toBeUndefined();
+    expect(JSON.stringify(steps)).not.toContain('actions/cache');
   });
 
-  test('the addons and their manifest are attested by this workflow and attached to the release', () => {
-    const pkg = job('rust-addon-package');
-    expect(pkg).toContain('attest-build-provenance');
-    for (const asset of RUST_ADDON_ASSETS) {
-      expect(pkg).toContain(`rust-addon/${asset}`);
-      expect(job('release')).toContain(`artifacts/gbrain-engine-rust/${asset}`);
-    }
-    // Carried-forward bytes must come from this workflow on master, the only builder gbrain trusts (EXPECTED_BUILDER_IDS).
-    expect(pkg).toContain('--source-ref refs/heads/master');
-    expect(pkg).toContain('--cert-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@refs/heads/master"');
-    expect(pkg).not.toContain('--signer-workflow');
-    // A failed addon build blocks publication: the release job waits on the package job, which waits on every build.
-    expect(job('release')).toMatch(/needs: \[[^\]]*rust-addon-package[^\]]*\]/);
-    expect(pkg).toMatch(/needs: \[[^\]]*rust-addon[,\]]/);
-  });
-
-  test('after publication the released executable installs the addon and opens a Rust brain with no override', () => {
-    const smoke = job('rust-addon-smoke');
-    expect(smoke).toMatch(/needs: \[[^\]]*release[^\]]*\]/);
-    for (const asset of EXPECTED_ASSETS) expect(smoke).toContain(`executable: ${asset}`);
-    expect(smoke).toContain('unset GBRAIN_RUST_ENGINE_ADDON');
-    expect(smoke).toContain('engine install rust --json');
-    expect(smoke).toContain('.rust_addon.installed == true and .rust_addon.override == false and .probe.ok == true');
-    expect(smoke).toContain('"$gbrain" stats --json');
-    // The attestation read sends the job's read-only token: keyless calls share 60 an hour per runner IP.
-    expect(smoke).toContain('GH_TOKEN: ${{ github.token }}');
-    expect(smoke).toMatch(/permissions:\n\s+contents: read\n\s+attestations: read\n/);
+  test('the release signs, checks and attaches every one, and waits for them', () => {
+    expect(jobs.sign.needs).toContain('engine');
+    expect(jobs.release.needs).toContain('engine');
+    for (const name of ENGINE_PROGRAMS) expect({ name, times: WORKFLOW.split(`artifacts/${name}/${name}`).length - 1 }).toEqual({ name, times: 3 });
   });
 });
 
-describe('release.yml addon_dry_run publishes nothing', () => {
+describe('release.yml ships no Rust engine addon', () => {
+  test('no job builds, attests, attaches or installs one', () => {
+    expect(WORKFLOW).not.toMatch(/rust-addon|gbrain-engine-rust|rust:build|engine install/);
+    expect(Object.keys((load(WORKFLOW) as { jobs: Record<string, unknown> }).jobs).filter((name) => name.includes('rust'))).toEqual([]);
+  });
+});
+
+describe('release.yml dry_run publishes nothing', () => {
   const doc = load(WORKFLOW) as any;
   const jobs = doc.jobs as Record<string, any>;
   /** The jobs a dry run may run: they read, build and test, and publish nothing. */
-  const DRY_RUN_JOBS = ['version', 'build', 'rust-addon', 'rust-addon-package', 'rust-addon-dry-run-check'];
-  /** Dry-run jobs that hold attestation permissions; their attest step is gated on !inputs.addon_dry_run. */
-  const ATTESTING = ['build', 'rust-addon-package'];
+  const DRY_RUN_JOBS = ['version', 'build', 'engine'];
+  /** Dry-run jobs that hold attestation permissions; their attest step is gated on !inputs.dry_run. */
+  const ATTESTING = ['build', 'engine'];
   const publishes = (job: any) => {
     const perms = job.permissions ?? {};
     const text = JSON.stringify(job.steps ?? []);
@@ -236,46 +227,44 @@ describe('release.yml addon_dry_run publishes nothing', () => {
   };
 
   test('the input defaults to false, and a dry run has its own concurrency group', () => {
-    expect(doc.on.workflow_dispatch.inputs.addon_dry_run).toMatchObject({ type: 'boolean', default: false });
-    expect(doc.concurrency.group).toBe("${{ inputs.addon_dry_run && 'release-addon-dry-run' || 'release' }}");
+    expect(doc.on.workflow_dispatch.inputs.dry_run).toMatchObject({ type: 'boolean', default: false });
+    expect(doc.concurrency.group).toBe("${{ inputs.dry_run && 'release-dry-run' || 'release' }}");
   });
 
   test('ci-gate is skipped on a dry run, and every other job needs publish true and no dry run', () => {
-    expect(jobs['ci-gate'].if).toContain('!inputs.addon_dry_run');
+    expect(jobs['ci-gate'].if).toContain('!inputs.dry_run');
     for (const [name, job] of Object.entries(jobs)) {
       if (DRY_RUN_JOBS.includes(name) || name === 'ci-gate') continue;
-      expect({ name, gated: String(job.if).includes("needs.ci-gate.outputs.publish == 'true'") && String(job.if).includes('!inputs.addon_dry_run') }).toEqual({ name, gated: true });
+      expect({ name, gated: String(job.if).includes("needs.ci-gate.outputs.publish == 'true'") && String(job.if).includes('!inputs.dry_run') }).toEqual({ name, gated: true });
     }
   });
 
-  test('a job a dry run may run publishes only behind !inputs.addon_dry_run', () => {
+  test('a job a dry run may run publishes only behind !inputs.dry_run', () => {
     for (const name of DRY_RUN_JOBS) {
       for (const step of jobs[name].steps ?? []) {
         if (/attest-build-provenance|action-gh-release|gh release (upload|create)|git push/.test(JSON.stringify(step))) {
-          expect({ name, step: step.name, if: step.if }).toEqual({ name, step: step.name, if: '${{ !inputs.addon_dry_run }}' });
+          expect({ name, step: step.name, if: step.if }).toEqual({ name, step: step.name, if: '${{ !inputs.dry_run }}' });
         }
       }
       if (!ATTESTING.includes(name)) expect({ name, publishes: publishes(jobs[name]) }).toEqual({ name, publishes: false });
     }
-    expect(jobs['rust-addon-dry-run-check'].if).toContain('inputs.addon_dry_run');
-    expect(jobs['rust-addon-dry-run-check'].permissions).toEqual({ contents: 'read' });
   });
 
   test('a dry run builds and smoke-tests every platform binary, then runs it as a fresh install', () => {
     const build = jobs.build;
-    expect(build.if).toContain('inputs.addon_dry_run ||');
+    expect(build.if).toContain('inputs.dry_run ||');
     expect(build.if).toContain("needs.version.result == 'success'");
-    expect(build.steps[0].with.ref).toBe('${{ inputs.addon_dry_run && github.sha || needs.ci-gate.outputs.sha }}');
+    expect(build.steps[0].with.ref).toBe('${{ inputs.dry_run && github.sha || needs.ci-gate.outputs.sha }}');
     const names = (build.steps as any[]).map(s => String(s.name ?? s.uses));
     for (const smoke of ['Verify embedded native writer locks and compiled process exclusion', 'Verify the admin UI with the actual release executable', 'Smoke-test the compiled binary']) {
       expect({ smoke, gated: build.steps.find((s: any) => s.name === smoke)?.if }).toEqual({ smoke, gated: undefined });
     }
     const install = build.steps.find((s: any) => s.name === 'Run the binary as an install from an empty directory (dry run)');
-    expect(install.if).toBe('${{ inputs.addon_dry_run }}');
+    expect(install.if).toBe('${{ inputs.dry_run }}');
     expect(install.run).toContain('--version');
     expect(install.run).toContain('doctor --json');
     expect(names.indexOf(install.name)).toBeLessThan(names.findIndex(n => n.includes('upload-artifact')));
-    expect(jobs.release.if).toContain('!inputs.addon_dry_run');
+    expect(jobs.release.if).toContain('!inputs.dry_run');
   });
 });
 
@@ -289,7 +278,7 @@ describe('release.yml ↔ ML-DSA-65 offline release signing (GST-5003)', () => {
     expect(sign.environment).toBe('release-signing');
     expect(sign.permissions).toEqual({ contents: 'read' });
     expect(sign.if).toContain("needs.ci-gate.outputs.publish == 'true'");
-    expect(sign.if).toContain('!inputs.addon_dry_run');
+    expect(sign.if).toContain('!inputs.dry_run');
     expect(sign.if).toContain("github.ref == 'refs/heads/master'");
     const stepsText = JSON.stringify(sign.steps);
     expect(stepsText).not.toContain('bun install');
@@ -359,6 +348,7 @@ describe('release.yml ↔ ML-DSA-65 offline release signing (GST-5003)', () => {
       const expected = [
         'gbrain-darwin-arm64',
         'gbrain-darwin-arm64.tar.xz',
+        ...ENGINE_PROGRAMS,
         'gbrain-engine-rust-darwin-arm64.node',
         'gbrain-engine-rust-linux-x64-glibc.node',
         'gbrain-engine-rust.sha256.json',
@@ -1155,7 +1145,7 @@ describe('production soak cadence and sizing (GST-5050 / R148)', () => {
 
 describe('what a release runs never comes from the shared Actions cache', () => {
   // Any master run can write that cache, on any runner, and a restore trusts what it finds.
-  test.each(['release.yml', 'promote-stable.yml', 'stable-daily.yml'])('%s downloads Bun and its packages fresh', (file) => {
+  test.each(['release.yml', 'promote-stable.yml', 'stable-daily.yml', 'publish-openclaw.yml'])('%s downloads Bun and its packages fresh', (file) => {
     type Step = { uses?: string; with?: Record<string, unknown> };
     const wf = load(readFileSync(join(ROOT, '.github/workflows', file), 'utf8')) as { jobs: Record<string, { steps?: Step[] }> };
     const steps = Object.values(wf.jobs).flatMap((j) => j.steps ?? []);

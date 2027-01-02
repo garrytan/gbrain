@@ -27,7 +27,7 @@ import { settleTopologyRequests, topologyPrincipal } from '../src/core/persisten
 import { pendingReceiptOf, writeErrorExitCode } from '../src/core/persistence/write-wait.ts';
 import { PENDING_WRITE_EXIT_CODE } from '../src/core/exit-codes.ts';
 import { OperationError } from '../src/core/ops/contract.ts';
-import { refreshWorktree, resumeWorktreeRefreshes } from '../src/core/persistence/worktree-refresh.ts';
+import { activeWorktreeRefreshes, refreshWorktree, resumeWorktreeRefreshes } from '../src/core/persistence/worktree-refresh.ts';
 import { ledgerFiles, ledgerLocation, recordCommit } from '../src/core/git/commit-ledger.ts';
 import { getWriteRequestById } from '../src/core/persistence/journal.ts';
 import { readWriteWatermark } from '../src/core/persistence/applied-watermark.ts';
@@ -40,7 +40,7 @@ import { installFaultHook } from '../src/core/persistence/fault-points.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
-import { commitFile, git, page, withRefreshFixture, type RefreshFixture } from './helpers/worktree-refresh-fixture.ts';
+import { commitFile, git, holdUntilCompleted, page, withRefreshFixture, type RefreshFixture } from './helpers/worktree-refresh-fixture.ts';
 
 const backends = testBackends();
 const engines: BrainEngine[] = [];
@@ -70,16 +70,29 @@ const each = (fn: (f: RefreshFixture) => Promise<void>) => withEnv({ GBRAIN_REFR
   for (const engine of engines) await withRefreshFixture(engine, fn);
 });
 
-/** Runs `fn` while a real refresh of the checkout is paused at its drained boundary; the refresh changes alpha/two.md. */
-async function duringRefresh(f: RefreshFixture, fn: () => Promise<void>, change: [string, string] = ['alpha/two.md', page('Alpha two', 'An upstream observation.')]) {
+/** Runs `fn` while a real refresh of the checkout is paused at its drained boundary; the refresh changes alpha/two.md. With `onSynced` it holds writes until it completes. */
+async function duringRefresh(f: RefreshFixture, fn: () => Promise<void>, change: [string, string] = ['alpha/two.md', page('Alpha two', 'An upstream observation.')], onSynced?: () => void) {
   f.push(...change);
   let release!: () => void; const gate = new Promise<void>(resolve => { release = resolve; });
   let reached!: () => void; const drained = new Promise<void>(resolve => { reached = resolve; });
-  const refresh = refreshWorktree(f.engine, f.alpha, { hooks: { boundary: async point => { if (point === 'drained') { reached(); await gate; } } } });
+  let resumeClaims = () => {};
+  const refresh = refreshWorktree(f.engine, f.alpha, { hooks: { boundary: async point => {
+    if (point === 'drained') { reached(); await gate; }
+    if (point === 'merged' && onSynced) resumeClaims = holdClaims();
+    if (point === 'syncing' && onSynced) { await holdUntilCompleted(f.engine); resumeClaims(); }
+    if (point === 'synced') onSynced?.();
+  } } });
   await drained;
   try { await fn(); } catch (error) { release(); await refresh.catch(() => undefined); throw error; }
   release();
   return refresh;
+}
+
+/** Keeps this process's consumer from claiming anything until the returned function runs, so a released deferred write stays put. */
+function holdClaims(): () => void {
+  let resume!: () => void; const held = new Promise<void>(resolve => { resume = resolve; });
+  installFaultHook(async point => { if (point === 'consumer:claiming') await held; });
+  return () => { installFaultHook(undefined); resume(); };
 }
 
 async function call(f: RefreshFixture, name: string, params: Record<string, unknown>, sourceId = f.alpha) {
@@ -168,7 +181,7 @@ test('a deferred create of a page the refresh added is refused by the page guard
   expect((await refresh).status).toBe('completed');
   const done = await settle(f, deferred);
   expect(done.state).toBe('conflict');
-  expect(done.error_code).toBe('revision_required');
+  expect(done.error_code).toBe('revision_conflict');
   const [stored] = await f.engine.executeRaw<{ compiled_truth: string }>('SELECT compiled_truth FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', [f.alpha, 'two']);
   expect(stored?.compiled_truth ?? '').not.toContain('must not win');
 }), 180_000);
@@ -196,14 +209,17 @@ test('a deferred blind write to a page the refresh changed ends revision_conflic
 
 test('a claim without the barrier declaration cannot move a deferred row, released or not', () => each(async f => {
   let deferred!: WriteRequest;
+  let resumeClaims = () => {};
   const refresh = await duringRefresh(f, async () => {
     const out = await call(f, 'put_page', { slug: 'notes/guarded', content: page('Guarded', 'body') });
     deferred = await requestRow(f, out.body.request_id);
     await expect(f.engine.executeRaw("UPDATE persistence_requests SET state='running' WHERE id=$1::uuid", [deferred.id])).rejects.toThrow();
     await expect(f.engine.executeRaw("UPDATE persistence_requests SET state='queued' WHERE id=$1::uuid", [deferred.id])).rejects.toThrow();
-  });
-  expect((await refresh).status).toBe('completed');
-  await expect(f.engine.executeRaw("UPDATE persistence_requests SET state='running' WHERE id=$1::uuid", [deferred.id])).rejects.toThrow();
+  }, undefined, () => { resumeClaims = holdClaims(); });
+  try {
+    expect((await refresh).status).toBe('completed');
+    await expect(f.engine.executeRaw("UPDATE persistence_requests SET state='running' WHERE id=$1::uuid", [deferred.id])).rejects.toThrow();
+  } finally { resumeClaims(); }
   expect((await settle(f, deferred)).state).toBe('committed');
 }), 180_000);
 
@@ -265,6 +281,44 @@ test('a write admitted while its refresh ends is never deferred to the released 
     expect(blocked).toBe(true);
   }).catch(error => { if (!(error instanceof OperationError)) throw error; });
   expect((await settle(f, row)).state).toBe('committed');
+}), 180_000);
+
+test('a write waiting for the refresh row holds neither the counters nor its source (Postgres, #6841)', () => each(async f => {
+  if (f.engine.kind !== 'postgres') return;
+  let deferred!: WriteRequest;
+  const refresh = await duringRefresh(f, async () => {
+    const active = (await f.refreshRows()).find(r => r.state === 'draining')!;
+    // Expiry of an overdue deferred write holds the refresh row like this and takes the counters next; the refresh's own
+    // bookkeeping holds it and takes the source next.
+    const sql = postgres(postgresUrl!, { max: 2, prepare: false });
+    try {
+      const holder = await sql.reserve(), probe = await sql.reserve();
+      try {
+        await holder.unsafe('BEGIN');
+        await holder.unsafe('SELECT 1 FROM persistence_worktree_refreshes WHERE id=$1::uuid FOR NO KEY UPDATE', [active.id]);
+        const answer = call(f, 'put_page', { slug: 'notes/waits-first', content: page('Waits first', 'body') });
+        let waited = 0;
+        const held = new Set<string>();
+        for (let i = 0; i < 400 && waited < 5; i++) {
+          const waiting = await probe.unsafe("SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%persistence_worktree_refreshes%'");
+          if (waiting.length) {
+            waited++;
+            for (const [what, lock, params] of [['counters', "SELECT 1 FROM persistence_counters WHERE key='brain' FOR UPDATE NOWAIT", []],
+              ['source', 'SELECT 1 FROM sources WHERE id=$1 FOR UPDATE NOWAIT', [f.alpha]]] as const) {
+              await probe.unsafe(lock, [...params]).catch(error => { if (error.code !== '55P03') throw error; held.add(what); });
+            }
+          }
+          await new Promise(resolve => setTimeout(resolve, 10));
+        }
+        await holder.unsafe('COMMIT');
+        expect({ waited, held: [...held] }).toEqual({ waited: 5, held: [] });
+        deferred = await requestRow(f, (await answer).body.request_id);
+        expect(deferred).toMatchObject({ state: 'deferred', deferred_refresh_id: active.id });
+      } finally { holder.release(); probe.release(); }
+    } finally { await sql.end(); }
+  });
+  expect((await refresh).status).toBe('completed');
+  expect((await settle(f, deferred)).state).toBe('committed');
 }), 180_000);
 
 test('a shared-skill restore cancels a deferred write too and releases its counters (restore is PGLite-only)', () => each(async f => {
@@ -440,14 +494,24 @@ test('a queued write whose token is revoked after it was claimed ends permission
 
 test('a write admitted after the release waits behind the released deferred write on its worktree', () => each(async f => {
   let first!: WriteRequest;
+  let resumeClaims = () => {};
   const refresh = await duringRefresh(f, async () => {
     const out = await call(f, 'put_page', { slug: 'notes/order', content: page('Order', 'the deferred version') });
     first = await requestRow(f, out.body.request_id);
     expect(first.state).toBe('deferred');
-  });
-  expect((await refresh).status).toBe('completed');
-  expect((await requestRow(f, first.request_id)).state).toBe('deferred');
-  const later = await call(f, 'put_page', { slug: 'notes/order', content: page('Order', 'the later version') });
+  }, undefined, () => { resumeClaims = holdClaims(); });
+  let later!: Awaited<ReturnType<typeof call>>;
+  try {
+    expect((await refresh).status).toBe('completed');
+    expect((await requestRow(f, first.request_id)).state).toBe('deferred');
+    const before = await f.requestCount();
+    const answer = call(f, 'put_page', { slug: 'notes/order', content: page('Order', 'the later version') });
+    for (let i = 0; i < 400 && await f.requestCount() === before; i++) await new Promise(resolve => setTimeout(resolve, 25));
+    expect(await f.requestCount()).toBe(before + 1);
+    expect((await requestRow(f, first.request_id)).state).toBe('deferred');
+    resumeClaims();
+    later = await answer;
+  } finally { resumeClaims(); }
   expect(later).toMatchObject({ isError: true, body: { code: 'revision_required' } });
   expect((await settle(f, first)).state).toBe('committed');
   const [stored] = await f.engine.executeRaw<{ compiled_truth: string }>('SELECT compiled_truth FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', [f.alpha, 'notes/order']);
@@ -743,3 +807,62 @@ test('GST-1623: a write deferred behind a refresh never takes the capacity its r
   }
 }), 180_000);
 
+/** Leaves a refresh at `syncing`: the merge is recorded, its import has not run. Returns the commit the checkout was at before. */
+async function interruptBeforeImport(f: RefreshFixture): Promise<string> {
+  const old = f.head();
+  f.push('alpha/two.md', page('Upstream', 'Interrupted before its import.'));
+  await expect(refreshWorktree(f.engine, f.alpha, { hooks: { boundary: point => { if (point === 'syncing') throw new Error('interrupted'); } } })).rejects.toThrow('interrupted');
+  return old;
+}
+const leaveTheMerge = (f: RefreshFixture, old: string) => { git(f.root, 'reset', '-q', '--hard', old); git(f.root, 'commit', '-q', '--allow-empty', '-m', 'unrelated'); };
+const refreshState = async (f: RefreshFixture) => (await activeWorktreeRefreshes(f.engine, f.alpha)).map(row => [row.state, row.holds_writes]);
+
+test('a refresh that needs recovery waits for the saves and the Git work already admitted, then holds saves', () => each(async f => {
+  const old = await interruptBeforeImport(f);
+  const state = () => refreshState(f);
+  const requestId = randomUUID();
+  let resumed: Promise<unknown> | undefined, beside: unknown;
+  installFaultHook(async (point, detail) => {
+    if (point !== 'consumer:preparing' || detail.requestId !== requestId || resumed) return;
+    leaveTheMerge(f, old);
+    resumed = refreshWorktree(f.engine, f.alpha, { resume: true }).then(() => null, error => (error as { code?: string }).code);
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    beside = await state();
+  });
+  try { expect(await call(f, 'put_page', { slug: 'notes/claimed', content: page('Claimed', 'Claimed before the reset.'), request_id: requestId })).toMatchObject({ isError: false }); }
+  finally { installFaultHook(undefined); }
+  expect(beside).toEqual([['syncing', false]]);
+  expect((await requestRow(f, requestId)).state).toBe('committed');
+  expect(await resumed).toBe('refresh_recovery_required');
+  expect(await state()).toEqual([['recovery_required', true]]);
+
+  // A save that is still queued holds the step back the same way.
+  const importing = async () => (await f.engine.executeRaw<{ worktree_id: string }>("UPDATE persistence_worktree_refreshes SET state='syncing',released_at=now() WHERE state='recovery_required' RETURNING worktree_id::text AS worktree_id"))[0]!;
+  const resume = () => refreshWorktree(f.engine, f.alpha, { resume: true }).then(() => null, error => (error as { code?: string }).code);
+  await importing();
+  const resumeClaims = holdClaims();
+  let queued!: WriteRequest, behind!: Promise<unknown>;
+  try {
+    const out = await call(f, 'put_page', { slug: 'notes/queued', content: page('Queued', 'Admitted after the reset.'), wait_ms: 1 });
+    queued = await requestRow(f, out.body.request_id ?? out.body.write_request.request_id);
+    expect(queued.state).toBe('queued');
+    behind = resume();
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    expect(await state()).toEqual([['syncing', false]]);
+  } finally { resumeClaims(); }
+  expect((await settle(f, queued)).state).toBe('committed');
+  expect(await behind).toBe('refresh_recovery_required');
+
+  // So does Git work that is running.
+  await disposePersistenceConsumer(f.engine);
+  const row = await importing();
+  const [effect] = await f.engine.executeRaw<{ id: string }>(`UPDATE persistence_effects SET state='running',execution_token=gen_random_uuid(),claim_expires_at=now()+interval '1 hour'
+    WHERE id=(SELECT max(id) FROM persistence_effects WHERE worktree_id=$1::uuid AND kind='git') RETURNING id::text AS id`, [row.worktree_id]);
+  expect(effect).toBeDefined();
+  const waiting = resume();
+  await new Promise(resolve => setTimeout(resolve, 1500));
+  expect(await state()).toEqual([['syncing', false]]);
+  await f.engine.executeRaw("UPDATE persistence_effects SET state='committed',execution_token=NULL,claim_expires_at=NULL WHERE id=$1::bigint", [effect!.id]);
+  expect(await waiting).toBe('refresh_recovery_required');
+  git(f.root, 'reset', '-q', '--hard', old);
+}), 180_000);

@@ -20,11 +20,13 @@ import type { GBrainConfig } from '../config.ts';
 import type { PreparedMutation } from './coordinator.ts';
 import type { WriteRequest } from './model.ts';
 import { linkStreamSlugs, redactExpiredPageJournal } from './page-purge.ts';
+import { keepPages } from './kept-pages.ts';
 import { declarePersistenceProtocol } from './protocol.ts';
 import { withBeliefBatch } from '../belief/ledger.ts';
 import { markBeliefCommits } from '../belief/append.ts';
 import { pendingRequestId } from '../cycle/dream-write-deferral.ts';
 import { OWED_PURGE_OP } from './derived-origin-hold.ts';
+import { claimContextFacts, closeFactsOfClosedPages } from './context-facts.ts';
 import { extractedFromPageSql } from '../facts/gone-page-facts.ts';
 import { PRIVACY_ALIASES, privacyPartSql, privatePagesFilterFragment } from '../search/private-visibility.ts';
 import { preservedConceptSections } from '../cycle/concept-sections.ts';
@@ -63,6 +65,7 @@ export const REBUILD_STORES: Readonly<Record<string, 'stated' | 'derived'>> = {
   retrieval_weights: 'derived', 'eval_candidates.retrieved_slugs': 'derived', mention_gazetteer_entries: 'derived',
   context_volunteer_events: 'derived', op_checkpoints: 'derived', belief_events: 'derived',
   page_body_manifest: 'derived', page_body_stagings: 'derived', page_segment_texts: 'derived', model_batch_items: 'derived',
+  kept_pages: 'derived', kept_page_rows: 'derived',
 };
 
 /**
@@ -82,7 +85,7 @@ const CARRY_LINKS_SQL = `WITH fresh AS (SELECT id FROM pages WHERE source_id = $
   SELECT id, (SELECT count(*)::int FROM carried) AS carried FROM fresh`;
 
 /** Frontmatter keys synthesis and its write path set on a concept (synthesize-concepts.ts, serializeMarkdown, the trust stamp); any other key keeps it hidden. */
-const SYNTHESIS_KEYS: readonly string[] = ['type', 'title', 'created', 'trust_tier', 'tier', 'mention_count', 'composite_score', 'synthesis_mode', 'member_hash',
+const SYNTHESIS_KEYS: readonly string[] = ['type', 'title', 'created', 'trust_tier', 'tier', 'mention_count', 'composite_score', 'synthesis_mode', 'member_hash', 'narrative_hash',
   'synthesized_at', 'synthesized_by', 'visibility', 'unverified_claims'];
 
 const WIDER = 'its current members are all world-readable and the hidden concept was not';
@@ -230,6 +233,9 @@ async function purgeHeldConcept(tx: BrainEngine, sourceId: string, slug: string,
   if ((await parkUncarriedInPurge(tx, [rebuild.page_id])).length) {
     return { parked: 'A page written since depends on the concept for its privacy, so the concept is parked until the next purge labels it and the rebuild wrote nothing.' };
   }
+  await claimContextFacts(tx, sourceId, [slug]);
+  await keepPages(tx, [rebuild.page_id]);
+  await closeFactsOfClosedPages(tx, [rebuild.page_id]);
   const purged = await tx.purgeDeletedPages(0, { onlyIds: [rebuild.page_id] });
   if (purged.count !== 1 || !access) return 'The tombstone is held by another purge rule, so the rebuild wrote nothing and it stays held.';
   await redactExpiredPageJournal(tx, sourceId, [slug]);

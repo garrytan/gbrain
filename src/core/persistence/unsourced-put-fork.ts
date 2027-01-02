@@ -24,6 +24,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { OperationError, opError, type OperationContext } from '../ops/contract.ts';
 import type { LocalGrant } from '../engine-sql/persistence-state.ts';
+import { remoteReadableSourceIds } from '../ops/context.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { normalizeSlug, validateSlug } from '../utils.ts';
 import { parseSourceConfig } from '../sources-load.ts';
@@ -134,9 +135,19 @@ function unsourcedAmbiguousSourceRefusal(slug: string, holders: string[], target
     });
 }
 
+/**
+ * A section add without `expected_revision` has nothing that ties it to the page the caller read. When reads span several
+ * sources, another source may hold a page at the same slug, so the call must say which one it means.
+ */
+export function assertAddNamesSource(ctx: OperationContext, target: string, p: Record<string, unknown>): void {
+  if (!isUnsourcedPut(ctx, p) || new Set([target, ...remoteReadableSourceIds(ctx)]).size === 1) return;
+  throw opError('invalid_params', `This connection reads several sources, and page ${String(p.slug)} may exist in more than one. Without expected_revision, edit_page needs source_id. Nothing was written.`,
+    'Pass source_id (CLI: --source-id) with the source of the page you read; get_page returns it.');
+}
+
 function privateForkRefusal(slug: string, holder: string, target: string) {
-  const why = `Without source_id this call writes to source ${target}. It would make a second page there, readable by everyone who reads ${target} unless it is marked private too, and leave the private page in ${holder} unchanged.`;
-  return opError('invalid_params', `The private page ${slug} lives in source ${holder}, and this call names no source, so nothing was written.`,
+  const why = `Without source_id this call writes to source ${target}. It would make a second page there, readable by everyone who reads ${target} unless it is marked too, and leave the page in ${holder} unchanged.`;
+  return opError('invalid_params', `The private or limited page ${slug} lives in source ${holder}, and this call names no source, so nothing was written.`,
     `To change that page, send the same call with source_id ${holder} and its current revision as expected_revision; if this connection may not write there, use one that may. For a separate page in ${target}, pass source_id ${target}.`,
     { detail: 'slug_in_other_source', why, fix: readFix(`Reads page ${slug} in source ${holder}, with its revision.`,
       { argv: ['gbrain', 'get', '--source', holder, '--', slug], mcp: { tool: 'get_page', arguments: { slug, source_id: holder } } }) });
@@ -178,7 +189,7 @@ export async function stdioWriterAllowedSourceIds(engine: BrainEngine): Promise<
 }
 
 /**
- * Refuses an unsourced put that would fork a page living in exactly one other source (local), or a private page the
+ * Refuses an unsourced put that would fork a page living in exactly one other source (local), or a private or limited page the
  * caller can read there (remote, `privateForkSource`).
  * `admitted` comes from the durable write path, after the write authority and the replay check, with whether the
  * target already has a row (for a remote caller: a live page); without it (a dry run, which has no admission) a slug-restricted writer is left alone.
@@ -197,7 +208,7 @@ export async function assertUnsourcedPutKeepsSource(ctx: OperationContext, targe
   let slug: string;
   try { slug = validateSlug(p.slug); } catch { return; } // the write path refuses a bad slug with its own message
   const operation = admitted?.operation ?? 'put_page';
-  // An engine without persistence_journal (Rust) has no local-writer grants and no stored requests to consult.
+  // An engine without persistence_journal has no local-writer grants and no stored requests to consult.
   const grant = hasCapability(ctx.engine, 'persistence_journal') ? await localGrant(ctx.engine) : null;
   const covers = (sourceId: string) => grant === null || grant.sourceIds.includes('*') || grant.sourceIds.includes(sourceId);
   if (!covers(target) || (admitted?.targetHasRow === undefined && grant?.slugPrefixes?.length)) return; // the write authority answers these

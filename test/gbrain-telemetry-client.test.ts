@@ -75,6 +75,12 @@ describe('gbrain telemetry client: off by default', () => {
     expect(readdirSync(telemetryDir()).filter(f => !f.endsWith('.lock'))).toEqual(['settings.json']);
   }));
 
+  it('0, false and no in GBRAIN_TELEMETRY are a no too, and a tier or nothing in it is none', async () => {
+    setTier('community');
+    for (const no of ['0', 'false', 'No', ' off ']) await withEnv({ GBRAIN_TELEMETRY: no }, () => { expect([no, telemetryStatus().tier]).toEqual([no, 'off']); });
+    for (const other of ['community', '1', '']) await withEnv({ GBRAIN_TELEMETRY: other }, () => { expect([other, telemetryStatus().tier]).toEqual([other, 'community']); });
+  });
+
   it('GBRAIN_TELEMETRY=off forces off over a community answer', async () => {
     setTier('community');
     const before = queue().length;
@@ -127,8 +133,36 @@ describe('gbrain telemetry client: what is kept', () => {
     expect(events.every(e => !('installation_id' in e) && e.tier === 'anonymous')).toBe(true);
   });
 
-  it('counts fold into one daily_rollup per transport for finished days only', () => {
+  it('anonymous sends only what the usage notice names', () => {
     setTier('anonymous');
+    const env = ['arch', 'gbrain_version', 'install_method', 'os', 'source', 'tier', 'ts', 'v', 'event_type'];
+    recordEvent({ event_type: 'setup', harness: 'codex', step: 'done', outcome: 'success', duration_s: 4, embedding: 'configured' });
+    recordEvent({ event_type: 'upgrade', from_version: '0.1.0.0', to_version: '0.2.0.0', outcome: 'success', channel: 'stable' });
+    recordDoctor({ score: 50, failing: ['embedding_coverage'], pages: 200 });
+    countCommand('query');
+    countErrorCode('page_not_found');
+    countCrash('TypeError');
+    countOperation('search', 'stdio');
+    flushCounts();
+    const counts = join(telemetryDir(), 'counts');
+    const today = readdirSync(counts)[0];
+    writeFileSync(join(counts, `${yesterday()}.json`), readFileSync(join(counts, today)));
+    rmSync(join(counts, today));
+    const extra = buildBatch().events.map(e => [e.event_type, Object.keys(e).filter(k => !env.includes(k)).sort()]);
+    expect(extra).toEqual([
+      ['consent', ['answer']],
+      ['setup', ['duration_s', 'harness', 'outcome', 'step']],
+      ['upgrade', ['from_version', 'outcome', 'to_version']],
+      ['doctor', ['brain_size_band', 'outcome']],
+      ['daily_rollup', ['command_counts', 'error_code_counts', 'rollup_day']],
+      ['daily_rollup', ['operation_counts', 'rollup_day']],
+    ]);
+    expect(buildBatch().events.find(e => e.event_type === 'doctor')?.outcome).toBe('error');
+    expect(JSON.stringify(buildBatch().events)).not.toMatch(/embedding|TypeError|stdio|local_/);
+  });
+
+  it('counts fold into one daily_rollup per transport for finished days only', () => {
+    setTier('community');
     countCommand('query');
     countCommand('query');
     countErrorCode('page_not_found');
@@ -686,7 +720,7 @@ describe('gbrain telemetry client: a consent change is final for what came befor
   });
 
   it('a daily rollup carries the build and traffic source that counted it, not the sender', () => {
-    setTier('anonymous');
+    setTier('community');
     mkdirSync(dir('counts'), { recursive: true });
     writeFileSync(join(dir('counts'), `${yesterday()}.json`), JSON.stringify({ [`none|0.1.0.0|test`]: { command_counts: { doctor: 2 } } }));
     const rollup = buildBatch().events.find(e => e.event_type === 'daily_rollup');

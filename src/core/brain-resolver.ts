@@ -141,7 +141,19 @@ export function resolveBrainId(
   return HOST_BRAIN_ID;
 }
 
-/** Exposed for tests. */
+/** ` --brain <id>` for a printed follow-up command when this command runs on a mounted brain; empty on the host brain. */
+export function mountedBrainFlag(): string {
+  const brainId = resolveBrainId(getCliOptions().brain);
+  return brainId === HOST_BRAIN_ID ? '' : ` --brain ${brainId}`;
+}
+
+/** Why a command that makes keys only on this computer's own brain stops when --brain or GBRAIN_BRAIN_ID names another; null for the host. */
+export function hostOnlyRefusal(command: string): string | null {
+  const brainId = getCliOptions().brain || process.env.GBRAIN_BRAIN_ID?.trim();
+  return !brainId || brainId === HOST_BRAIN_ID ? null
+    : `${command} works only on this computer's own brain, and this command names brain ${brainId}. Nothing was changed. To use this computer's own brain, run it again with --brain host.`;
+}
+
 /**
  * A1 explicit routing for a recovery command: `--brain <id>` naming the brain
  * this process resolved, so the fix acts on that brain when it is run later

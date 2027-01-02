@@ -2,14 +2,7 @@
 name: cold-start
 version: 1.0.0
 audience: owner
-description: |
-  Day-one data bootstrapping for a new brain. Sequences the highest-leverage
-  data sources to go from empty brain to useful brain in one session. The
-  agent never holds raw OAuth tokens or API keys: Google data comes through
-  gbrain's own connector, an offline export, or a host's credential gateway.
-  Covers Gmail import, calendar sync, contacts seeding, X/Twitter archive,
-  conversation imports, and file archives.
-  Use when a user has just finished gbrain setup and asks "now what?"
+description: 'Fill a new, empty brain with the basics on day one: Gmail, calendar, contacts, X archive, chats and files, most useful first. Use right after setup, when the user asks what to import or "now what?".'
 triggers:
   - "cold start"
   - "fill my brain"
@@ -41,6 +34,8 @@ writes_to:
   - sources/
 when_to_use: "Use when the user asks: \"cold start\", \"fill my brain\", \"bootstrap brain\", \"bootstrap my data\", \"import my data\"."
 ---
+
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
 
 # Cold Start — Day-One Brain Bootstrapping
 

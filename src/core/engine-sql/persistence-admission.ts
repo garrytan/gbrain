@@ -1,6 +1,5 @@
 /**
- * Managed-worktree admission statements: one SQL implementation for both SQL engines (the Rust store answers the same
- * members from its own keyspace, rust/crates/gbrain-store/src/persistence/worktree_admission.rs).
+ * Managed-worktree admission statements: one SQL implementation for both SQL engines.
  *
  * These are the statements `src/core/persistence/journal.ts` (assertWorktreeAdmission, assertWorktreeNotRefreshing,
  * deferralRoom, heldBehindImport) and `refresh-retry-hint.ts` sent through `executeRaw`. The text is unchanged, written
@@ -31,12 +30,12 @@ export const WORKTREE_SHARE_SQL = 'SELECT state,owner_epoch::text AS owner_epoch
  */
 export const WORKTREE_FENCE_SQL = `SELECT
       (SELECT row_to_json(f) FROM (SELECT id,state,source_ids FROM persistence_worktree_refreshes
-        WHERE worktree_id=$3::uuid AND state IN ('draining','fenced','merged','syncing','recovery_required') LIMIT 1) f) AS refresh,
+        WHERE worktree_id=$3::uuid AND state IN ('draining','fenced','merged','syncing','recovery_required') AND (state<>'syncing' OR released_at IS NULL) LIMIT 1) f) AS refresh,
       EXISTS (SELECT 1 FROM persistence_source_bindings WHERE source_id=$1
         AND source_incarnation=$2::uuid AND worktree_id=$3::uuid AND topology_generation=$4) AS bound`;
 export const WORKTREE_FENCE_LOCKED_SQL = `SELECT
       (SELECT row_to_json(f) FROM (SELECT id,state,source_ids FROM persistence_worktree_refreshes
-        WHERE worktree_id=$3::uuid AND state IN ('draining','fenced','merged','syncing','recovery_required') LIMIT 1 FOR NO KEY UPDATE) f) AS refresh,
+        WHERE worktree_id=$3::uuid AND state IN ('draining','fenced','merged','syncing','recovery_required') AND (state<>'syncing' OR released_at IS NULL) LIMIT 1 FOR NO KEY UPDATE) f) AS refresh,
       EXISTS (SELECT 1 FROM persistence_source_bindings WHERE source_id=$1
         AND source_incarnation=$2::uuid AND worktree_id=$3::uuid AND topology_generation=$4) AS bound`;
 
@@ -75,7 +74,11 @@ async function pipelinedPair(exec: AdmissionRead, calls: ReadonlyArray<() => Pro
   return settled.map(s => (s as PromiseFulfilledResult<unknown[]>).value);
 }
 
-/** The active refresh that admission would refuse a write to this source's checkout for, or null; read without a lock, so a caller can wait before paid work. */
+/**
+ * The active refresh that paid work on this source waits for, or null; read without a lock. One that is `syncing` counts
+ * until every source reached its target: a save may land beside the import, but paid work would read pages the import has
+ * not reached yet, and its save to one of them is refused after the model was paid.
+ */
 export async function readRefreshHoldingSource(exec: AdmissionRead, sourceId: string): Promise<{ id: string; state: string } | null> {
   const [row] = await exec.executeRaw<{ id: string; state: string }>(`SELECT f.id::text AS id, f.state
       FROM persistence_source_bindings b JOIN persistence_worktree_refreshes f ON f.worktree_id=b.worktree_id

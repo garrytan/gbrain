@@ -12,7 +12,7 @@ https://github.com/garrytan/gbrain/blob/master/CONTRIBUTING.md#welcome-prs
 Before filing or sending a fix, follow [Reporting and fixing GBrain bugs with a coding agent](https://github.com/garrytan/gbrain/blob/master/docs/guides/reporting-bugs-with-an-agent.md). Also include:
 
 - [ ] Version where you saw the problem (`gbrain version`):
-- [ ] Linked issue (open an issue first for `rust/` and storage engines, auth/access/privacy, schema migrations, `.github/`/release/install, dependencies, or large changes): #
+- [ ] Linked issue (open an issue first for `rust-next/` and storage engines, auth/access/privacy, schema migrations, `.github/`/release/install, dependencies, or large changes): #
 - [ ] Uses generic placeholders (`alice-example`, `acme-example`, `fund-a`) with no real personal data, secrets, or private names.
 
 ## What

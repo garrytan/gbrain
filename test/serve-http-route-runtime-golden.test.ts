@@ -155,6 +155,7 @@ const normalizer = defineNormalizer('serve-http-routes-runtime-v1', (capture: Ru
 // objects keep their identity through `#<ordinal>` (checked separately below).
 const AST_TO_RUNTIME: Array<[RegExp, string]> = [
   [/^cookieParser\(\)$/, 'cookieParser'],
+  [/^adminSessions\.readOwnCookie$/, 'readOwnCookie'],
   [/^express\.json\(\)$/, 'jsonParser'],
   [/^express\.urlencoded\(/, 'urlencodedParser'],
   [/^express\.raw\(/, 'rawParser'],
@@ -166,11 +167,11 @@ const AST_TO_RUNTIME: Array<[RegExp, string]> = [
   [/^guardMutation$/, 'guardMutation'],
   [/^guardContinuityMutation$/, 'guardContinuityMutation'],
   [/^guardMessageMutation$/, 'guardMutation'],
-  [/^(ccRateLimiter|adminLimits\.(total|failures|consent|connections|continuity|oauthCallback)|connectionsLimit|continuityLimit|oauthCallbackLimit|messageConnectionsLimit|ingestRateLimiter|githubWebhookLimiter)$/, 'rateLimit'],
+  [/^(ccRateLimiter|adminLimits\.(total|failures|consent|connections|continuity|oauthCallback)|connectionsLimit|messageConnectionsLimit|pageLimit|continuityLimit|oauthCallbackLimit|ingestRateLimiter|githubWebhookLimiter)$/, 'rateLimit'],
   [/^authRouter$/, 'router'],
   [/^mcpForegroundMiddleware$/, 'mcpForegroundMiddleware'],
   [/^bearerOrScoped$/, 'bearerOrScoped'],
-  [/^(<inline>|(read|change)\(.*|ipLimit|tokenLimit|scopedPreAuth|mountOAuthCorsGate\(.*|metricsTrackingMiddleware\(.*|withBearerScopeHint\(.*|requireBearerAuth\(.*)$/, '<anonymous>'],
+  [/^(<inline>|(read|change)\(.*|ipLimit|tokenLimit|scopedPreAuth|answer\(.*|mountOAuthCorsGate\(.*|metricsTrackingMiddleware\(.*|withBearerScopeHint\(.*|requireBearerAuth\(.*)$/, '<anonymous>'],
 ];
 
 function runtimeBase(astIdentity: string): string {

@@ -9,7 +9,8 @@
  * deepened until it has one) it refuses:
  *   1. an entry of docs/contracts/public-surface.json that the base has and this tree drops (or an exit code whose
  *      number changed), unless deprecations.d/<id>.md names it (same surface and name, or the command or MCP tool a
- *      dropped flag or parameter belongs to) and its remove_after date has passed. Exempt: an entry the manifest at the
+ *      dropped flag or parameter belongs to, or a config-key record ending in `*` that covers the key) and its
+ *      remove_after date has passed. Exempt: an entry the manifest at the
  *      stable release ($GBRAIN_SURFACE_STABLE_REF, default refs/tags/stable; fetched from origin when the clone lacks
  *      it, and under CI=true a fetch that fails or times out refuses) lacks, every drop when a new kind: breaking row
  *      has exception: security or data-loss, and, while no stable manifest can be read (it is said so), every drop
@@ -17,7 +18,9 @@
  *   2. a deprecations.d record added here whose remove_after is less than 14 days away, a record whose remove_after
  *      moved earlier or whose surface or name changed, or any record with a bad field;
  *   3. a behavior-changes.d fragment added here with no `kind:`, or with `kind: breaking` and neither
- *      `exception: security|data-loss` nor `deprecation: <id>` naming a record whose remove_after has passed;
+ *      `exception: security|data-loss` nor `deprecation: <id>` naming a record whose remove_after has passed.
+ *      `exception: owner-approved` is refused on every id but those of OWNER_APPROVED_ROWS (build-behavior-changes.ts),
+ *      and it lets no removal of a manifest entry through;
  *   4. a change to the CLI or agent-contract goldens with no new behavior-changes.d fragment and no changelog.d line
  *      `<!-- public-surface: no-behavior-change: <reason> -->`.
  * The manifest's freshness is regen:all's (scripts/build-public-surface.ts --check). Dates are UTC days;
@@ -162,7 +165,7 @@ export function main(opts: { cwd?: string; env?: Record<string, string | undefin
   const matured = (r: Deprecation | undefined) => !!r && DATE.test(r.remove_after) && r.remove_after <= today;
 
   const newNotices = listDir(FRAGMENT_DIR).filter(f => !onBase(`${FRAGMENT_DIR}/${f}`))
-    .map(f => ({ path: `${FRAGMENT_DIR}/${f}`, ...parseNoticeFragment(readFileSync(join(root, FRAGMENT_DIR, f), 'utf8')) }));
+    .map(f => ({ path: `${FRAGMENT_DIR}/${f}`, ...parseNoticeFragment(readFileSync(join(root, FRAGMENT_DIR, f), 'utf8'), f.replace(/\.md$/, '')) }));
   const exceptions = new Set(newNotices.filter(n => n.front.kind === 'breaking' && n.front.exception).map(n => n.front.exception));
 
   const unreadableBase = (): number | null => {
@@ -214,7 +217,8 @@ export function main(opts: { cwd?: string; env?: Record<string, string | undefin
     for (const { surface, name } of dropped) {
       if (!onStable(surface, name) || (exceptions.has('revert') && !stable)) continue;
       const coveredByParent = (r: Deprecation) => (r.surface === 'cli-command' && (surface === 'cli-command' || surface === 'cli-flag') && name.startsWith(`${r.name} `))
-        || (r.surface === 'mcp-tool' && surface === 'mcp-param' && name.startsWith(`${r.name}.`));
+        || (r.surface === 'mcp-tool' && surface === 'mcp-param' && name.startsWith(`${r.name}.`))
+        || (r.surface === 'config-key' && surface === 'config-key' && r.name.endsWith('*') && name.startsWith(r.name.slice(0, -1)));
       const record = [...records.values()].find(r => r.surface === surface && r.name === name)
         ?? [...records.values()].find(coveredByParent);
       if (!record) problems.push(`${surface} \`${name}\` is removed or changed with no ${DEPRECATION_DIR}/<id>.md naming it (surface: ${surface}, name: ${name})${exceptions.has('revert') ? '; it is on stable, so exception: revert does not cover it' : ''}`);

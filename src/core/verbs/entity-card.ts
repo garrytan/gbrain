@@ -7,17 +7,12 @@
  * depth-1 indexed reads. Deliberately NOT the recursive-CTE traversal
  * (traversePaths) — the card is a latency contract, not a graph walk.
  *
- * Resolution precedence (frozen): alias > exact slug > exact title >
- * slug-suffix. Exact-title collisions prefer entity-shaped pages over
- * transcript/note containers; otherwise ties break on GREATEST(updated_at,
- * last_retrieved_at) — "last_touched" is the card's OUTPUT name, not a
- * column. Multi-hit → best match wins, runners-up land in `suggestions`.
- * Miss → `found: false` + keyword near-misses with create_safety hints. A
- * missing name never throws; a pre-page_aliases brain still resolves via arm 2
- * (same posture as the shipped reflex). A lookup read that FAILS is never read
- * as a miss: it reports `entity_lookup_failed` (a DegradedStageEntry, the
- * shape search uses) beside whatever the remaining arms found, and the Rust
- * engine's typed capability refusal passes through untouched.
+ * Resolution precedence (frozen): alias > exact slug > exact title > slug-suffix. Exact-title
+ * collisions prefer entity-shaped pages over transcript/note containers; otherwise ties break on
+ * GREATEST(updated_at, last_retrieved_at) — "last_touched" is the card's OUTPUT name, not a
+ * column. Multi-hit → best match wins, runners-up land in `suggestions`. Miss → `found: false` +
+ * keyword near-misses with create_safety hints. A missing name never throws; a pre-page_aliases
+ * brain still resolves via arm 2 (same posture as the shipped reflex).
  *
  * Privacy: `summary` runs through safeSynopsis (the get_page fence boundary);
  * facts respect visibility for remote callers (world-only).
@@ -51,9 +46,11 @@ import { readRowReferences, referencesUnavailableNotice, type RecordGroupView, t
 import type { Notice } from '../agent-output.ts';
 import { readCardIdentity, type CardIdentity } from './entity-card-identity.ts';
 import { factEntitySlugs } from '../mentions/siblings.ts';
+import { lacksRawSql } from '../engine-capabilities.ts';
+import { factVisibilityCandidateSql } from '../access/member-facts.ts';
 import { applySlotEnds } from '../search/slot-ends.ts';
 import { boundedBodyPrefixSql, overlaidBoundedRows } from '../page-window/bounded-lead.ts';
-import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { isEngineCapabilityRefusal, rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 
 const EDGE_CAP = 10;
 const OPEN_THREADS_CAP = 3;
@@ -80,6 +77,11 @@ export interface EntityOpenThread {
   kind: 'commitment' | 'recent_event';
   text: string;
   date: string | null;
+  /**
+   * When the row behind the thread was saved (additive; absent on loop-backed threads). `date` is the day of the event, so a
+   * cursor taken later that day, or an event noted some days late, needs this to know the thread is new.
+   */
+  recorded_at?: string | null;
   /**
    * v0.47 open-loop engine — ADDITIVE OPTIONAL fields (legal under the
    * MEMORY_VERBS v1 freeze; absent on threads not backed by an open_loops
@@ -210,6 +212,8 @@ export interface EntityCardResult {
   source_id?: string;
   /** A lookup read failed (`entity_lookup_failed`): a miss or a hit here is not proof the entity is absent or the best match. */
   degraded?: DegradedStageEntry[];
+  /** #13257: one of the card's own reads failed, so an empty part of it is not proof there is nothing. */
+  incomplete?: true;
   /**
    * #6724: the full fact rows the card read (newest first, visibility and
    * eligibility already applied), for context_pack's `entity_facts`. Never part
@@ -262,7 +266,17 @@ export interface EntityCardOpts {
   variants?: boolean;
   /** Strictly exclude private pages even if search.remote_private_pages=visible is configured (push surfaces). */
   forceExcludePrivate?: boolean;
+  /** Off: a miss lists no near misses and does not search for them. */
+  suggest?: false;
+  /** Leaves out the pages its answer is true for, and is asked about every name, so a page left out costs the reads a missing one does. */
+  omitPage?: OmitPage;
 }
+
+/**
+ * Reads, for the page a name resolved to in each source, whether to leave it out; '' stands for a source without one, and
+ * must be read just the same. The answer is asked only about the sources the lookup gets to.
+ */
+export type OmitPage = (pages: Array<{ source_id: string; slug: string }>) => Promise<(page: { source_id: string; slug: string }) => boolean>;
 
 export interface CardPageRow {
   slug: string;
@@ -316,27 +330,29 @@ export async function entityLookupScope(engine: BrainEngine, sourceId: string, r
  * Candidate selection for one name: `hit` with the best page row (its
  * bounded, withdrawal-overlaid `compiled_truth` prefix included) and up to SUGGESTION_CAP runners-up; `miss` with
  * keyword near-miss suggestions; `withheld` when every match is a quarantined
- * page `omitQuarantined` leaves out (no suggestion names it).
+ * page `omitQuarantined` leaves out, or `omitPage` leaves out the best one (no suggestion names it).
  */
 export type EntityCandidates =
   | { kind: 'hit'; row: CardPageRow; runnersUp: EntitySuggestion[]; match?: EntityNameMatch }
   | { kind: 'miss'; suggestions: EntitySuggestion[]; ambiguous?: true }
   | { kind: 'withheld' };
 
-/** Resolve a trimmed, non-empty name to its candidates. A failed read is reported through `opts.degraded`, never as a miss. */
-export async function selectEntityCandidates(
+interface SourceCandidates { candidates: Array<{ slug: string; rank: number; row: CardPageRow }>; withheld: boolean }
+
+/**
+ * The alias and exact arms of a trimmed, non-empty name in every source of `scopes`: each read is one statement for all
+ * of them, so a name costs the same round trips however many sources the caller reads (#14919). The ranked candidates
+ * come back per source. A failed read is reported through `opts.degraded`, never as a miss.
+ */
+async function readSourceCandidates(
   engine: BrainEngine,
-  sourceId: string,
+  scopes: ReadonlyMap<string, EntityLookupScope>,
   trimmed: string,
-  scope: EntityLookupScope,
-  opts: { omitQuarantined?: boolean; suggest?: boolean; variants?: boolean; degraded?: DegradedStageEntry[] } = {},
-): Promise<EntityCandidates> {
-  const { privatePagesFilterForCaller, remoteReadFloorSql } = await import('../search/private-visibility.ts');
-  // Predicate text lives ONCE (private-visibility.ts) — both card queries
-  // below select `FROM pages` unaliased, so qualify with the table name.
-  const privatePredicate = scope.strictWorldOnly
-    ? ` AND ${remoteReadFloorSql('pages')}`
-    : scope.excludePrivate ? ` AND ${privatePagesFilterForCaller('pages')}` : '';
+  opts: { omitQuarantined?: boolean; degraded?: DegradedStageEntry[]; omitPage?: OmitPage },
+): Promise<Map<string, SourceCandidates>> {
+  const sources = [...scopes.keys()];
+  const excludePrivate = [...scopes.values()].some(s => s.excludePrivate);
+  const privatePredicate = await privatePredicateSql({ excludePrivate, strictWorldOnly: [...scopes.values()].some(s => s.strictWorldOnly) });
 
   const norm = normalizeAlias(trimmed);
   const titleLc = trimmed.toLowerCase();
@@ -346,19 +362,21 @@ export async function selectEntityCandidates(
   const slug = slugify(trimmed);
   const exactSlugs = [...new Set([slug, trimmed].filter(Boolean))];
 
-  // Candidate slugs with their best arm rank.
-  const rankBySlug = new Map<string, number>();
-  const consider = (s: string, rank: number) => {
-    if (!s) return;
-    const prev = rankBySlug.get(s);
-    if (prev === undefined || rank < prev) rankBySlug.set(s, rank);
+  // Candidate slugs of each source with their best arm rank, and the rows read for them.
+  const found = new Map(sources.map(id => [id, { rankBySlug: new Map<string, number>(), rowBySlug: new Map<string, CardPageRow>() }]));
+  const consider = (sourceId: string, s: string, rank: number) => {
+    const ranks = found.get(sourceId)?.rankBySlug;
+    if (!s || !ranks) return;
+    const prev = ranks.get(s);
+    if (prev === undefined || rank < prev) ranks.set(s, rank);
   };
 
   // Arm 1 — alias-first. Guarded: pre-migration brains lack page_aliases.
   if (norm) {
     try {
-      const aliasMap = await engine.resolveAliases([norm], { sourceId });
-      for (const hit of aliasMap.get(norm) ?? []) consider(hit.slug, ARM_ALIAS);
+      // A private page's alias stays out here, or the hydration below would be a read only such a name gets.
+      const aliasMap = await engine.resolveAliases([norm], { sourceIds: sources, ...(excludePrivate ? { excludePrivate: true } : {}) });
+      for (const hit of aliasMap.get(norm) ?? []) consider(hit.source_id, hit.slug, ARM_ALIAS);
     } catch (err) {
       // An engine that cannot serve the read refuses the lookup; degrading would print "not found".
       rethrowCapabilityRefusal(err);
@@ -376,35 +394,35 @@ export async function selectEntityCandidates(
       `SELECT ${CARD_ROW_COLUMNS}
          FROM pages
         WHERE deleted_at IS NULL
-          AND source_id = $1
+          AND source_id = ANY($1::text[])
           AND ( lower(title) = $2
              OR slug = ANY($3::text[])
              OR slug LIKE $4 )${privatePredicate}`,
-      [sourceId, titleLc, exactSlugs, `%/${slug || trimmed}`],
+      [sources, titleLc, exactSlugs, `%/${slug || trimmed}`],
     );
   } catch (err) {
     rethrowCapabilityRefusal(err);
     lookupReadFailed(err, opts.degraded);
     rows = [];
   }
-  const rowBySlug = new Map<string, CardPageRow>();
   for (const r of rows) {
-    rowBySlug.set(r.slug, r);
+    found.get(r.source_id)?.rowBySlug.set(r.slug, r);
     const isExact = (r.title ?? '').toLowerCase() === titleLc || exactSlugs.includes(r.slug);
-    consider(r.slug, isExact ? ARM_EXACT : ARM_SUFFIX);
+    consider(r.source_id, r.slug, isExact ? ARM_EXACT : ARM_SUFFIX);
   }
 
   // Hydrate alias-resolved slugs that arm 2 didn't fetch.
-  const missing = [...rankBySlug.keys()].filter(s => !rowBySlug.has(s));
-  if (missing.length) {
+  const missing = [...new Set([...found.values()].flatMap(f => [...f.rankBySlug.keys()].filter(s => !f.rowBySlug.has(s))))];
+  if (missing.length || opts.omitPage) {
     try {
+      // A slug wanted in one source also reads its namesakes in the others; no arm ranked those, so they are dropped below.
       const extra = await engine.executeRaw<CardPageRow>(
         `SELECT ${CARD_ROW_COLUMNS}
            FROM pages
-          WHERE deleted_at IS NULL AND source_id = $1 AND slug = ANY($2::text[])${privatePredicate}`,
-        [sourceId, missing],
+          WHERE deleted_at IS NULL AND source_id = ANY($1::text[]) AND slug = ANY($2::text[])${privatePredicate}`,
+        [sources, missing],
       );
-      for (const r of extra) rowBySlug.set(r.slug, r);
+      for (const r of extra) found.get(r.source_id)?.rowBySlug.set(r.slug, r);
     } catch (err) {
       rethrowCapabilityRefusal(err);
       // A stale alias row hydrates to no page (zero rows, no error, dropped above); a read that throws is a failure.
@@ -417,27 +435,47 @@ export async function selectEntityCandidates(
   // prefer a linkable entity page (the source pack's entity types) over
   // transcript/note containers. Recency remains the final tie-break within
   // the same match shape.
-  const entityTypes = scope.entityTypes;
-  const candidates = [...rankBySlug.entries()]
-    .map(([s, rank]) => ({ slug: s, rank, row: rowBySlug.get(s) }))
-    .filter((c): c is { slug: string; rank: number; row: CardPageRow } => c.row !== undefined)
-    .sort((a, b) =>
-      a.rank - b.rank
-      || (a.rank === ARM_EXACT
-        ? exactMatchPreference(a.row, exactSlugs, entityTypes) - exactMatchPreference(b.row, exactSlugs, entityTypes)
-        : 0)
-      || lastTouchedMs(b.row) - lastTouchedMs(a.row));
-
-  if (opts.omitQuarantined && candidates.some(c => isQuarantined(c.row.frontmatter))) {
-    const live = candidates.filter(c => !isQuarantined(c.row.frontmatter));
-    if (live.length === 0) return { kind: 'withheld' };
-    candidates.splice(0, candidates.length, ...live);
+  const out = new Map<string, SourceCandidates>();
+  for (const [sourceId, { rankBySlug, rowBySlug }] of found) {
+    const entityTypes = scopes.get(sourceId)!.entityTypes;
+    const candidates = [...rankBySlug.entries()]
+      .map(([s, rank]) => ({ slug: s, rank, row: rowBySlug.get(s) }))
+      .filter((c): c is { slug: string; rank: number; row: CardPageRow } => c.row !== undefined)
+      .sort((a, b) =>
+        a.rank - b.rank
+        || (a.rank === ARM_EXACT
+          ? exactMatchPreference(a.row, exactSlugs, entityTypes) - exactMatchPreference(b.row, exactSlugs, entityTypes)
+          : 0)
+        || lastTouchedMs(b.row) - lastTouchedMs(a.row));
+    const live = opts.omitQuarantined ? candidates.filter(c => !isQuarantined(c.row.frontmatter)) : candidates;
+    out.set(sourceId, { candidates: live, withheld: live.length === 0 && candidates.length > 0 });
   }
+  return out;
+}
+
+/** The read predicate on `pages` for a lookup: both card queries select `FROM pages` unaliased, so it is qualified with the table name. */
+async function privatePredicateSql(scope: Pick<EntityLookupScope, 'excludePrivate' | 'strictWorldOnly'>): Promise<string> {
+  const { privatePagesFilterForCaller, remoteReadFloorSql } = await import('../search/private-visibility.ts');
+  return scope.strictWorldOnly
+    ? ` AND ${remoteReadFloorSql('pages')}`
+    : scope.excludePrivate ? ` AND ${privatePagesFilterForCaller('pages')}` : '';
+}
+
+/** One source's candidates (`readSourceCandidates`) as a hit, a miss or a withheld match. */
+async function selectEntityCandidates(
+  engine: BrainEngine,
+  sourceId: string,
+  trimmed: string,
+  scope: EntityLookupScope,
+  { candidates, withheld }: SourceCandidates,
+  opts: { omitQuarantined?: boolean; suggest?: boolean; variants?: boolean; degraded?: DegradedStageEntry[] },
+): Promise<EntityCandidates> {
+  if (withheld) return { kind: 'withheld' };
   if (candidates.length === 0) {
     // #7160: the name-variant arm, after every precision arm missed.
     const variants = opts.variants && await nameVariantsEnabled(engine)
       ? await resolveNameVariant<CardPageRow>(engine, sourceId, trimmed, {
-        selectColumns: CARD_ROW_COLUMNS, privatePredicate, entityTypes: scope.entityTypes, omitQuarantined: opts.omitQuarantined,
+        selectColumns: CARD_ROW_COLUMNS, privatePredicate: await privatePredicateSql(scope), entityTypes: scope.entityTypes, omitQuarantined: opts.omitQuarantined,
         retirementPrivacy: scope.strictWorldOnly ? 'floor' : scope.excludePrivate ? 'caller' : 'none', degraded: opts.degraded })
       : { matches: [] };
     const variantSuggestions = (matches: typeof variants.matches): EntitySuggestion[] => matches.map(m => ({
@@ -474,7 +512,7 @@ export async function selectEntityCandidates(
 /**
  * #6723: resolve a name across sources in the given order (home first, then
  * the rest of the caller's grant). The first source with a hit owns the
- * result; a source is read with its own lookup scope (pack, linkable types).
+ * result; a source is ranked with its own lookup scope (pack, linkable types).
  * Without a hit anywhere, the first source's miss (its near-miss suggestions)
  * or withheld result is returned. Sources outside the list are never read.
  */
@@ -483,18 +521,32 @@ export async function selectAcrossSources(
   sources: readonly string[],
   trimmed: string,
   remote: boolean,
-  opts: { omitQuarantined?: boolean; scopes?: Map<string, Promise<EntityLookupScope>>; variants?: boolean; degraded?: DegradedStageEntry[]; forceExcludePrivate?: boolean } = {},
+  opts: { omitQuarantined?: boolean; scopes?: Map<string, Promise<EntityLookupScope>>; variants?: boolean; degraded?: DegradedStageEntry[]; forceExcludePrivate?: boolean; suggest?: false; omitPage?: OmitPage } = {},
 ): Promise<{ sourceId: string; scope: EntityLookupScope; selected: EntityCandidates; anyWithheld?: true }> {
   let first: { sourceId: string; scope: EntityLookupScope; selected: EntityCandidates } | undefined;
   let firstWithheld: { sourceId: string; scope: EntityLookupScope; selected: EntityCandidates } | undefined;
   const variantHits: Array<{ sourceId: string; scope: EntityLookupScope; selected: Extract<EntityCandidates, { kind: 'hit' }> }> = [];
   let variantAmbiguous = false;
+  const scopes = new Map<string, EntityLookupScope>();
   for (const sourceId of sources) {
     if (opts.scopes && !opts.scopes.has(sourceId)) opts.scopes.set(sourceId, entityLookupScope(engine, sourceId, remote, opts.forceExcludePrivate));
-    const scope = await (opts.scopes?.get(sourceId) ?? entityLookupScope(engine, sourceId, remote, opts.forceExcludePrivate));
-    const selected = await selectEntityCandidates(engine, sourceId, trimmed, scope, { omitQuarantined: opts.omitQuarantined, suggest: first === undefined, variants: opts.variants, degraded: opts.degraded });
-    // #7160: an exact hit in any source beats a name-variant guess, and a guess must be unique across every source read.
-    if (selected.kind === 'hit' && !selected.match) return { sourceId, scope, selected };
+    scopes.set(sourceId, await (opts.scopes?.get(sourceId) ?? entityLookupScope(engine, sourceId, remote, opts.forceExcludePrivate)));
+  }
+  const read = await readSourceCandidates(engine, scopes, trimmed, opts);
+  const omits = await opts.omitPage?.([...read].map(([source_id, { candidates }]) => ({ source_id, slug: candidates[0]?.slug ?? '' })));
+  // #7160: an exact hit in any source beats a name-variant guess, so no guess is read for a name that has one.
+  const walked: Array<{ sourceId: string; scope: EntityLookupScope; own: SourceCandidates }> = [];
+  let exact: (typeof walked)[number] | undefined;
+  for (const [sourceId, scope] of scopes) {
+    const { candidates, withheld } = read.get(sourceId)!;
+    const omitted = omits?.({ source_id: sourceId, slug: candidates[0]?.slug ?? '' }) === true;
+    walked.push({ sourceId, scope, own: { candidates, withheld: withheld || omitted } });
+    if (candidates.length > 0 && !omitted) { exact = walked.at(-1); break; }
+  }
+  for (const { sourceId, scope, own } of exact ? [exact] : walked) {
+    const selected = await selectEntityCandidates(engine, sourceId, trimmed, scope, own, { omitQuarantined: opts.omitQuarantined, suggest: opts.suggest !== false && first === undefined, variants: opts.variants, degraded: opts.degraded });
+    if (exact) return { sourceId, scope, selected };
+    // A guess must be unique across every source read.
     if (selected.kind === 'hit') variantHits.push({ sourceId, scope, selected });
     if (selected.kind === 'miss' && selected.ambiguous) variantAmbiguous = true;
     if (selected.kind === 'withheld') firstWithheld ??= { sourceId, scope, selected };
@@ -522,7 +574,7 @@ export async function buildEntityCard(
   // #6723: the source with the hit owns the card; every read below uses it.
   const sources = opts.sources?.length ? opts.sources : [sourceId];
   const lookupDegraded: DegradedStageEntry[] = [];
-  const { sourceId: hitSource, scope, selected, anyWithheld } = await selectAcrossSources(engine, sources, trimmed, opts.remote, { omitQuarantined: opts.omitQuarantined, variants: opts.variants, degraded: lookupDegraded, forceExcludePrivate: opts.forceExcludePrivate });
+  const { sourceId: hitSource, scope, selected, anyWithheld } = await selectAcrossSources(engine, sources, trimmed, opts.remote, { omitQuarantined: opts.omitQuarantined, variants: opts.variants, degraded: lookupDegraded, forceExcludePrivate: opts.forceExcludePrivate, suggest: opts.suggest, omitPage: opts.omitPage });
   // A failed lookup read rides every outcome below: the caller must not read a miss (or the best of what was read) as final.
   const degraded = lookupDegraded.length ? { degraded: lookupDegraded } : {};
   const withheldFlag = anyWithheld ? { withheld: true as const } : {};
@@ -542,7 +594,7 @@ export async function buildEntityCard(
   }
 
   const { row, runnersUp, match } = selected;
-  const { card, facts: factRows } = await assembleCard(engine, hitSource, row, opts.remote, scope.excludePrivate, opts.eligibility ?? {}, opts.readerRemote ?? opts.remote, scope.strictWorldOnly === true);
+  const { card, facts: factRows, incomplete } = await assembleCard(engine, hitSource, row, opts.remote, scope.excludePrivate, opts.eligibility ?? {}, opts.readerRemote ?? opts.remote, scope.strictWorldOnly === true);
   if (match) card.match = match;
   if (opts.includeReferences) {
     Object.assign(card, await cardReferences(engine, hitSource, row, opts, scope.excludePrivate, scope.entityTypes),
@@ -569,6 +621,7 @@ export async function buildEntityCard(
     source_id: hitSource,
     factRows,
     ...(runnersUp.length ? { suggestions: runnersUp } : {}),
+    ...(incomplete ? { incomplete: true as const } : {}),
     ...degraded,
   };
 }
@@ -624,7 +677,7 @@ async function assembleCard(
   eligibility: ReadEligibility,
   readerRemote: boolean,
   strictWorldOnly = false,
-): Promise<{ card: EntityCard; facts: FactRow[] }> {
+): Promise<{ card: EntityCard; facts: FactRow[]; incomplete: boolean }> {
   const pageSlug = row.slug;
   const {
     privatePagesFilterForCaller,
@@ -642,8 +695,20 @@ async function assembleCard(
   } = await import('../search/private-visibility.ts');
   const worldOnly = strictWorldOnly ? true : worldOnlyFacts(remote);
   const visibility = worldOnly ? (['world'] as ('private' | 'world')[]) : undefined;
+  let incomplete = false;
+  const orElse = <T>(value: T) => (err: unknown): T => {
+    if (!isEngineCapabilityRefusal(err)) incomplete = true;
+    return value;
+  };
   // Facts saved about this entity may sit under a sibling page or the bare subject slug (siblings.ts).
-  const factSlugs = await factEntitySlugs(engine, sourceId, pageSlug, { excludePrivate }).catch(() => [pageSlug]);
+  const factSlugs = await factEntitySlugs(engine, sourceId, pageSlug, { excludePrivate }).catch(orElse([pageSlug]));
+  // Of those, the ones that hold a fact this reader could be shown; listFactsByEntity then applies the whole read rule.
+  const heldSlugs = lacksRawSql(engine) ? factSlugs : await engine
+    .executeRaw<{ entity_slug: string }>(
+      `SELECT DISTINCT entity_slug FROM facts WHERE source_id = $1 AND entity_slug = ANY($2::text[]) AND expired_at IS NULL${worldOnly ? ` AND ${factVisibilityCandidateSql('facts', ['world'])}` : ''}`,
+      [sourceId, factSlugs])
+    .then(rs => factSlugs.filter(slug => rs.some(r => r.entity_slug === slug)))
+    .catch(orElse(factSlugs));
   const inboundPrivacy = (strictWorldOnly
     ? ` AND ${remoteReadFloorSql('f')} AND ${privateLinkOriginFilterFragment('l')}`
     : excludePrivate
@@ -671,7 +736,7 @@ async function assembleCard(
   let endedFacts = 0;
   const [aka, outLinks, inEdges, backlinkCount, timeline, facts, activeFactCount] = await Promise.all([
     readAka(engine, sourceId, pageSlug),
-    engine.getLinks(pageSlug, { ...(remote ? { sourceIds: [sourceId] } : { sourceId }), excludePrivate, temporal: { status: 'all' } }).catch(() => []),
+    engine.getLinks(pageSlug, { ...(remote ? { sourceIds: [sourceId] } : { sourceId }), excludePrivate, temporal: { status: 'all' } }).catch(orElse([])),
     engine
       .executeRaw<{ from_slug: string; link_type: string; context: string | null }>(
         `SELECT f.slug AS from_slug, l.link_type, l.context${TEMPORAL_LINK_SELECT_SQL}
@@ -685,7 +750,7 @@ async function assembleCard(
         [pageSlug, sourceId],
       )
       .then(rs => rs.map(r => annotateTemporalRow(r)))
-      .catch(() => [] as Array<{ from_slug: string; link_type: string; context: string | null } & TemporalAnnotation>),
+      .catch(orElse([] as Array<{ from_slug: string; link_type: string; context: string | null } & TemporalAnnotation>)),
     engine
       .executeRaw<{ n: string | number }>(
         `SELECT COUNT(*) AS n
@@ -697,9 +762,9 @@ async function assembleCard(
         [pageSlug, sourceId],
       )
       .then(rs => Number(rs[0]?.n ?? 0))
-      .catch(() => 0),
-    engine.getTimeline(pageSlug, { limit: 5, sourceId, excludePrivate, eligibility }).catch(() => []),
-    Promise.all(factSlugs.map(slug => engine.listFactsByEntity(sourceId, slug, {
+      .catch(orElse(0)),
+    engine.getTimeline(pageSlug, { limit: 5, sourceId, excludePrivate, eligibility }).catch(orElse([])),
+    Promise.all(heldSlugs.map(slug => engine.listFactsByEntity(sourceId, slug, {
       activeOnly: true,
       limit: FACT_FETCH_CAP,
       ...(visibility ? { visibility } : {}),
@@ -714,7 +779,7 @@ async function assembleCard(
         endedFacts = rows.length - current.length;
         return current;
       })
-      .catch(() => [] as FactRow[]),
+      .catch(orElse([] as FactRow[])),
     // Exact active-fact count: the payload fetch above is capped at
     // FACT_FETCH_CAP, so facts.length silently reports the cap for bigger
     // entities. Same predicate as the fetch (active + source + caller
@@ -727,10 +792,10 @@ async function assembleCard(
           WHERE source_id = $1 AND entity_slug = ANY($2::text[])
             AND expired_at IS NULL${worldOnly ? ` AND visibility = 'world'` : ''}${excludePrivate ? ` AND ${privateFactFilterForReader('facts')}` : ''}
             AND ${projectionEligibleSql('facts', 'facts', eligibility)}`,
-        [sourceId, factSlugs],
+        [sourceId, heldSlugs], excludePrivate ? { jitOff: true } : undefined, // #14549: compiling the read policy took 5 s, running it 0.2 s
       )
       .then(rs => Number(rs[0]?.n ?? 0))
-      .catch(() => null),
+      .catch(orElse(null)),
   ]);
 
   // Live relationships first so ended ones never push a current edge past the cap.
@@ -755,7 +820,7 @@ async function assembleCard(
   ].slice(0, EDGE_CAP);
   const summary = safeSynopsis(row, { keepVisibility: remote ? ['world'] : ['private', 'world'] });
   const relationshipNote = await loadRelationshipNotes(engine, [{ slug: pageSlug, source_id: sourceId, summary }], { excludePrivate })
-    .then(m => m.get(relationshipNoteKey(sourceId, pageSlug))).catch(() => undefined);
+    .then(m => m.get(relationshipNoteKey(sourceId, pageSlug))).catch(orElse(undefined));
 
   // Open threads (best-effort v1): open-loop rows first (v0.47 — richest:
   // direction, due, loop_id), then active commitment facts NOT already
@@ -783,7 +848,7 @@ async function assembleCard(
        FROM open_loops
        WHERE status = 'open' AND counterparty_slug = $1
          AND COALESCE(counterparty_source_id, source_id) = $2
-       ORDER BY last_activity_at DESC
+       ORDER BY last_activity_at DESC, id DESC
        LIMIT ${OPEN_THREADS_CAP}`,
       [pageSlug, sourceId],
     );
@@ -809,8 +874,9 @@ async function assembleCard(
       });
       if (openThreads.length >= OPEN_THREADS_CAP) break;
     }
-  } catch {
+  } catch (err) {
     /* pre-v144 brains have no open_loops table — facts path below covers it */
+    if (!isMissingSchemaObject(err, 'table', 'open_loops')) orElse(null)(err);
   }
   const pageTrust = typeof engine.readPageTrustRows === 'function'
     ? (await loadPageTrust(engine, [{ source_id: sourceId, slug: pageSlug }])).byKey.get(`${sourceId}\u0000${pageSlug}`)
@@ -823,6 +889,7 @@ async function assembleCard(
       kind: 'commitment',
       text: f.fact,
       date: (f.valid_from ?? f.created_at).toISOString(),
+      recorded_at: toIso(f.created_at),
       slug: pageSlug,
       source_id: sourceId,
       ...(pageTrust?.guest
@@ -844,6 +911,7 @@ async function assembleCard(
         kind: 'recent_event',
         text: t.summary,
         date,
+        recorded_at: toIso(t.created_at),
         slug: pageSlug,
         source_id: sourceId,
         ...(pageTrust?.guest
@@ -893,7 +961,7 @@ async function assembleCard(
       rethrowCapabilityRefusal(err);
     }
   }
-  return { facts, card };
+  return { facts, card, incomplete };
 }
 
 /** The card's `aka`: the page's normalized aliases (page_aliases reverse lookup); empty on a pre-migration brain. */

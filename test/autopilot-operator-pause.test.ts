@@ -9,7 +9,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { withEnv, emptyHome } from './helpers/with-env.ts';
-import { autopilotOperatorPauseMarkerPath, autopilotPaused, autopilotPausedMarkerPath, autopilotPauseReason } from '../src/core/autopilot-paths.ts';
+import { autopilotOperatorPauseMarkerPath, autopilotPaused, autopilotPausedMarkerPath, autopilotPauseReason, autopilotStopsPath } from '../src/core/autopilot-paths.ts';
+import { autopilotSelfStop, settleAutopilotStops } from '../src/core/autopilot-stops.ts';
+import { VERSION } from '../src/version.ts';
 import { runAutopilotPauseCommand } from '../src/commands/autopilot-pause.ts';
 import { resolveAutopilotPositionals, runAutopilot, runAutopilotStatus } from '../src/commands/autopilot.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -62,6 +64,28 @@ describe('autopilot operator pause', () => {
       rmSync(autopilotOperatorPauseMarkerPath(), { recursive: true, force: true });
       writeFileSync(autopilotPausedMarkerPath(), 'migration hold\n');
       expect(autopilotPauseReason()).toBe('migration hold');
+    });
+  });
+
+  test('#14386: a pause set while autopilot is off after freezing survives a newer gbrain version; resume ends both', async () => {
+    await withEnv({ GBRAIN_HOME: emptyHome() }, () => {
+      const freeze = (version: string) => {
+        mkdirSync(dirname(autopilotStopsPath()), { recursive: true });
+        writeFileSync(autopilotStopsPath(), JSON.stringify({ version, steps: ['a', 'a', 'a'], off: 'autopilot turned itself off' }));
+      };
+      const status = () => JSON.parse(out(() => runAutopilotStatus(['--status', '--json']))).paused_reason;
+      freeze('0.0.1');
+      expect(autopilotPaused(), 'job workers go on while only autopilot is off').toBe(false);
+      expect(status()).toBe('autopilot turned itself off');
+      expect(out(() => runAutopilotPauseCommand(['--pause']))).toContain('Autopilot paused on this host');
+      expect(status()).toContain('operator pause');
+      expect(settleAutopilotStops(() => undefined)).toBeNull();
+      expect(autopilotPaused()).toBe(true);
+      freeze(VERSION);
+      expect(out(() => runAutopilotPauseCommand(['--resume']))).toContain('Autopilot may run again');
+      expect(autopilotPaused()).toBe(false);
+      expect(autopilotSelfStop()).toBeNull();
+      expect(status() ?? null).toBeNull();
     });
   });
 

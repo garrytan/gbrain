@@ -14,31 +14,33 @@ export async function stampConversationSourceWindows(exec: SqlExecutor, pairs: r
 }
 export async function deleteConversationOutcomeRows(exec: SqlExecutor, sourceId: string, slug: string): Promise<Array<{ id: number }>> {
   return exec.executeRaw(`DELETE FROM facts
-      WHERE source_id=$1 AND source_markdown_slug=$2 AND source = ANY($3::text[]) RETURNING id`, [sourceId, slug, [...AUDIT_ROW_SOURCES]]);
+      WHERE source_id=$1 AND source_markdown_slug=$2 AND source = ANY($3::text[]) AND (expired_at IS NULL OR row_num IS NOT NULL) RETURNING id`, [sourceId, slug, [...AUDIT_ROW_SOURCES]]);
 }
 export async function maxConversationRowNum(exec: SqlExecutor, sourceId: string, slug: string): Promise<number | string | null> {
   const [row] = await exec.executeRaw<{ n: number | string | null }>('SELECT max(row_num) AS n FROM facts WHERE source_id=$1 AND source_markdown_slug=$2', [sourceId, slug]);
   return row?.n ?? null;
 }
+/** A fact this makes private keeps when in `write_origin.narrowed`, so `gbrain repair conversation-run` can name it. */
 export async function narrowConversationExpiredCopies(exec: SqlExecutor, sourceId: string, slug: string, facts: readonly string[]): Promise<void> {
-  await exec.executeRaw(`UPDATE facts SET visibility='private' WHERE source_id=$1 AND source_markdown_slug=$2
-    AND source LIKE 'cli:extract-conversation-facts%' AND visibility <> 'private'
+  await exec.executeRaw(`UPDATE facts SET visibility='private', write_origin=COALESCE(write_origin, '{}'::jsonb) || jsonb_build_object('narrowed', now()) WHERE source_id=$1 AND source_markdown_slug=$2
+    AND source LIKE 'cli:extract-conversation-facts%' AND visibility = 'world'
     AND gbrain_fact_fingerprint(fact) IN (SELECT gbrain_fact_fingerprint(n) FROM unnest($3::text[]) AS n)`, [sourceId, slug, [...facts]]);
 }
+/** A fact this replaces keeps its slot and the time in `write_origin.replaced`, so `gbrain repair conversation-run` can give it back. */
 export async function clearConversationPageFacts(exec: SqlExecutor, sourceId: string, slug: string, windows?: ClearConversationWindows): Promise<number> {
   if (windows) {
     const params = [sourceId, slug, [...AUDIT_ROW_SOURCES], windows.unanchored, [...windows.keys], windows.keep];
     await exec.executeRaw(`UPDATE facts f SET dimension=NULL, value=NULL, value_hash=NULL, dim_status=NULL WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.source LIKE 'cli:extract-conversation-facts%' AND NOT (f.source = ANY($3::text[])) AND (CASE WHEN f.source_window IS NULL THEN $4::boolean ELSE ((f.source_window->>'occurrence_id') || ':' || (f.source_window->>'window_ordinal') || ':' || (f.source_window->>'window_text_sha') = ANY($5::text[])) <> $6::boolean END) AND f.expired_at IS NOT NULL AND f.dimension IS NOT NULL`, params);
-    const [expired] = await exec.executeRaw<{ count: string }>(`WITH up AS (UPDATE facts f SET expired_at=now(), dimension=NULL, value=NULL, value_hash=NULL, dim_status=NULL
-      WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.source LIKE 'cli:extract-conversation-facts%' AND NOT (f.source = ANY($3::text[])) AND (CASE WHEN f.source_window IS NULL THEN $4::boolean ELSE ((f.source_window->>'occurrence_id') || ':' || (f.source_window->>'window_ordinal') || ':' || (f.source_window->>'window_text_sha') = ANY($5::text[])) <> $6::boolean END) AND f.expired_at IS NULL RETURNING 1) SELECT COUNT(*)::text AS count FROM up`, params);
+    const [expired] = await exec.executeRaw<{ count: string }>(`WITH up AS (UPDATE facts f SET expired_at=now(), write_origin=COALESCE(f.write_origin, '{}'::jsonb) || jsonb_build_object('replaced', jsonb_strip_nulls(jsonb_build_object('at', now(), 'dimension', f.dimension, 'value', f.value, 'value_hash', f.value_hash, 'dim_status', f.dim_status))), dimension=NULL, value=NULL, value_hash=NULL, dim_status=NULL
+      WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.source LIKE 'cli:extract-conversation-facts%' AND NOT (f.source = ANY($3::text[])) AND (CASE WHEN f.source_window IS NULL THEN $4::boolean ELSE ((f.source_window->>'occurrence_id') || ':' || (f.source_window->>'window_ordinal') || ':' || (f.source_window->>'window_text_sha') = ANY($5::text[])) <> $6::boolean END) AND f.expired_at IS NULL AND NOT COALESCE(f.trust_tier, '') = 'user_confirmed' RETURNING 1) SELECT COUNT(*)::text AS count FROM up`, params);
     return Number(expired?.count ?? 0);
   }
   const params = [sourceId, slug, [...AUDIT_ROW_SOURCES]];
   await exec.executeRaw(`UPDATE facts f SET dimension=NULL, value=NULL, value_hash=NULL, dim_status=NULL WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.source LIKE 'cli:extract-conversation-facts%' AND NOT (f.source = ANY($3::text[])) AND f.expired_at IS NOT NULL AND f.dimension IS NOT NULL`, params);
-  const [audit] = await exec.executeRaw<{ count: string }>(`WITH del AS (DELETE FROM facts f WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.source LIKE 'cli:extract-conversation-facts%' AND f.source = ANY($3::text[]) RETURNING 1)
+  const [audit] = await exec.executeRaw<{ count: string }>(`WITH del AS (DELETE FROM facts f WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.source LIKE 'cli:extract-conversation-facts%' AND f.source = ANY($3::text[]) AND (f.expired_at IS NULL OR f.row_num IS NOT NULL) RETURNING 1)
     SELECT COUNT(*)::text AS count FROM del`, params);
-  const [expired] = await exec.executeRaw<{ count: string }>(`WITH up AS (UPDATE facts f SET expired_at=now(), dimension=NULL, value=NULL, value_hash=NULL, dim_status=NULL
-    WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.source LIKE 'cli:extract-conversation-facts%' AND f.expired_at IS NULL AND NOT (f.source = ANY($3::text[])) RETURNING 1)
+  const [expired] = await exec.executeRaw<{ count: string }>(`WITH up AS (UPDATE facts f SET expired_at=now(), write_origin=COALESCE(f.write_origin, '{}'::jsonb) || jsonb_build_object('replaced', jsonb_strip_nulls(jsonb_build_object('at', now(), 'dimension', f.dimension, 'value', f.value, 'value_hash', f.value_hash, 'dim_status', f.dim_status))), dimension=NULL, value=NULL, value_hash=NULL, dim_status=NULL
+    WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.source LIKE 'cli:extract-conversation-facts%' AND f.expired_at IS NULL AND NOT (f.source = ANY($3::text[])) AND NOT COALESCE(f.trust_tier, '') = 'user_confirmed' RETURNING 1)
     SELECT COUNT(*)::text AS count FROM up`, params);
   return Number(audit?.count ?? 0) + Number(expired?.count ?? 0);
 }
@@ -74,11 +76,11 @@ export async function moveKeptFactRows(exec: SqlExecutor, sourceId: string, slug
     WHERE f.id = m.id`, [sourceId, slug, [...ids], [...claimed]]); }
 export async function clearFenceHoldRows(exec: SqlExecutor, key: { sourceId: string; kind: string; ownerKey: string }): Promise<void> { await exec.executeRaw(`DELETE FROM derived_generations WHERE source_id=$1 AND kind=$2 AND owner_key=$3 AND state='held' AND held_reason IN ('fence_absent','no_proof')`, [key.sourceId, key.kind, key.ownerKey]); }
 export async function scanUnfencedFactRows(exec: SqlExecutor, sourceId: string): Promise<UnfencedFactScanRow[]> { return exec.executeRaw(`SELECT f.id, f.source_id, f.entity_slug, f.fact, f.kind, f.visibility, f.notability, f.context, f.valid_from, f.valid_until, f.source,
-  f.confidence, f.claim_metric, f.claim_value, f.claim_unit, f.claim_period, f.attributed_to, f.dimension, EXISTS (SELECT 1 FROM pages p WHERE p.source_id=f.source_id AND p.slug=f.entity_slug AND p.deleted_at IS NULL) AS page_exists,
+  f.confidence, f.claim_metric, f.claim_value, f.claim_unit, f.claim_period, f.attributed_to, f.trust_tier, f.write_origin, f.dimension, EXISTS (SELECT 1 FROM pages p WHERE p.source_id=f.source_id AND p.slug=f.entity_slug AND p.deleted_at IS NULL) AS page_exists,
     EXISTS (SELECT 1 FROM pages p WHERE p.source_id=f.source_id AND p.slug=f.entity_slug AND p.deleted_at IS NOT NULL) AS page_deleted FROM facts f
     WHERE f.source_id=$1 AND f.row_num IS NULL AND f.expired_at IS NULL ORDER BY f.entity_slug NULLS FIRST, f.id`, [sourceId]); }
 export async function placeRelinkedFact(exec: SqlExecutor, sourceId: string, placement: RelinkPlacement): Promise<boolean> {
-  // Master's relink writes only for 'link' and 'retire'; any other action is refused before a write, as the Rust arm refuses it.
+  // Master's relink writes only for 'link' and 'retire'.
   if (placement.action !== 'link' && placement.action !== 'retire') throw new Error(`placeRelinkedFact: unknown action ${JSON.stringify((placement as { action: unknown }).action)} (link or retire)`);
   const rows = placement.action === 'link' ? await exec.executeRaw(`UPDATE facts SET entity_slug=$3, source_markdown_slug=$3, row_num=$4::integer, context=$5 WHERE source_id=$1 AND id=$2 AND entity_slug IS NULL AND row_num IS NULL AND source_markdown_slug IS NULL AND expired_at IS NULL RETURNING id`, [sourceId, placement.factId, placement.slug, placement.rowNum, placement.context]) : await exec.executeRaw(`UPDATE facts SET entity_slug=$3, expired_at=now(), context=$4 WHERE source_id=$1 AND id=$2 AND entity_slug IS NULL AND row_num IS NULL AND source_markdown_slug IS NULL AND expired_at IS NULL RETURNING id`, [sourceId, placement.factId, placement.slug, placement.context]);
   return rows.length === 1;

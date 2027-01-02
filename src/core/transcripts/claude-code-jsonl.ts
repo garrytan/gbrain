@@ -29,6 +29,8 @@
  *   - user text with a non-empty structured origin.kind other than 'human'
  *     is excluded; absent/unstructured origins stay compatible. Non-text
  *     placeholders and assistant text are retained, not classified by origin.
+ *   - a message an agent-team teammate sent carries no origin; its envelope
+ *     tells it from the owner's words, and it is kept as an agent's (#12768).
  *   - type 'summary' entries and system/compact-boundary entries are skipped.
  *   - malformed lines are counted (skippedLines), never fatal.
  *
@@ -37,12 +39,13 @@
  * ~/.claude/projects, `.jsonl` extension, lstat-rejected symlinks, byte cap.
  */
 
-import { closeSync, existsSync, lstatSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { isPathContained } from '../path-confine.ts';
 import { detectWslMountRoot, translateWindowsPath } from '../wsl-paths.ts';
 import {
   classifyQueuedCommandEntry,
+  relayedReportText,
   extractAskUserQuestionItems,
   extractToolRejectionReason,
   hasTrustedToolRejectionProvenance,
@@ -57,7 +60,7 @@ import { claudeProjectsDir, type HostSpecTarget } from '../bootstrap/host-specs.
 import type { WindowTurn } from '../context/entity-salience.ts';
 import { isCandidateWriteToolCall } from '../facts/write-promise-ops.ts';
 import { carryWithheld, LibraryMarkTracker, withholdInput, withholdReply } from '../libraries/session-mark.ts';
-import { observeSkippedRange, sessionSideFileReader } from '../../libraries/transcript-side-reads.ts';
+import { jsonlLines, observeSkippedRange, sessionSideFileReader } from '../../libraries/transcript-side-reads.ts';
 
 // ── Spec target [ENG-7 discipline, G3/A6] ───────────────────────────────────
 
@@ -245,6 +248,15 @@ export interface ParsedTranscript {
    * consumers can select structurally without matching rendered text.
    */
   genuineUserTurnIndexes: number[];
+  /** Codex only: a program other than Codex's own apps opened the thread through the app-server (#12725). */
+  openedByOtherClient?: boolean;
+  /**
+   * Claude Code only: the genuine user turns that opened a turn. A message
+   * queued while a turn runs, an answer to a question card and the reason for
+   * a rejected tool call are genuine too, but the request they belong to came
+   * before them.
+   */
+  openingUserTurnIndexes?: number[];
   /**
    * Context blocks a gbrain hook previously INJECTED this session, oldest →
    * newest. Claude Code records a UserPromptSubmit hook's additionalContext
@@ -256,9 +268,15 @@ export interface ParsedTranscript {
    * substring matching over raw turn text, which would over-suppress short
    * slugs appearing in tool payloads. The user-prompt hook feeds these back
    * as priorContextText so a page is volunteered once per session, not once
-   * per mention.
+   * per mention. Only blocks after the last compact_boundary are kept: a
+   * compaction replaces the messages that carried the earlier ones.
    */
   injectedContextBlocks: string[];
+  /**
+   * The page revisions that tool results of this session name since the last compaction (pages it read or saved), 6
+   * characters each. With them the user-prompt hook doesn't call a page changed when the session has its text.
+   */
+  seenRevisions: string[];
   /** Bytes actually read (== min(file size, maxBytes)). */
   bytesRead: number;
   /** Non-blank lines that parsed as JSON (turn-bearing or not). */
@@ -358,7 +376,8 @@ export interface TranscriptWriteMeta {
 }
 
 /**
- * Parse a transcript file. When the file exceeds `maxBytes`, the NEWEST tail
+ * Parse a transcript file, read in pieces (`maxBytes: Infinity` reads one of
+ * any size whole). When the file exceeds `maxBytes`, the NEWEST tail
  * is read (recent turns are the valuable ones for both the per-turn window
  * and the corpus) and the partial first line is dropped as skipped. Throws
  * only on filesystem errors — callers confine + fail-open.
@@ -386,31 +405,15 @@ export function parseTranscript(
   const maxBytes = Math.max(1, Math.floor(opts.maxBytes ?? TRANSCRIPT_MAX_BYTES_DEFAULT));
   const size = statSync(path).size;
 
-  let raw: string;
-  let bytesRead: number;
-  if (size <= maxBytes) {
-    raw = readFileSync(path, 'utf8');
-    bytesRead = size;
-  } else {
-    // Tail read: the newest turns are the valuable ones. The partial first
-    // line lands in skippedLines below.
-    const fd = openSync(path, 'r');
-    try {
-      const buf = Buffer.alloc(maxBytes);
-      const n = readSync(fd, buf, 0, maxBytes, size - maxBytes);
-      raw = buf.subarray(0, n).toString('utf8');
-      bytesRead = n;
-    } finally {
-      closeSync(fd);
-    }
-  }
+  const bytesRead = Math.min(size, maxBytes);
 
   const library = new LibraryMarkTracker(sessionSideFileReader(path));
   if (opts.checkSkippedForLibraries === true) observeSkippedRange(path, 0, size - bytesRead, library);
-  const lines = raw.split('\n');
   const turns: WindowTurn[] = [];
   const genuineUserTurnIndexes: number[] = [];
+  const openingUserTurnIndexes: number[] = [];
   const injectedContextBlocks: string[] = [];
+  const seenRevisions = new Set<string>();
   const boundaryTurnIndexes: number[] = [];
   const toolCalls: ToolCallWithId[] = [];
   const toolCallTurnIndexes: number[] = [];
@@ -436,8 +439,10 @@ export function parseTranscript(
   const candidateWriteToolUseIds = new Set<string>();
   const writeResultPayloads = new Map<string, { isError: boolean; oversize?: boolean; resultText?: string }>();
 
-  for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
-    const t = lines[lineIdx]!.trim();
+  let lineIdx = -1;
+  for (const line of jsonlLines(path, size - bytesRead)) {
+    lineIdx++;
+    const t = line.trim();
     if (!t) continue;
     let entry: unknown;
     try {
@@ -465,7 +470,10 @@ export function parseTranscript(
     if (isCompactBoundary(entry)) {
       compactBoundaries++;
       boundaryTurnIndexes.push(turns.length);
+      injectedContextBlocks.length = 0; // the model no longer holds them
+      seenRevisions.clear();
     }
+    if (t.includes('"tool_result"')) for (const r of revisionsIn(t)) seenRevisions.add(r);
     const injected = entryToInjectedBlock(entry);
     if (injected) {
       injectedContextBlocks.push(injected);
@@ -494,7 +502,9 @@ export function parseTranscript(
     const parsedTurns = entryToTurns(entry, askUserQuestionInputs);
     for (const parsedTurn of parsedTurns) {
       if (parsedTurn.genuineUser) genuineUserTurnIndexes.push(turns.length);
-      turns.push(keepParsedTurn(library, parsedTurn.turn, parsedTurn));
+      if (parsedTurn.genuineUser && !parsedTurn.midTurn) openingUserTurnIndexes.push(turns.length);
+      // To the hooks a teammate's words are an agent's, like the assistant's: never a prompt, never the owner's.
+      turns.push(parsedTurn.fromAgent ? { role: 'assistant', text: parsedTurn.turn.text } : keepParsedTurn(library, parsedTurn.turn, parsedTurn));
       if (collectWriteResultMeta) {
         const e = entry as Record<string, unknown>;
         turnLineNumbers.push(lineIdx + 1);
@@ -539,7 +549,9 @@ export function parseTranscript(
   return {
     turns,
     genuineUserTurnIndexes,
+    openingUserTurnIndexes,
     injectedContextBlocks,
+    seenRevisions: [...seenRevisions],
     bytesRead,
     parsedLines,
     skippedLines,
@@ -609,6 +621,20 @@ const GBRAIN_BLOCK_MARKERS = [
 ] as const;
 
 /**
+ * The gbrain block inside text a hook injected, or null. Only the part from the envelope on: the core memory and
+ * digest a session-start hook prints before it must not suppress pointers for the session.
+ */
+export function gbrainBlockFrom(text: string): string | null {
+  const at = text.indexOf(GBRAIN_BLOCK_MARKERS[0]);
+  return at < 0 ? null : text.slice(at).trim();
+}
+
+/** The page revisions that a line of a session file names, 6 characters each. */
+export function revisionsIn(line: string): string[] {
+  return [...line.matchAll(/revision\\*":\s*\\*"([0-9a-f]{6})[0-9a-f]{2}-[0-9a-f]{4}-/g)].map((m) => m[1]!);
+}
+
+/**
  * One transcript line → a previously-injected GBRAIN context block, or null.
  * See ParsedTranscript.injectedContextBlocks for the recorded shapes.
  */
@@ -620,18 +646,34 @@ function entryToInjectedBlock(entry: unknown): string | null {
   if (typeof att !== 'object' || att === null) return null;
   const a = att as Record<string, unknown>;
   // #7026: `gbrain hook session-start` prints plain stdout, recorded as a
-  // SessionStart hook_success whose `content` is that stdout. Only the part
-  // from gbrain's envelope on is an injected block: the core memory and
-  // digest printed before it must not suppress pointers for the session.
+  // SessionStart hook_success whose `content` is that stdout.
   if (a.type === 'hook_success') {
     if (a.hookEvent !== 'SessionStart' || typeof a.content !== 'string') return null;
-    const at = a.content.indexOf(GBRAIN_BLOCK_MARKERS[0]);
-    return at < 0 ? null : a.content.slice(at).trim();
+    return gbrainBlockFrom(a.content);
   }
   if (a.type !== 'hook_additional_context' || !Array.isArray(a.content)) return null;
   const text = (a.content as unknown[]).filter((c): c is string => typeof c === 'string').join('\n').trim();
   if (!text) return null;
   return GBRAIN_BLOCK_MARKERS.some((m) => text.includes(m)) ? text : null;
+}
+
+/**
+ * #12768: an agent-team teammate's message. Claude Code records it with no `origin`, with the lead-in of a message from
+ * another session or without one. Without it, the tag must name its sender or be closed: a prompt may open by naming the tag.
+ */
+const TEAM_MESSAGE_RE = /^\s*(?:Another Claude session sent a message(?: while you were working)?:\s*<(?:teammate|agent)-message[\s>]|<(teammate|agent)-message(?:\s+[\w-]+=|>[\s\S]*<\/\1-message>))/;
+
+/** Whether a text is a message Claude Code relayed from another session or a teammate. */
+export function isRelayedMessageText(text: string): boolean {
+  return TEAM_MESSAGE_RE.test(text) || RELAYED_SESSION_MESSAGE_RE.test(text);
+}
+
+/** Whether a user line holds a teammate's message, in any of its text blocks. One the host marks human was typed, whatever it quotes. */
+function isTeamMessage(e: Record<string, unknown>): boolean {
+  if ((e.origin as { kind?: unknown } | null | undefined)?.kind === 'human') return false;
+  const content = (e.message as { content?: unknown } | null | undefined)?.content;
+  return typeof content === 'string' ? TEAM_MESSAGE_RE.test(content)
+    : Array.isArray(content) && content.some(b => b?.type === 'text' && typeof b.text === 'string' && TEAM_MESSAGE_RE.test(b.text));
 }
 
 /** Claude Code's lead-in on a message another Claude session sent (#9768): an agent wrote it, not the owner. */
@@ -655,6 +697,10 @@ function hasNonHumanOrigin(e: Record<string, unknown>): boolean {
 interface ParsedEntryTurn {
   turn: WindowTurn;
   genuineUser: boolean;
+  /** Said while a turn ran, so it didn't open one. */
+  midTurn?: true;
+  /** #12768: an agent-team teammate sent it. */
+  fromAgent?: true;
   withhold?: boolean;
   withheldTexts?: string[];
 }
@@ -685,7 +731,7 @@ function entryToTurns(
   if (classifyQueuedCommandEntry(e) === 'accepted') {
     const rendered = renderQueuedPromptContent((e.attachment as Record<string, unknown>).prompt);
     if (!rendered) return [];
-    return [{ turn: { role: 'user', text: rendered.text }, genuineUser: rendered.genuineUser }];
+    return [{ turn: { role: 'user', text: rendered.text }, genuineUser: rendered.genuineUser, midTurn: true }];
   }
 
   const type = e.type;
@@ -779,7 +825,7 @@ function entryToTurns(
     const out: ParsedEntryTurn[] = [];
     for (const item of items) {
       if (item.kind === 'turn') {
-        out.push({ turn: item.turn, genuineUser: item.genuineUser });
+        out.push({ turn: item.turn, genuineUser: item.genuineUser, midTurn: true });
       } else {
         pairOrdinal++;
         const prefix = numberPairs ? `${pairOrdinal}. ` : '';
@@ -789,6 +835,7 @@ function entryToTurns(
         out.push({
           turn: { role: 'user', text: `${prefix}${item.answer}` },
           genuineUser: item.answerWithheld ? false : isGenuineUserText(item.answer),
+          midTurn: true,
           ...(item.answerWithheld ? { withhold: true } : {}),
           ...(item.withheldAnswerTexts?.length ? { withheldTexts: item.withheldAnswerTexts } : {}),
         });
@@ -799,7 +846,8 @@ function entryToTurns(
   const beforeMainTurns = materialize(beforeMainItems);
   const afterMainTurns = materialize(afterMainItems);
 
-  const mainTurn = { turn: { role, text }, genuineUser: role === 'user' && hasGenuineText };
+  const fromAgent = role === 'user' && isTeamMessage(e);
+  const mainTurn: ParsedEntryTurn = { turn: { role, text }, genuineUser: role === 'user' && hasGenuineText && !fromAgent, ...(fromAgent ? { fromAgent } : {}) };
   if (sawAcceptedText) {
     return [...beforeMainTurns, mainTurn, ...afterMainTurns];
   }
@@ -951,6 +999,8 @@ export interface TimedTurn {
   text: string;
   /** ISO 8601 from the line's `timestamp` field; '' when the line lacks one. */
   timestamp: string;
+  /** #12768: an agent-team teammate sent it, on a user line; its role is the hooks' (`assistant`). */
+  fromAgent?: true;
 }
 
 export interface ParsedClaudeSession {
@@ -976,30 +1026,34 @@ export interface ParsedClaudeSession {
    * by automation, not a parser that lost the human side.
    */
   excludedUserLines: number;
+  /** Queued reports of other agents, left out of `turns`. Earlier versions kept some of them as the user's. */
+  relayedReports: TimedTurn[];
   /**
    * GST-3216: every user turn came from a record whose `entrypoint` is `cli`, the interactive terminal a person types
    * into. An SDK or `claude -p` run (`sdk-ts`, `sdk-cli`, ...) or a record with no entrypoint is driven by a
    * program or another agent, so its user turns stay speaker-unknown.
    */
   interactive: boolean;
+  /** #12768: a teammate's own session: other agents sent it messages and no person typed one. */
+  drivenByAgent: boolean;
 }
 
 /**
  * Full-file parse for imports: unlike `parseTranscript`, this NEVER
- * tail-reads (the slug date needs the session start) — a file over
- * `maxBytes` throws so the caller can reject it loudly. One .jsonl file is
- * one Claude Code session.
+ * tail-reads (the slug date needs the session start). The file is read in
+ * pieces, so without `maxBytes` its size has no limit; over an explicit
+ * `maxBytes` it throws, so the caller can reject the file loudly. One .jsonl
+ * file is one Claude Code session.
  */
 export function parseClaudeSessionFile(
   path: string,
   opts: { maxBytes?: number } = {},
 ): ParsedClaudeSession {
-  const cap = Math.max(1, Math.floor(opts.maxBytes ?? TRANSCRIPT_HARD_CAP_BYTES));
+  const cap = opts.maxBytes === undefined ? Infinity : Math.max(1, Math.floor(opts.maxBytes));
   const size = statSync(path).size;
   if (size > cap) {
     throw new Error(`transcript too large for import: ${size} bytes (cap ${cap})`);
   }
-  const raw = readFileSync(path, 'utf8');
   const library = new LibraryMarkTracker(sessionSideFileReader(path));
   const turns: TimedTurn[] = [];
   let sessionId = '';
@@ -1007,9 +1061,11 @@ export function parseClaudeSessionFile(
   let skippedLines = 0;
   let turnShapedLines = 0;
   let excludedUserLines = 0;
+  const relayedReports: TimedTurn[] = [];
+  let typedTurns = 0;
   const userEntrypoints = new Set<unknown>();
   const askUserQuestionInputs = new Map<string, AskUserQuestionCallSpec>();
-  for (const line of raw.split('\n')) {
+  for (const line of jsonlLines(path)) {
     const t = line.trim();
     if (!t) continue;
     let entry: unknown;
@@ -1043,12 +1099,15 @@ export function parseClaudeSessionFile(
     ) {
       excludedUserLines++;
     }
+    const report = relayedReportText(e);
+    if (report !== null) relayedReports.push({ role: 'user', text: report, timestamp });
     if (parsedTurns.length === 0) continue;
     for (const parsedTurn of parsedTurns) {
       if (parsedTurn.turn.role === 'user' && (e.type !== 'attachment' || e.entrypoint !== undefined)) {
         userEntrypoints.add(e.entrypoint);
       }
-      turns.push(keepParsedTurn(library, { role: parsedTurn.turn.role, text: parsedTurn.turn.text, timestamp }, parsedTurn));
+      if (parsedTurn.genuineUser || (parsedTurn.turn.role === 'user' && !parsedTurn.fromAgent && parsedTurn.turn.text.includes('<command-name>'))) typedTurns++; // a slash command is typed too
+      turns.push(keepParsedTurn(library, { role: parsedTurn.fromAgent ? 'assistant' : parsedTurn.turn.role, text: parsedTurn.turn.text, timestamp, ...(parsedTurn.fromAgent ? { fromAgent: true as const } : {}) }, parsedTurn));
     }
   }
   return {
@@ -1060,7 +1119,9 @@ export function parseClaudeSessionFile(
     skippedLines,
     turnShapedLines,
     excludedUserLines,
+    relayedReports,
     interactive: userEntrypoints.size === 1 && userEntrypoints.has('cli'),
+    drivenByAgent: typedTurns === 0 && turns.some(t => t.fromAgent),
   };
 }
 

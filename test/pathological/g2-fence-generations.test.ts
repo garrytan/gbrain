@@ -147,7 +147,7 @@ describe('GBRA-161 PR 2 fence generations', () => {
         const before = (await engine.readPageSnapshot(SLUG, { sourceId }))!;
         const selection: GenerationsSelection = { kind: 'fact_fence', mode: 'restore', key: `page:${SLUG}` };
         const preview = await repair(engine, sourceId, selection);
-        expect(preview.listing).toEqual([{ item: `${sourceId}:page:${SLUG}`, class: 'restore', detail: 'generation 2 back to 1: revive 2, retire 0' }]);
+        expect(preview.listing).toEqual([{ item: `${sourceId}:page:${SLUG}`, class: 'restore', detail: 'generation 2 back to 1: revive 2, retire 0; brings back: "Claim 2", "Claim 3"; ends: nothing' }]);
         expect((await repair(engine, sourceId, selection, preview.preview_hash)).outcomes).toEqual({ restored: 1 });
         const after = (await engine.readPageSnapshot(SLUG, { sourceId }))!;
         expect(after.page.compiled_truth).toBe(before.page.compiled_truth.replace(ROW(1, 'Claim 1'), [1, 2, 3].map(n => ROW(n, `Claim ${n}`)).join('\n')));

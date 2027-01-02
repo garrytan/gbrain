@@ -234,6 +234,8 @@ describe('bounded keyword arm (postgres)', () => {
   test('remote searchKeywordChunks keeps the join unfenced when scoped to a selective source', async () => {
     const target = engine as unknown as { withScopedReadTransaction: (...args: any[]) => any };
     const orig = target.withScopedReadTransaction;
+    // Reading links in derived_from has fences of its own, named link*.
+    const joinFence = /OFFSET 0(?!\) link)/;
     let capturedSql = '';
     target.withScopedReadTransaction = function (ids: unknown, id: unknown, callback: (tx: any) => unknown, txOpts: any) {
       return orig.call(this, ids, id, (tx: any) => callback(Object.assign((...a: unknown[]) => tx(...a), {
@@ -246,10 +248,10 @@ describe('bounded keyword arm (postgres)', () => {
     try {
       await engine.searchKeywordChunks('tenvarol', { excludePrivate: true, sourceId: 'default', limit: 5 });
       expect(capturedSql).toContain('WITH ranked_chunks AS');
-      expect(capturedSql).not.toContain('OFFSET 0');
+      expect(capturedSql).not.toMatch(joinFence);
       capturedSql = '';
       await engine.searchKeywordChunks('tenvarol', { excludePrivate: true, limit: 5 });
-      expect(capturedSql).toContain('OFFSET 0');
+      expect(capturedSql).toMatch(joinFence);
     } finally {
       target.withScopedReadTransaction = orig;
     }

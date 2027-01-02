@@ -97,7 +97,7 @@ describe('#12105: files restore atomic write under EFBIG', () => {
     writeFileSync(originalPath, payload);
 
     // Mirror + redirect using the real files command so storage object + v0.9 breadcrumb match production.
-    const stubEngine = {} as never;
+    const stubEngine = { executeRaw: async () => [] } as never;
     await withEnv({ GBRAIN_HOME: homeDir }, async () => {
       await runFiles(stubEngine, ['mirror', mediaDir]);
       await runFiles(stubEngine, ['redirect', mediaDir]);

@@ -1,4 +1,6 @@
+import { CALLER_COLUMNS, currentCaller } from '../request-caller.ts';
 import {executeRawJsonb} from '../sql-query.ts';
+import { isMissingSchemaObject } from '../utils.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
 import type { SqlExecutor } from './executor.ts';
 export interface SearchTelemetryBucket {
@@ -75,13 +77,13 @@ export interface McpLifetimeUsageRow { token_name: string; requests: number; las
 
 const LIFETIME_WITH_ROLLUP_SQL = `SELECT token_name, sum(n)::bigint AS requests, max(newest) AS last_used_at FROM (
     SELECT token_name, count(*)::bigint AS n, max(created_at) AS newest
-      FROM mcp_request_log WHERE token_name = ANY($1::text[]) GROUP BY token_name
+      FROM mcp_request_log WHERE token_name = ANY($1::text[]) AND operation <> 'refused' GROUP BY token_name
     UNION ALL
     SELECT token_name, requests, last_used_at FROM mcp_request_log_rollup WHERE token_name = ANY($1::text[])
   ) u GROUP BY token_name ORDER BY token_name COLLATE "C"`;
 
 const LIFETIME_KEPT_ONLY_SQL = `SELECT token_name, count(*)::bigint AS requests, max(created_at) AS last_used_at
-    FROM mcp_request_log WHERE token_name = ANY($1::text[]) GROUP BY token_name ORDER BY token_name COLLATE "C"`;
+    FROM mcp_request_log WHERE token_name = ANY($1::text[]) AND operation <> 'refused' GROUP BY token_name ORDER BY token_name COLLATE "C"`;
 
 export async function readMcpLifetimeUsage(exec: LegacyUnscopedRead, tokenNames: readonly string[]): Promise<McpLifetimeUsageRow[]> {
   const [probe] = await exec.executeRaw<{ present: boolean }>("SELECT to_regclass('mcp_request_log_rollup') IS NOT NULL AS present");
@@ -103,12 +105,26 @@ export interface McpRequestLogRow {
   created_at?: Date | string | null;
 }
 
-const LOG_MCP_REQUEST_SQL = `INSERT INTO mcp_request_log (token_name, agent_name, operation, latency_ms, status, error_message, created_at, params)
+const LOG_MCP_REQUEST_SQL = `INSERT INTO mcp_request_log (token_name, operation, latency_ms, status, agent_name, error_message, created_at, params)
        VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7::timestamptz, now()), $8::jsonb)`;
+const LOG_ADDRESS_SQL = `INSERT INTO mcp_request_log (token_name, operation, latency_ms, status, agent_name, error_message, created_at, client_address, client_address_kind, client_app, params)
+       VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7::timestamptz, now()), $8, $9, $10, $11::jsonb)`;
+const LOG_HTTP_REQUEST_SQL = `INSERT INTO mcp_request_log (token_name, operation, latency_ms, status, agent_name, error_message, created_at, client_address, client_address_kind, client_app, token_id, params)
+       VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7::timestamptz, now()), $8, $9, $10, $11, $12::jsonb)`;
 
-export async function logMcpRequest(exec: SqlExecutor, row: McpRequestLogRow): Promise<void> {
-  await executeRawJsonb(exec, LOG_MCP_REQUEST_SQL, [
-    row.token_name, row.agent_name, row.operation, row.latency_ms, row.status, row.error_message ?? null,
-    row.created_at ?? null,
-  ], [row.params ?? null]);
+/** The one writer of `mcp_request_log`. A row written while an HTTP request is handled says where it came from; a database without those columns (before v370 or v369) gets the row without them. */
+export async function logMcpRequest(exec: Pick<SqlExecutor, 'executeRaw'>, row: McpRequestLogRow): Promise<void> {
+  const scalars = [row.token_name, row.operation, row.latency_ms, row.status, row.agent_name, row.error_message ?? null, row.created_at ?? null];
+  const params = [row.params ?? null];
+  const caller = currentCaller();
+  const from = caller && [caller.address, caller.kind, caller.app];
+  for (const [statement, values] of from ? [[LOG_HTTP_REQUEST_SQL, [...from, caller.tokenId ?? null]], [LOG_ADDRESS_SQL, from]] as const : []) {
+    try {
+      await executeRawJsonb(exec, statement, [...scalars, ...values], params);
+      return;
+    } catch (error) {
+      if (!isMissingSchemaObject(error, 'column', CALLER_COLUMNS)) throw error;
+    }
+  }
+  await executeRawJsonb(exec, LOG_MCP_REQUEST_SQL, scalars, params);
 }

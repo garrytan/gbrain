@@ -104,6 +104,20 @@ describe('crontabIndicatesAutopilotInstall', () => {
     expect(crontabIndicatesAutopilotInstall('*/10 * * * * gbrain autopilot --status --json >> health.log')).toBe(false);
   });
 
+  test.each(['pause', 'resume', 'status', '--pause --reason nightly', '--resume', '--retry-global --phase embed', '--install', '--uninstall', '--repo /data/brain --status', 'pause >> log 2>&1 # gbrain',
+    '2>/dev/null --status', '>> log 2>&1 pause', 'pause --reason "weekly gbrain autopilot maintenance"', '--repo "/srv/gbrain autopilot" --status',
+    '&>>/tmp/a.log --status', "pause --reason it\\'s --repo '/srv/gbrain autopilot'", "--reason it\\'s --status --repo don\\'t"])(
+    'a line that runs `gbrain autopilot %s` belongs to the user, not to an install (#12798)', (words) => {
+      expect(crontabIndicatesAutopilotInstall(`0 2 * * * gbrain autopilot ${words}`)).toBe(false);
+    });
+
+  test('a daemon line counts whatever its folder or its log is called', () => {
+    for (const words of ['', '--repo /data/status', "--repo '/data/my-pause'", '--interval 60 >> /var/log/status 2>&1', '# gbrain-autopilot:status', '--repo /data/brain --help-me']) {
+      expect(crontabIndicatesAutopilotInstall(`@reboot gbrain autopilot ${words}`)).toBe(true);
+    }
+    expect(crontabIndicatesAutopilotInstall('@reboot bash -lc "gbrain autopilot --repo /data/brain"')).toBe(true);
+  });
+
   test('comments and unrelated lines never count', () => {
     expect(crontabIndicatesAutopilotInstall('# gbrain autopilot --repo /data/brain (disabled)')).toBe(false);
     expect(crontabIndicatesAutopilotInstall('0 3 * * * /usr/local/bin/backup.sh')).toBe(false);

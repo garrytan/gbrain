@@ -96,6 +96,14 @@ first):
 5. The brain-level default set via `gbrain sources default <id>`.
 6. The seeded `default` source.
 
+If the source that step 3, 4 or 5 names was archived or removed, commands
+and the stdio MCP server refuse with `unknown_source` and don't move on to the
+next step. The error says which setting names the source. Bring the source back
+with `gbrain sources restore <id>`, or change that setting: for the brain-level
+default, `gbrain sources default <id>` or `gbrain config unset sources.default`.
+An agent can still call `whoami` and `sources_list`, and tools that name a
+source in the call work.
+
 So inside `~/.gstack/plans/` on a brain that pinned `gstack` to
 `~/.gstack` via `.gbrain-source`, `gbrain put` implicitly writes to
 the `gstack` source. Otherwise, a put uses the source selected by routing.
@@ -135,7 +143,8 @@ pass the write source as `source_id`. An open page in another source stops
 nothing, and a caller who can't read the private page isn't told about it.
 
 In addition, an unsourced local mutating CLI command (`put`, `edit`,
-`append`, `call`, or `sync`) run from a secondary clone (full or sparse) that
+`append`, `call`, `correct`, `rules approve`, `rules retire`,
+`questions pin`, or `sync`) run from a secondary clone (full or sparse) that
 shares a normalized Git `origin` with a registered canonical source—and
 explicit-path `gbrain sync --repo`, `gbrain import`, or `sync_brain` with
 `repo` targeting such a clone or linked worktree—refuses before writing with
@@ -166,6 +175,11 @@ gbrain sources set-private private-notes --to owner
 - **Pages saved earlier** have no file yet.
   `gbrain sources canonical <id> --to git --dry-run` lists them, and the same
   command with `--apply` adds them.
+- **One person, two pages.** When a person or project has a page under the same
+  name in the private source and in one other source, `recall` gives the facts
+  of both, each with its `source_id`, as far as the caller may read them.
+  Between other sources the same name still counts as two different people
+  until you link them with `entity_identity_link`.
 - **Not who reads through gbrain.** It grants no access. The private mark on
   each page still decides who gets it.
 
@@ -175,6 +189,84 @@ that was archived comes back unfederated when you restore it.
 `--off` turns it off: files and commits stay, and the next change to a private
 page takes its file out of the repository again. Earlier commits keep the
 text.
+
+## Move a page to another source
+
+`gbrain pages move` takes a page out of one source and puts it into another
+source of the same brain, file and all:
+
+```bash
+gbrain pages move notes/plan --from default --to private-notes
+gbrain pages move notes/plan --from default --to private-notes --apply --expect <hash>
+```
+
+The first command only shows what would move and prints the second. It runs on
+the machine that holds both checkouts, with managed writes on, for up to 200
+pages at a time.
+
+Don't move a page by hand, by saving a copy and deleting the original: its links,
+versions, takes and facts stay behind, and `gbrain delete --purge` can't be undone.
+
+**What goes along.** The page keeps its ID, so its links, tags, timeline,
+takes, versions, chunks and vectors stay attached, and nothing is embedded or
+paid for again. Its facts move, those gbrain read out of its text included, and
+so do the atoms and life events gbrain made from this page alone. A fact you withdrew stays withdrawn in both
+sources. The file goes to the other repository byte for byte, and each
+repository gets its commit.
+
+**What stays.** Facts that other pages hold about it stay with those pages;
+if the page is private, they are marked private, so its move doesn't open them.
+The owner's kept copies of an earlier deletion stay listed under the old source,
+and a purge of the moved page erases them too.
+The old repository's earlier commits still contain the text, and so does
+every copy of that repository: a move tidies up, it doesn't take back what
+somebody already has.
+
+**If it is interrupted.** The page is always whole in one of the two sources.
+Run the same preview again: it shows a move that was started and not finished,
+and `--apply` finishes that one instead of starting another.
+
+**Who can read it.** A move opens nothing. When a page is private only because
+of the page it was made from, and the two get separated, it gets
+`visibility: private` first. A page that leaves a private source gets that mark
+too, and so does a page that would get new readers: the new source is federated
+and the old one isn't, the old one belongs to one member, or a connection may
+read the new one and not the old one. The preview says who they are, and a move
+stops when somebody gets access after it. `--open`
+moves the page without the mark; what the old source remembers about it besides
+the page then stays there. Between two sources with the same readers nothing
+is marked.
+
+**Facts saved later.** When you save a fact in another source about somebody
+whose page here is private or limited to some people, `remember` saves it private and says so. To keep it
+with the page, pass this source as `source_id`; to share it, pass
+`visibility: "world"`. `gbrain repair visibility --class other-source` lists the
+open facts other sources already hold about such pages.
+
+**Links.** Pages in a private source link to pages in the default source as
+usual. A link from a page in the default source to a moved page disappears
+from the graph the next time that page is saved, unless
+`link_resolution.cross_source` is on.
+
+**What it refuses,** with the reason and the way out: a page whose move the
+other way isn't finished, a name that is taken in
+the other source (also by a page deleted less than 72 hours ago), a file with
+changes that aren't imported yet, a path the other repository ignores, a page
+that only some readers may read (`readable_by` or an access rule), a source
+that is all the owner's (`owner_only`), a text erased there for good with `--purge`, and a page
+over 1 MiB.
+
+**The way back** is the same command with the two sources swapped, plus
+`--open` for a page that everyone could read before. The output of `--apply`
+prints it. Two things don't come back by themselves. Facts about an open page
+that aren't on the page stay in the private source, and the preview counts
+them. Facts on other pages that were marked private stay private.
+
+If the old file was edited while the page moved, it stays where it is and the
+command says so. If gbrain stops halfway, the page is already complete in its
+new source, and the old file is removed when the writer runs again. If that
+fails, the command says so: run it again before the next sync, which would read
+the old file as a new page.
 
 ## Federation flag
 
@@ -389,7 +481,9 @@ who may read it, before any member's bot connects:
   local CLI); rewriting it without `readable_by` keeps those readers, and the
   member shares it by naming readers (`readable_by: [alice-example,
   group:team-a]`). An edit to an existing page that names no readers leaves it
-  shared. `POST /ingest` refuses such a credential. Pages derived from such a
+  shared. A member's credential may add readers to a page and take itself out,
+  never anyone else: only the owner's credential does, or a member's in a
+  source bound to that member (`gbrain access member source`). `POST /ingest` refuses such a credential. Pages derived from such a
   page (extracted atoms, chronicle events, `derived_from` pages, and a
   synthesized concept that uses it) are readable by no remote caller, the
   writer included. A page teammates should read (a shared `people/` or
@@ -532,18 +626,20 @@ gbrain sources add <id> --url <git-url> [--pat-file <p>] [--clone-dir <path>] [-
 gbrain sources list [--json]   List all sources with page counts + federation state.
 gbrain sources archive <id> [--dry-run|--preview] [--json]
                                Soft-delete: hide from search and from every read
-                               (API tokens included), keep data for a TTL
-                               grace window. Prefer this over `remove`.
-gbrain sources restore <id>    Un-archive. `gbrain sources archived` lists expiries;
-                               `gbrain sources purge [<id>] [--dry-run|--preview] [--confirm-destructive] [--json]`
+                               (API tokens included); its data stays stored until
+                               you purge it. Prefer this over `remove`.
+gbrain sources restore <id>    Un-archive, at any time. `gbrain sources archived` lists them;
+                               `gbrain sources purge [<id>] [--dry-run|--preview] [--confirm-destructive] [--keep-storage] [--json]`
                                permanently deletes a specific archived source or all expired archives
                                (and tears down local durability hooks/cron) —
                                except sources still referenced by a registered OAuth client
                                (reported as `Blocked:`, sweep continues); revoke or rescope
                                the client (`gbrain auth revoke-client <id>`) and re-run.
-gbrain sources remove <id> [--confirm-destructive] [--dry-run|--preview]
+gbrain sources remove <id> [--confirm-destructive] [--dry-run|--preview] [--keep-storage]
                                Permanently cascade-delete a source (pages, chunks,
-                               timeline). Shows an impact preview first.
+                               timeline, attached files in the file storage). Shows
+                               an impact preview first. --keep-storage leaves the
+                               stored files and a clone gbrain made.
 gbrain sources rename <id> <new-name>
                                Change display name only; id is immutable.
 gbrain sources default <id>    Set the brain-level default.
@@ -747,17 +843,39 @@ writes the note's file.
 
 Older versions rewrote each note on import (#13398). The brain's database keeps
 the text each import read for 30 days, or for 7 days when its write journal is
-over 8 GiB. After that it is gone. To keep it longer, run this now. It works on
-older versions too:
+over 8 GiB. After that it is gone. To get it back:
 
-```bash
-gbrain config set persistence.receipt_retention_days 365
-```
+1. Keep it from expiring. This works on older versions too:
 
-The database then grows more. Don't purge these pages, and don't run
-`gbrain repair receipt-compaction --force`: both delete the stored text.
-Update gbrain before you put an earlier text back, because an older version
-changes the note again.
+   ```bash
+   gbrain config set persistence.receipt_retention_days 365
+   ```
+
+2. Update gbrain before you restore anything. An older version changes a
+   restored note again.
+3. List the notes that differ from what an import read, then write those
+   texts to a new folder outside your notes:
+
+   ```bash
+   gbrain repair import-originals --source <source-id>
+   gbrain repair import-originals --source <source-id> --out <new-folder>
+   ```
+
+   Each note gets a folder of its own name, with one file per text.
+   `exact bytes` means the file is byte for byte what the note was before that
+   import. The command never changes a note and never overwrites a file. It
+   can't tell gbrain's rewrite from your own later edit. It also lists a note
+   you imported from another folder, where your own file never changed. It
+   doesn't list text you had committed to Git, because that is in your Git
+   history.
+4. Compare each text with its note, and copy back what you want. In a Git
+   checkout, commit the notes you copied back: a sync reads committed files.
+5. Run `gbrain sync --source <source-id>`. The restored notes stay as they are.
+6. Run `gbrain config unset persistence.receipt_retention_days`, or keep the
+   longer time. Keeping it makes the database grow more.
+
+Until you are done, don't purge these pages, and don't run
+`gbrain repair receipt-compaction --force`. Both delete the stored text.
 
 Two details that are easy to miss:
 
@@ -771,10 +889,11 @@ Two details that are easy to miss:
   `gbrain sync --include-gitignored` — it forces a full filesystem walk so
   periodic syncs see ignored/untracked syncable content the git-object walk
   skips (`gbrain import <dir> --include-gitignored` is the one-shot import
-  equivalent). Doctor's `multi_source_drift` advice names this case:
+  equivalent). A managed brain refuses the flag: commit the file there. Doctor's `multi_source_drift` advice names this case:
   a slug stuck at `default` whose file is untracked won't be recreated by a
-  plain re-sync, so reach for the flag (or commit the file) before any
-  delete step.
+  plain re-sync, so reach for the flag (or commit the file). The page at
+  `default` stays after the re-sync, and doctor doesn't tell you to delete it:
+  its links, timeline, facts and history may exist nowhere else.
 - **`--force` registers the source anyway**, skipping the check. Use this if
   you're registering a path before an automated pipeline gets around to
   `git init`-ing it. GBrain never auto-`git init`s a `--path` source for
@@ -789,6 +908,11 @@ hand. `gbrain sync` detects an unreachable or non-ancestor anchor
 automatically and recovers: either a full reimport (anchor object missing)
 or a direct tree-to-tree diff against the orphaned bookmark (anchor present
 but rewritten), advancing the anchor to the new HEAD when it completes.
+When the anchor is missing only because the clone was made again and holds
+just the newest commit, sync fetches the full history first, so notes deleted
+or renamed upstream are deleted and renamed here too. If the history can't be
+fetched, or upstream no longer has that commit, sync keeps the pages whose
+file is gone, names them and writes no file for them.
 
 ## Sources in a Git subfolder
 
@@ -905,7 +1029,8 @@ gbrain sources harden wiki --pat-file ~/.secrets/wiki-pat
 # Pull on demand (the cron calls the --path form, which never opens the DB):
 gbrain sources pull wiki
 
-# Remove the durability scaffolding (also runs automatically on `sources remove` and `sources purge`):
+# Remove the durability scaffolding (also runs automatically on `sources remove` and `sources purge`).
+# From then on no gbrain hook pushes this repository, also when another brain shares its hooks folder; harden takes it up again:
 gbrain sources unharden wiki
 ```
 
@@ -966,6 +1091,40 @@ credential helper is reused when present), and it never appears in the repo,
 the remote URL, logs, or the JSON report. For a self-hosted git server
 reachable only over a filesystem path, set `GBRAIN_GIT_ALLOW_FILE_TRANSPORT=1`
 (default is HTTPS-only).
+
+### Backup stays on after a source is removed
+
+The push hook and the saved credential belong to the whole Git repository. When a
+source is a folder inside a larger repository, or when anyone else could be using
+the hook, `gbrain sources remove`, `unharden`, `purge` and `set-path` change neither.
+The first line says that commits there are still pushed, or that gbrain couldn't
+tell. The rest names the hook, the credential and the folder, lists the other
+sources that use them, and gives the commands to turn them off with what each one
+does. With `--json`, `remove`, `unharden` and `set-path` return the same as
+`backup_still_on`; its `fix.next` is `ask_user`.
+
+- **Nobody else uses it:** the commands move the hook to `post-commit.gbrain-off`,
+  so a copy stays, and take gbrain's credential out of the repository's Git config.
+- **Another source uses it:** one command takes only this folder out of what gets
+  pushed (`gbrain.sourceRoot`), and the other source's backup stays on. If someone
+  later commits a change in that folder, gbrain holds back that push and the ones
+  after it until you decide.
+- **The other source is in a linked worktree of the same repository:** there is no
+  command, because the worktrees share these Git settings and a change for one
+  could change what the other pushes.
+- **The hook is in a folder other repositories share** (`core.hooksPath`): there is
+  no command, because moving the hook would turn it off for them too. When the source
+  is the whole repository and gbrain knows no other source that uses the hook, the hook
+  stays and skips this repository from then on, until you run `gbrain sources harden`.
+  When it does know one, you can do the same by hand in the repository:
+  `git config --local gbrain.unhardened true`.
+
+gbrain can't see other brains or tools that rely on the hook, so ask before you run
+the commands. `gbrain doctor` shows `backup_still_on` until it's off.
+
+When the source is the whole repository and gbrain knows nobody else who uses it,
+removing it turns backup off, as before. A pull script or macOS job that isn't what
+this gbrain version writes is kept as `<file>.removed`.
 
 ## Upgrading an existing brain
 

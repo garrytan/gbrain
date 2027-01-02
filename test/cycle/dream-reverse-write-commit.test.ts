@@ -27,6 +27,7 @@ import { _resetWriteThroughCacheForTest } from '../../src/core/write-through.ts'
 import { isolatedSharedSkillsEngine } from '../helpers/shared-skills-engine.ts';
 import { withEnv } from '../helpers/with-env.ts';
 import { pathologicalArms } from '../pathological/harness.ts';
+import { TYPED_LATE, typedDuring } from '../helpers/typed-late.ts';
 
 type Layout = 'git' | 'plain' | 'none';
 const SOURCE = 'default';
@@ -120,6 +121,31 @@ for (const { backend, databaseUrl } of pathologicalArms()) {
         const removed = await removeDreamPageFile(b.engine, b.brainDir, IDEA, SOURCE, SOURCE);
         expect({ removed: removed.removed, file: existsSync(b.path(IDEA)), dirty: dirty(b), commits: commitCount(b) - before, tracked: b.git('ls-files', '--', `${IDEA}.md`) })
           .toEqual({ removed: true, file: false, dirty: '', commits: 1, tracked: '' });
+      });
+    }, 180_000);
+
+    test.each([false, true])('what somebody types into a file while the dream writes, takes back or removes it stays (an owner marker: %p)', async marked => {
+      await withBrain(databaseUrl, 'git', async b => {
+        if (marked) { appendFileSync(join(b.root, '.git', 'info', 'exclude'), '.gbrain-owner.json\n'); writeFileSync(join(b.root, '.gbrain-owner.json'), '{}\n'); }
+        await b.reverseWrite([PLAN, IDEA]);
+        const revise = (body: string) => importFromContent(b.engine, PLAN, page('Acme Example plan', body), { noEmbed: true, sourceId: SOURCE });
+        await revise('Revised once.');
+        const text = await typedDuring(b.path(PLAN), async () => expect((await b.reverseWrite([PLAN])).written).toBe(1));
+        expect(text).toContain('Revised once.');
+        expect(text.endsWith(TYPED_LATE)).toBe(true);
+        const idea = readFileSync(b.path(IDEA), 'utf8');
+        expect(await typedDuring(b.path(IDEA), () => removeDreamPageFile(b.engine, b.brainDir, IDEA, SOURCE, SOURCE), () => expect(existsSync(b.path(IDEA))).toBe(false))).toBe(idea + TYPED_LATE);
+        const summary = async () => writeDreamPageFile(b.engine, b.brainDir, SUMMARY, SOURCE, { nativeSourceId: SOURCE, markdown: serializePageToMarkdown((await b.engine.getPage(SUMMARY, { sourceId: SOURCE }))!, []) });
+        await summary();
+        await importFromContent(b.engine, SUMMARY, page('Dream cycle summary', 'Another summary.'), { noEmbed: true, sourceId: SOURCE });
+        const said = await typedDuring(b.path(SUMMARY), async () => expect((await summary()).written).toBe(true));
+        expect(said).toContain('Another summary.');
+        expect(said.endsWith(TYPED_LATE)).toBe(true);
+        b.git('add', '-A'); b.git('commit', '-qm', 'mine');
+        await importFromContent(b.engine, PLAN, text, { noEmbed: true, sourceId: SOURCE });
+        await revise('Revised twice.');
+        refuseCommits(b);
+        expect(await typedDuring(b.path(PLAN), async () => expect((await b.reverseWrite([PLAN])).written).toBe(0))).toBe(text + TYPED_LATE);
       });
     }, 180_000);
 

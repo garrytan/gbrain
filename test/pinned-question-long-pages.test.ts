@@ -35,14 +35,14 @@ for (const backend of testBackends()) {
     afterAll(async () => { await close(); }, 60_000);
 
     /** Answers with the last city the evidence names, a line marked as newer first, and cites that line. */
-    function model(pattern = /is based in (\w+)/g) {
+    function model(pattern = /is based in (\w+)/g, verb = '') {
       const prompts: string[] = [];
       const chat: QuestionChatFn = async (req) => {
         prompts.push(req.user);
         const named = req.user.split('\n').flatMap(line => {
           const ref = /^(E\d+): /.exec(line)?.[1];
           const said = [...line.matchAll(pattern)].pop();
-          return ref && said ? [{ newer: line.includes('newer than the last answer'), sentence: { text: `Umbra example ${said[0]}.`, cite: [ref] } }] : [];
+          return ref && said ? [{ newer: line.includes('newer than the last answer'), sentence: { text: `Umbra example ${verb}${said[0]}.`, cite: [ref] } }] : [];
         });
         const pick = named.filter(n => n.newer).pop() ?? named[named.length - 1];
         return { text: JSON.stringify({ sentences: pick ? [pick.sentence] : [], gaps: [] }), usage: { input_tokens: 1, output_tokens: 1 }, model: MODEL };
@@ -50,10 +50,10 @@ for (const backend of testBackends()) {
       return { prompts, chat };
     }
 
-    async function pinned(body: string, pattern?: RegExp, question = QUESTION) {
+    async function pinned(body: string, pattern?: RegExp, question = QUESTION, verb?: string) {
       const src = await newSource(engine);
       const ctx = localCtx(engine, src);
-      const { prompts, chat } = model(pattern);
+      const { prompts, chat } = model(pattern, verb);
       await putPage(engine, src, ENTITY, page('company', 'Umbra example', body));
       const run = <T>(fn: () => Promise<T>) => withEnv({ ANTHROPIC_API_KEY: 'sk-test' }, fn);
       const id = (await run(() => pinQuestion(ctx, { question, scope: { entity: ENTITY } }, { chat }))).receipt.id;
@@ -135,6 +135,31 @@ for (const backend of testBackends()) {
       expect(digest[0]).toContain('Umbra example is based in Bergen.');
       expect(digest[0]).not.toContain('Turin');
       expect(digest[0]).not.toContain('printed twice');
+    }, 60_000);
+
+    test('an answer in the opening is read although every line of a long log shares more words with the question', async () => {
+      const visits = (n: number) => `HQ in Bergen since March 2026, with 40 people and a small shop on the harbour.\n\n## Log\n\n${Array.from({ length: n }, (_, i) => `- Visit ${i + 1}: a call with Umbra example about photos.`).join('\n')}`;
+      const pattern = /HQ in (\w+)/g;
+      const q = await pinned(visits(8), pattern);
+      const bergen = { freshness: 'fresh', answer: ['Umbra example HQ in Bergen.'] };
+      expect(await q.status()).toEqual(bergen);
+      for (const n of [20, 45]) {
+        await q.edit(visits(n));
+        expect(await q.refresh(true)).toEqual(bergen);
+      }
+    }, 60_000);
+
+    test('the line the current answer rests on is read again although earlier lines of the log fill the rest', async () => {
+      const moved = (n: number) => `HQ in Bergen since March 2026, with 40 people and a small shop on the harbour.\n\n## Log\n\n${Array.from({ length: n }, (_, i) => i === 20
+        ? '- Visit 21: Umbra example moved into the new office, HQ in Lisbon from now on.' : `- Visit ${i + 1}: a call with Umbra example about the new photos for the catalogue.`).join('\n')}`;
+      const q = await pinned(moved(8), /HQ in (\w+)/g, QUESTION, 'has its ');
+      const lisbon = { freshness: 'fresh', answer: ['Umbra example has its HQ in Lisbon.'] };
+      for (const n of [21, 24, 60]) {
+        await q.edit(moved(n));
+        expect(await q.refresh()).toEqual(lisbon);
+        expect(q.prompts.at(-1)).toContain('HQ in Bergen since');
+        expect(q.prompts.at(-1)).toContain('HQ in Lisbon from now on');
+      }
     }, 60_000);
 
     test('a page within the limit is given whole and in order', async () => {

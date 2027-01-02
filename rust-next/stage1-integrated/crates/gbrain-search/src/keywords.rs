@@ -2,10 +2,11 @@
 //!
 //! Puts gather in memory. A flush writes them as one new file, so an edit writes its own page and nothing else. Small files are joined when
 //! enough of them have gathered, and a file is written again once a quarter of it is out of date. No file grows much past `SEGMENT_MOST`, so
-//! neither a join nor a purge costs more as the brain grows.
+//! neither a join nor a purge costs more as the store grows.
 //!
 //! A page's newest `text_lsn` decides which of its entries count. The order of the files never does.
 
+use gbrain_contract::side_by_side;
 use crate::files::{Dir, seal, u32_at, u64_at, unreadable, unseal};
 use crate::segment::{self, BLOCK, Buffer, Counted, Input, Postings, Segment, Table};
 use crate::{Hit, Pages, best_first, check_put, words};
@@ -13,11 +14,11 @@ use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::io;
 use std::ops::Range;
-use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::{Relaxed, SeqCst}};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
-const MAGIC: &[u8; 8] = b"GBLIST02";
+const MAGIC: &[u8; 8] = b"GBLIST04";
 const LIST: &str = "files";
 pub const SEGMENT_MOST: u64 = 16 << 20;
 /// This many files of about the same size are joined.
@@ -30,8 +31,6 @@ const RARE: u64 = 10_000;
 const SAMPLE: u64 = 2048;
 /// A word in fewer chunks of the sample than this is counted in full.
 const SURE: u64 = 32;
-/// If fewer than one page in this many may be returned, the search goes page by page.
-const FEW: u64 = 32;
 
 /// Different words in a query. The time a search takes grows faster than their number, and a purge waits for searches.
 const WORDS: usize = 128;
@@ -111,7 +110,7 @@ impl Sample {
         if list.count == 0 || self.places[segment].is_empty() {
             return 0;
         }
-        let (mut cursor, mut holding) = (Cursor::new(list, 0, 0.0, 1.0), 0);
+        let (mut cursor, mut holding) = (Cursor::new(list), 0);
         for range in &self.places[segment] {
             cursor.seek(range.start);
             while range.contains(&cursor.chunk) {
@@ -179,7 +178,7 @@ struct Parts {
 
 pub struct Keywords {
     dir: Dir,
-    brain: u128,
+    store: u128,
     most: u64,
     parts: RwLock<Arc<Parts>>,
     current: RwLock<Arc<Versions>>,
@@ -200,22 +199,23 @@ struct Upkeep {
 }
 
 impl Keywords {
-    /// Opens the index, or starts an empty one if its list of files is missing, unreadable, or from another brain. A damaged file is dropped.
-    pub fn open(dir: &Dir, brain: u128) -> io::Result<Self> {
-        Self::with_most(dir, brain, SEGMENT_MOST)
+    /// Opens the index, or starts an empty one if its list of files is missing, unreadable, or for another `store`. A damaged file is dropped.
+    pub fn open(dir: &Dir, store: u128) -> io::Result<Self> {
+        Self::with_most(dir, store, SEGMENT_MOST)
     }
 
-    pub fn with_most(dir: &Dir, brain: u128, most: u64) -> io::Result<Self> {
+    pub fn with_most(dir: &Dir, store: u128, most: u64) -> io::Result<Self> {
         let list = dir.file(LIST)?;
         let mut bytes = vec![0; list.size()? as usize];
         list.read_at(&mut bytes, 0)?;
-        let known = unseal(&bytes).filter(|b| b.len() >= 28 && b[..8] == MAGIC[..] && b[8..24] == brain.to_le_bytes() && b.len() == 28 + u32_at(b, 24) as usize * 8);
+        let read = unseal(&bytes).filter(|b| b.len() >= 28 && b[..8] == MAGIC[..] && b.len() == 28 + u32_at(b, 24) as usize * 8);
+        let known = read.filter(|b| b[8..24] == store.to_le_bytes());
         let ids: Vec<u64> = known.map_or(Vec::new(), |b| (28..b.len()).step_by(8).map(|at| u64_at(b, at)).collect());
         let names = dir.names()?;
-        let mut damage = known.is_none() && (!bytes.is_empty() || names.iter().any(|n| segment::id(n).is_some()));
+        let mut damage = read.is_none() && (!bytes.is_empty() || names.iter().any(|n| segment::id(n).is_some()));
         let mut segments = Vec::new();
-        for id in &ids {
-            match Segment::open(dir, *id) {
+        for found in side_by_side(ids.len(), |n| Ok::<_, io::Error>(Segment::open(dir, ids[n])))? {
+            match found {
                 Ok(s) => segments.push(Arc::new(s)),
                 Err(e) if unreadable(&e) => damage = true,
                 Err(e) => return Err(e),
@@ -224,7 +224,7 @@ impl Keywords {
         let highest = names.iter().filter_map(|n| segment::id(n)).max().unwrap_or(0);
         let index = Self {
             dir: dir.clone(),
-            brain,
+            store,
             most,
             parts: RwLock::new(Arc::new(Parts { segments, buffers: vec![Arc::default()] })),
             current: RwLock::default(),
@@ -274,7 +274,7 @@ impl Keywords {
 
     fn list(&self, segments: &[Arc<Segment>]) -> io::Result<()> {
         let mut b = MAGIC.to_vec();
-        b.extend_from_slice(&self.brain.to_le_bytes());
+        b.extend_from_slice(&self.store.to_le_bytes());
         b.extend_from_slice(&(segments.len() as u32).to_le_bytes());
         segments.iter().for_each(|s| b.extend_from_slice(&s.id.to_le_bytes()));
         self.dir.sync()?;
@@ -508,12 +508,61 @@ impl Keywords {
         Ok(())
     }
 
-    /// The `count` best chunks for `query`, best first, among the pages in `within`, or among every page with `None`. Only the first
+    /// The pages in `within` that have every one of these words, each anywhere on the page.
+    pub fn with_all(&self, words: &str, within: &Pages) -> io::Result<Pages> {
+        let hashes: Vec<u64> = words::count(words).1.iter().map(|w| w.0).collect();
+        let (parts, current, buffers) = {
+            let parts = self.parts.read().unwrap();
+            let held: Vec<_> = parts.buffers.iter().map(|b| b.read().unwrap()).collect();
+            (parts.clone(), self.current(), held.iter().map(|b| b.holding(&hashes)).collect::<Vec<_>>())
+        };
+        let mut lists: Vec<Vec<(&Table, Arc<Postings>)>> = Vec::with_capacity(hashes.len());
+        for (word, hash) in hashes.iter().enumerate() {
+            let mut list: Vec<_> = buffers.iter().map(|(table, lists)| (table, lists[word].clone())).collect();
+            for segment in &parts.segments {
+                match self.cache.get(segment, *hash) {
+                    Err(e) if unreadable(&e) => self.note(&e),
+                    read => list.push((&segment.table, read?)),
+                }
+            }
+            lists.push(list);
+        }
+        // The rarest word first, so the others have few pages left to look for.
+        lists.sort_by_cached_key(|list| list.iter().map(|(_, l)| u64::from(l.count)).sum::<u64>());
+        let mut left = within.clone();
+        for list in lists {
+            let mut on = Pages::new();
+            for (table, postings) in list {
+                postings.each(|chunk, _| {
+                    let place = table.chunks[chunk as usize].page as usize;
+                    let page = table.page[place];
+                    if left.contains(page) && current.get(page).0 == table.text_lsn[place] {
+                        on.insert(page);
+                    }
+                });
+            }
+            left = on;
+            if left.is_empty() {
+                break;
+            }
+        }
+        Ok(left)
+    }
+
+    /// The `count` best chunks for `query`, best first by BM25+ times `Hit::share`, among the pages in `within`, or among every page with `None`. Only the first
     /// `WORDS` different words of `query` count.
     pub fn search(&self, query: &str, within: Option<&Pages>, count: usize) -> io::Result<Vec<Hit>> {
-        let words = words::count_first(query, WORDS).1;
+        Ok(self.search_each(&[query], within, count)?.remove(0))
+    }
+
+    /// What `search` finds for each of these queries. Those that share most of their words take little longer than one.
+    pub fn search_each<Q: AsRef<str>>(&self, queries: &[Q], within: Option<&Pages>, count: usize) -> io::Result<Vec<Vec<Hit>>> {
+        let asked: Vec<Vec<(u64, u32)>> = queries.iter().map(|q| words::count_first(q.as_ref(), WORDS).1).collect();
+        let mut words: Vec<u64> = asked.iter().flatten().map(|w| w.0).collect();
+        words.sort_unstable();
+        words.dedup();
         if words.is_empty() || count == 0 {
-            return Ok(Vec::new());
+            return Ok(vec![Vec::new(); queries.len()]);
         }
         // All three as of one moment, so an edited page is found in its old version or its new one.
         let (parts, current, buffers) = {
@@ -537,179 +586,274 @@ impl Keywords {
         let own = within.map(|w| Sample::new(w, &current, &parts.segments));
         let (total, length) = own.as_ref().map_or((current.chunks as f64, current.words as f64), |o| (o.chunks as f64 * o.each, o.words as f64 * o.each));
         let average = if total > 0.0 { length / total } else { 1.0 };
-        let mut lists: Vec<Vec<Arc<Postings>>> = vec![Vec::with_capacity(words.len()); tables.len()];
-        let mut weights = Vec::with_capacity(words.len());
-        for (word, (hash, times)) in words.iter().enumerate() {
-            let mut holding = 0;
-            for i in 0..tables.len() {
-                let list = match i.checked_sub(buffers.len()) {
-                    None => buffers[i].1[word].clone(),
-                    Some(s) => match self.cache.get(&parts.segments[s], *hash) {
-                        Err(e) if unreadable(&e) => {
-                            self.note(&e);
-                            Arc::default()
-                        }
-                        read => read?,
-                    },
-                };
-                holding += u64::from(list.count);
-                lists[i].push(list);
-            }
-            let tally_all = || tables.iter().zip(&lists).map(|(table, l)| tally(table, &l[word], None)).sum::<u64>() as f64;
+        // Every file's lists, and in how many chunks of the sample each word is. Many files are read at once.
+        let read = side_by_side(tables.len(), |i| {
+            let Some(s) = i.checked_sub(buffers.len()) else {
+                let lists = buffers[i].1.clone();
+                let found = own.as_ref().map(|own| lists.iter().map(|l| tally(tables[i], l, Some(&own.pages))).collect::<Vec<_>>());
+                return Ok((lists, found));
+            };
+            let list = |hash| match self.cache.get(&parts.segments[s], hash) {
+                Err(e) if unreadable(&e) => {
+                    self.note(&e);
+                    Ok(Arc::default())
+                }
+                read => read,
+            };
+            let lists = words.iter().map(|hash| list(*hash)).collect::<io::Result<Vec<_>>>()?;
+            let found = own.as_ref().map(|own| lists.iter().map(|l| own.holding(s, l)).collect());
+            Ok::<_, io::Error>((lists, found))
+        })?;
+        let rarity = side_by_side(words.len(), |word| {
+            let tally_all = || tables.iter().zip(&read).map(|(table, (l, _))| tally(table, &l[word], None)).sum::<u64>() as f64;
             let holding = match &own {
-                None if holding > RARE => (holding as f64).min(total),
-                None => tally_all(),
+                None => {
+                    let holding = read.iter().map(|(l, _)| u64::from(l[word].count)).sum::<u64>();
+                    if holding > RARE { (holding as f64).min(total) } else { tally_all() }
+                }
                 Some(own) => {
-                    let found: u64 = (0..tables.len())
-                        .map(|i| match i.checked_sub(buffers.len()) {
-                            None => tally(tables[i], &lists[i][word], Some(&own.pages)),
-                            Some(s) => own.holding(s, &lists[i][word]),
-                        })
-                        .sum();
+                    let found = read.iter().filter_map(|(_, found)| Some(found.as_ref()?[word])).sum::<u64>();
                     if own.each == 1.0 || found >= SURE { found as f64 * own.each } else { tally_all() }
                 }
             };
-            weights.push(f64::from(*times) * ((total.max(holding) - holding + 0.5) / (holding + 0.5) + 1.0).ln());
-        }
+            Ok::<_, io::Error>(((total.max(holding) - holding + 0.5) / (holding + 0.5) + 1.0).ln())
+        })?;
 
-        let mut best = Best { hits: BinaryHeap::new(), count, least: f64::MIN };
-        let few = within.filter(|w| w.len() * FEW < parts.segments.iter().map(|s| s.pages.len()).sum::<u64>());
-        for (i, (table, lists)) in tables.iter().zip(&lists).enumerate() {
-            let mut cursors: Vec<Cursor> = lists.iter().enumerate().filter(|(_, l)| l.count > 0).map(|(word, l)| Cursor::new(l, word, weights[word], average)).collect();
-            let least = best.least;
-            let mut take = |chunk: u32, cursors: &[Cursor]| {
-                if counts(table, chunk) {
-                    let c = table.chunks[chunk as usize];
-                    let mut score = 0.0;
-                    let mut on: Vec<_> = cursors.iter().filter(|x| x.chunk == chunk).collect();
-                    on.sort_unstable_by_key(|x| x.word);
-                    on.iter().for_each(|x| score += x.weight * worth(x.often[x.at], c.length, average));
-                    best.add(Hit { page: table.page[c.page as usize], text_lsn: table.text_lsn[c.page as usize], number: c.number, score });
-                }
-                best.least
-            };
-            match few {
-                Some(w) if i >= buffers.len() => {
-                    for page in (w & &parts.segments[i - buffers.len()].pages).iter() {
-                        let range = table.chunks_of(table.page.binary_search(&page).unwrap());
-                        let mut from = range.start;
-                        loop {
-                            cursors.iter_mut().for_each(|c| c.seek(from));
-                            let Some(next) = cursors.iter().map(|c| c.chunk).min().filter(|c| range.contains(c)) else { break };
-                            take(next, &cursors);
-                            from = next + 1;
-                        }
-                    }
-                }
-                _ => walk(&mut cursors, least, take),
+        let mut asks: Vec<Asked> = Vec::with_capacity(asked.len());
+        for of in &asked {
+            let mut weights = vec![0.0; words.len()];
+            for (hash, times) in of {
+                let word = words.binary_search(hash).unwrap();
+                weights[word] = f64::from(*times) * rarity[word];
             }
+            asks.push(Asked { all: weights.iter().sum(), weights, least: Least::new() });
         }
-        Ok(best.done())
+        let found = side_by_side(tables.len(), |i| {
+            let mut best: Vec<Best> = asks.iter().map(|a| Best { hits: BinaryHeap::new(), count, least: &a.least }).collect();
+            let is_near = i.checked_sub(buffers.len()).is_none_or(|s| within.is_none_or(|w| !w.is_disjoint(&parts.segments[s].pages)));
+            if is_near {
+                walk(tables[i], &read[i].0, &asks, average, |chunk| counts(tables[i], chunk), &mut best);
+            }
+            Ok::<_, io::Error>(best.into_iter().map(|b| b.hits).collect::<Vec<_>>())
+        })?;
+        let mut out = vec![Vec::new(); queries.len()];
+        for (query, hits) in found.into_iter().flat_map(|f| f.into_iter().enumerate()) {
+            out[query].extend(hits.into_iter().map(|r| r.0));
+        }
+        for hits in &mut out {
+            hits.sort_unstable_by(best_first);
+            hits.truncate(count);
+        }
+        Ok(out)
     }
 }
 
-/// Visits every chunk that could still make it into the best, and skips the rest by the block (block-max WAND).
-/// `take` scores a chunk and returns the score a hit now needs.
-fn walk(cursors: &mut [Cursor], mut least: f64, mut take: impl FnMut(u32, &[Cursor]) -> f64) {
-    loop {
-        cursors.sort_unstable_by_key(|c| c.chunk);
-        let mut most = 0.0;
-        let reach = |most: f64| most * (1.0 + 1e-9) >= least;
-        let Some(mut pivot) = cursors.iter().position(|c| {
-            most += c.most;
-            reach(most)
-        }) else {
-            return;
-        };
-        let chunk = cursors[pivot].chunk;
-        if chunk == END {
-            return;
+/// One of the queries.
+struct Asked {
+    /// Of each word, 0 for one that it doesn't have.
+    weights: Vec<f64>,
+    all: f64,
+    /// What a hit needs by now, in whatever file it is.
+    least: Least,
+}
+
+/// The score that a hit needs to be among the best. It only rises, so one read too early leaves nothing out.
+struct Least(AtomicU64);
+
+impl Least {
+    fn new() -> Self {
+        Self(AtomicU64::new(0))
+    }
+    /// No score is below 0.
+    fn get(&self) -> f64 {
+        f64::from_bits(self.0.load(Relaxed))
+    }
+    fn raise(&self, to: f64) {
+        // Two numbers from 0 up have the order of their bits.
+        self.0.fetch_max(to.to_bits(), Relaxed);
+    }
+}
+
+/// Chunks that are looked at together.
+const SPAN: usize = 1 << 12;
+/// So few of them get their exact scores without a closer look, and as many at a time. After each time the rest needs more.
+const AT_ONCE: usize = 64;
+/// More than what adding small numbers can lose.
+const SLACK: f64 = 1.0 + 1e-4;
+
+/// Scores every chunk of a file that could still make it into the best of a query. For each `SPAN` it adds up what the words give the chunks, only
+/// roughly and for all queries at once, the most telling words first. The rest, which can't bring a chunk there by themselves and mostly are the common
+/// ones with the long lists, are read only until few chunks are left. Those get their exact scores.
+///
+/// Some of the words give a chunk at most the sum of what each can give, times the share of all weights that they have together.
+fn walk(table: &Table, lists: &[Arc<Postings>], asks: &[Asked], average: f64, counts: impl Fn(u32) -> bool, best: &mut [Best]) {
+    let asks: Vec<(usize, &Asked)> = asks.iter().enumerate().filter(|(_, a)| a.all > 0.0).collect();
+    let all = asks.iter().map(|(_, a)| a.all).fold(f64::MAX, f64::min);
+    let mut words: Vec<Word> = Vec::new();
+    for (i, list) in lists.iter().enumerate().filter(|(_, l)| l.count > 0) {
+        let weights: Vec<f64> = asks.iter().map(|(_, a)| a.weights[i]).collect();
+        words.push(Word { most: weights.iter().fold(0.0, |a: f64, b| a.max(*b)), weights, cursor: Cursor::new(list), blocks: 0..0 });
+    }
+    let needed = || asks.iter().map(|(_, a)| a.least.get()).fold(f64::MAX, f64::min);
+    let bound = |sum: f64, weight: f64| sum * (weight / all).min(1.0) * SLACK;
+    let mut rough = vec![(0f32, 0f32); SPAN];
+    let mut once = vec![0f32; SPAN];
+    let (mut score, mut weight) = (vec![0.0; AT_ONCE * asks.len()], vec![0.0; AT_ONCE * asks.len()]);
+    // The words by what they can give here, the least first, each with what it and those before it give together.
+    let mut order: Vec<(f64, usize)> = Vec::new();
+    let mut sums: Vec<(f64, f64)> = Vec::new();
+    let mut left: Vec<(f64, usize)> = Vec::new();
+    for from in (0..table.chunks.len()).step_by(SPAN) {
+        let chunks = &table.chunks[from..(from + SPAN).min(table.chunks.len())];
+        order.clear();
+        for (i, w) in words.iter_mut().enumerate() {
+            let blocks = &w.cursor.list.blocks;
+            let first = w.cursor.list.after(w.blocks.start, from as u32);
+            let last = w.cursor.list.after(first, (from + chunks.len() - 1) as u32);
+            w.blocks = first..(last + 1).min(blocks.len());
+            let here = &blocks[w.blocks.clone()];
+            if let (Some(often), Some(shortest)) = (here.iter().map(|b| b.most_often).max(), here.iter().map(|b| b.shortest).min()) {
+                order.push((w.most * worth(often, shortest, average), i));
+            }
         }
-        while cursors.get(pivot + 1).is_some_and(|c| c.chunk == chunk) {
-            pivot += 1;
+        order.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        sums.clear();
+        sums.push((0.0, 0.0));
+        for (most, i) in &order {
+            let before = sums[sums.len() - 1];
+            sums.push((before.0 + most, before.1 + words[*i].most));
         }
-        let mut next = cursors.get(pivot + 1).map_or(END, |c| c.chunk);
-        let mut most = 0.0;
-        for c in &mut cursors[..=pivot] {
-            let (block_most, block_last) = c.look(chunk);
-            most += block_most;
-            next = next.min(block_last.saturating_add(1));
+        let least = needed();
+        // How many words are not read yet.
+        let mut out = sums.partition_point(|s| bound(s.0, s.1) < least).saturating_sub(1);
+        if out == order.len() {
+            continue;
         }
-        if !reach(most) {
-            cursors[..=pivot].iter_mut().filter(|c| c.chunk < next).for_each(|c| c.seek(next));
-        } else if cursors[0].chunk == chunk {
-            least = take(chunk, &cursors[..=pivot]);
-            cursors[..=pivot].iter_mut().for_each(|c| c.seek(chunk + 1));
-        } else {
-            cursors[..=pivot].iter_mut().filter(|c| c.chunk < chunk).for_each(|c| c.seek(chunk));
+        rough.fill((0.0, 0.0));
+        once.iter_mut().zip(chunks).for_each(|(once, c)| *once = worth(1, c.length, average) as f32);
+        let mut to = order.len();
+        left.clear();
+        loop {
+            for (_, i) in &order[out..to] {
+                let w = &mut words[*i];
+                let most = w.most as f32;
+                for block in w.blocks.clone() {
+                    w.cursor.open(block);
+                    for (chunk, often) in w.cursor.chunks[..w.cursor.count].iter().zip(&w.cursor.often) {
+                        // One that is in the span before gets a number that is too large.
+                        let at = (*chunk as usize).wrapping_sub(from);
+                        if let Some(sum) = rough.get_mut(at) {
+                            let worth = if *often == 1 { once[at] } else { worth(*often, chunks[at].length, average) as f32 };
+                            *sum = (sum.0 + most * worth, sum.1 + most);
+                        }
+                    }
+                }
+            }
+            let (least, more) = (needed(), sums[out]);
+            let most = |at: usize| bound(f64::from(rough[at].0) + more.0, f64::from(rough[at].1) + more.1);
+            if to == order.len() {
+                left.extend((0..chunks.len()).filter(|at| rough[*at].1 > 0.0).map(|at| (most(at), at)).filter(|(most, at)| *most >= least && counts((from + at) as u32)));
+            } else {
+                left.iter_mut().for_each(|c| c.0 = most(c.1));
+                left.retain(|c| c.0 >= least);
+            }
+            if left.len() <= AT_ONCE || out == 0 {
+                break;
+            }
+            (out, to) = (out / 2, out);
+        }
+        left.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+        for some in left.chunks_mut(AT_ONCE) {
+            let least = needed();
+            some.sort_unstable_by_key(|c| c.1);
+            let some: Vec<u32> = some.iter().filter(|c| c.0 >= least).map(|c| (from + c.1) as u32).collect();
+            if some.is_empty() {
+                break;
+            }
+            score.fill(0.0);
+            weight.fill(0.0);
+            // In the order of the words, so that a score is the same to the last bit whichever way it was found.
+            for w in &mut words {
+                let mut block = w.blocks.start;
+                for (n, chunk) in some.iter().enumerate() {
+                    let Some(often) = w.cursor.often(&mut block, *chunk) else { continue };
+                    let worth = worth(often, table.chunks[*chunk as usize].length, average);
+                    let place = n * asks.len()..(n + 1) * asks.len();
+                    for ((score, weight), of) in score[place.clone()].iter_mut().zip(&mut weight[place]).zip(&w.weights) {
+                        *score += of * worth;
+                        *weight += of;
+                    }
+                }
+            }
+            for (n, chunk) in some.iter().enumerate() {
+                let c = table.chunks[*chunk as usize];
+                for (at, (query, asked)) in asks.iter().enumerate() {
+                    let (score, weight) = (score[n * asks.len() + at], weight[n * asks.len() + at]);
+                    if weight > 0.0 {
+                        // What has all the words comes before what has some of them more often. A share is never above 1.
+                        let share = weight / asked.all;
+                        best[*query].add(Hit { page: table.page[c.page as usize], text_lsn: table.text_lsn[c.page as usize], number: c.number, score: score * share, share });
+                    }
+                }
+            }
         }
     }
+}
+
+/// A word that a file has.
+struct Word<'a> {
+    /// In each query.
+    weights: Vec<f64>,
+    /// The most of them.
+    most: f64,
+    cursor: Cursor<'a>,
+    /// Those with chunks of the span.
+    blocks: Range<usize>,
 }
 
 const END: u32 = u32::MAX;
 
-/// A place in one word's postings.
+/// Reads one word's postings, a block at a time.
 struct Cursor<'a> {
     list: &'a Postings,
-    word: usize,
-    weight: f64,
-    average: f64,
-    most: f64,
     chunk: u32,
-    at: usize,
     count: usize,
     block: usize,
     chunks: [u32; BLOCK],
     often: [u32; BLOCK],
-    /// The block `look` last saw, the most a chunk in it can score, and its last chunk.
-    seen: (usize, f64, u32),
 }
 
 impl<'a> Cursor<'a> {
-    fn new(list: &'a Postings, word: usize, weight: f64, average: f64) -> Self {
-        let often = list.blocks.iter().map(|b| b.most_often).max().unwrap();
-        let shortest = list.blocks.iter().map(|b| b.shortest).min().unwrap();
-        let mut c = Self { list, word, weight, average, most: weight * worth(often, shortest, average), chunk: 0, at: 0, count: 0, block: usize::MAX, chunks: [0; BLOCK], often: [0; BLOCK], seen: (usize::MAX, 0.0, 0) };
-        c.seek(0);
-        c
+    fn new(list: &'a Postings) -> Self {
+        Self { list, chunk: 0, count: 0, block: usize::MAX, chunks: [0; BLOCK], often: [0; BLOCK] }
     }
 
-    fn block_with(&self, from: usize, chunk: u32) -> usize {
-        let rest = &self.list.blocks[from.min(self.list.blocks.len())..];
-        // Mostly the next block or the one after.
-        let near = rest.iter().take(4).position(|b| b.last >= chunk);
-        from + near.unwrap_or_else(|| rest.partition_point(|b| b.last < chunk))
-    }
-
-    /// The most a chunk at or after `chunk` can score, up to the block's last chunk.
-    fn look(&mut self, chunk: u32) -> (f64, u32) {
-        if self.seen.2 < chunk || self.seen.0 == usize::MAX {
-            let block = self.block_with(if self.seen.0 == usize::MAX { self.block } else { self.block.max(self.seen.0) }, chunk);
-            let Some(b) = self.list.blocks.get(block) else { return (0.0, END) };
-            self.seen = (block, self.weight * worth(b.most_often, b.shortest, self.average), b.last);
-        }
-        (self.seen.1, self.seen.2)
-    }
-
-    /// Moves to the first chunk at or after `chunk`.
-    fn seek(&mut self, chunk: u32) {
-        if self.block != usize::MAX && self.chunk >= chunk {
-            return;
-        }
-        let from = if self.block == usize::MAX { 0 } else { self.block };
-        let block = self.block_with(from, chunk);
-        if block >= self.list.blocks.len() {
-            self.block = block;
-            self.chunk = END;
-            return;
-        }
+    fn open(&mut self, block: usize) {
         if block != self.block {
             self.block = block;
             self.count = self.list.block(block, &mut self.chunks, &mut self.often);
-            self.at = 0;
         }
-        self.at += self.chunks[self.at..self.count].partition_point(|c| *c < chunk);
-        self.chunk = self.chunks[self.at];
+    }
+
+    /// How often the word is in this chunk. It is in no block before `block`, which moves to the one that could have it.
+    fn often(&mut self, block: &mut usize, chunk: u32) -> Option<u32> {
+        *block = self.list.after(*block, chunk);
+        if *block == self.list.blocks.len() {
+            return None;
+        }
+        self.open(*block);
+        self.chunks[..self.count].binary_search(&chunk).ok().map(|at| self.often[at])
+    }
+
+    /// Moves on to the first chunk at or after `chunk`.
+    fn seek(&mut self, chunk: u32) {
+        let block = self.list.after(if self.block == usize::MAX { 0 } else { self.block }, chunk);
+        if block == self.list.blocks.len() {
+            self.chunk = END;
+            return;
+        }
+        self.open(block);
+        self.chunk = self.chunks[self.chunks[..self.count].partition_point(|c| *c < chunk)];
     }
 }
 
@@ -736,27 +880,23 @@ impl PartialEq for Ranked {
 
 impl Eq for Ranked {}
 
-/// The best `count` hits so far, the last of them on top.
-struct Best {
+/// The best `count` hits of one file so far, the last of them on top.
+struct Best<'a> {
     hits: BinaryHeap<Ranked>,
     count: usize,
-    least: f64,
+    least: &'a Least,
 }
 
-impl Best {
+impl Best<'_> {
     fn add(&mut self, hit: Hit) {
-        if hit.score >= self.least {
+        if hit.score >= self.least.get() {
             self.hits.push(Ranked(hit));
             if self.hits.len() > self.count {
                 self.hits.pop();
             }
             if self.hits.len() == self.count {
-                self.least = self.hits.peek().unwrap().0.score;
+                self.least.raise(self.hits.peek().unwrap().0.score);
             }
         }
-    }
-
-    fn done(self) -> Vec<Hit> {
-        self.hits.into_sorted_vec().into_iter().map(|r| r.0).collect()
     }
 }

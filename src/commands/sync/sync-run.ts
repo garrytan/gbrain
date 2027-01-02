@@ -27,6 +27,7 @@ import { ItemRun } from '../../core/item-failure.ts';
 import { buildPartialResult } from '../../core/sync-lock.ts';
 import type { createProgress } from '../../core/progress.ts';
 import type { SyncOpts, SyncResult } from '../sync.ts';
+import type { OwedFacts } from '../../core/facts/owed.ts';
 import type { LegacyHolds } from './holds.ts';
 import { resolveSyncCheckpointSeconds, resolveSyncMaxCheckpointFailures, resolveSyncYieldEvery } from './checkpoint.ts';
 
@@ -72,6 +73,8 @@ export interface SyncPlan {
   readonly scopeRel: (p: string) => string;
   readonly excluded: (p: string) => boolean;
   readonly syncScopeRelPath: string;
+  /** #13034: whether the page of a file (mode path, and its slug where known) is database-only by gbrain.yml. */
+  readonly dbOnly: (path: string, slug?: string) => boolean | 'unknown';
   readonly isSelectedForRun: (path: string, options?: SyncOptionsForFilter) => boolean;
   readonly syncOpts: { strategy: SyncOpts['strategy']; includeHidden: SyncOpts['includeHidden']; metafilePage: (path: string) => boolean };
   /** GBRA-150: the run's `sync.metafile_pages`, recorded with the bookmark so a mode the source has not applied backfills once. */
@@ -84,6 +87,8 @@ export interface SyncPlan {
   readonly gitlinks: string[];
   /** GBRA-217: the pass's reason-trailer scan (null when it imports nothing); set after preflight, read by the import and rename drains. */
   readonly reasons?: import('../../core/reason-trailers.ts').SyncReasonScan | null;
+  /** #12483: files imported uncommitted, and those discarded since that this run imports again (null for a company source). */
+  readonly uncommitted: import('./uncommitted-imports.ts').UncommittedImports | null;
   /** #12104: working-tree paths whose absence could not be verified (EACCES/EIO); keeps sync state from advancing. */
   readonly workingTreeUncheckable?: ReadonlyArray<import('./uncheckable.ts').UncheckablePath>;
   /** #13056: canonical-DB chunker-upgrade re-chunk results carried into incremental finalization when incremental work also ran. */
@@ -107,6 +112,8 @@ export interface SyncRun {
   /** Pages the un-syncable-modified sweep soft-deleted before the checkpoint opened (#4786). */
   readonly swept: number;
   readonly pagesAffected: string[];
+  /** #13122: records each page as owed its facts while it is stored; null when this sync offers none. */
+  owed: OwedFacts | null;
   /** #12922: slugs skipped via unchanged content_hash; re-extracted on recovery if still stale. */
   readonly unchangedSlugs: string[];
   /** #1284: slugs deleted this run; never handed to auto-embed. */
@@ -176,6 +183,7 @@ export function createSyncRun(
     yieldEvery: resolveSyncYieldEvery(),
     swept: init.swept,
     pagesAffected: [],
+    owed: null,
     unchangedSlugs: [],
     deletedSlugs: new Set<string>(),
     succeededPaths: [],

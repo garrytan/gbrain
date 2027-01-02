@@ -472,7 +472,7 @@ describe('a delivery date header stays first (search.evidence_date_header)', () 
 
 describe('#8042: what is quoted, and the page body fence round trip', () => {
   test('every chat page type and only those; conversation-extracted facts only', () => {
-    for (const type of ['conversation', 'meeting', 'slack', 'slack-dm-day', 'slack-thread', 'email', 'email-digest', 'imessage', 'imessage-daily', 'transcript', 'chat']) expect(isQuotedPageType(type)).toBe(true);
+    for (const type of ['conversation', 'meeting', 'slack', 'slack-dm-day', 'slack-thread', 'email', 'email-digest', 'imessage', 'imessage-daily', 'whatsapp', 'signal', 'transcript', 'chat']) expect(isQuotedPageType(type)).toBe(true);
     for (const type of ['note', 'person', 'company', 'concept', '', null, undefined]) expect(isQuotedPageType(type)).toBe(false);
     expect(isQuotedFactSource('cli:extract-conversation-facts')).toBe(true);
     for (const source of ['mcp:remember', 'mcp:extract_facts', 'cli:think', null]) expect(isQuotedFactSource(source)).toBe(false);

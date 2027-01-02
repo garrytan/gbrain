@@ -33,17 +33,18 @@ export interface OrTokenShare { token: string; lexemes: number; share: number | 
 /**
  * Per-token statistics over `content_chunks.search_vector`, in token order,
  * plus the table's row estimate and whether the column has element
- * statistics at all. `$1` is the token array.
+ * statistics at all. `$1` is the token array. The facts document is an index
+ * expression, so its statistics are the index's (one column, `expr`).
  */
-export function orTokenSharesSql(ftsLang: string, table: 'content_chunks' | 'chunk_fts' = 'content_chunks'): string {
+export function orTokenSharesSql(ftsLang: string, table: 'content_chunks' | 'chunk_fts' | 'idx_facts_fts' = 'content_chunks'): string {
   return `WITH s AS (
       SELECT most_common_elems::text::text[] AS elems, most_common_elem_freqs AS freqs
-      FROM pg_stats WHERE schemaname = current_schema() AND tablename = '${table}' AND attname = 'search_vector'
+      FROM pg_stats WHERE schemaname = current_schema() AND tablename = '${table}' AND attname = '${table === 'idx_facts_fts' ? 'expr' : 'search_vector'}'
     )
     SELECT u.token,
       (SELECT count(*) FROM unnest(to_tsvector('${ftsLang}', u.token)))::int AS lexemes,
       (SELECT max(s.freqs[array_position(s.elems, l.lexeme)]) FROM s, unnest(to_tsvector('${ftsLang}', u.token)) AS l) AS share,
-      (SELECT reltuples FROM pg_class WHERE oid = '${table}'::regclass)::float8 AS rows,
+      (SELECT reltuples FROM pg_class WHERE oid = to_regclass('${table}'))::float8 AS rows,
       EXISTS (SELECT 1 FROM s WHERE s.freqs IS NOT NULL) AS analyzed
     FROM unnest($1::text[]) WITH ORDINALITY AS u(token, ord)
     ORDER BY u.ord`;
@@ -90,10 +91,23 @@ export async function readOrTokenShares(
   return [];
 }
 
+/**
+ * #14993: a question's words split for the facts keyword arm: `rarer` choose the facts, `common` ones only where a fact
+ * holds two of them. Null when every word may choose (all of them fit within `cap`, or there are no statistics).
+ */
+export async function splitFactWords(read: (sql: string, params: unknown[]) => Promise<OrTokenShareRow[]>, words: string[], ftsLang: string, cap = OR_FALLBACK_MATCH_CAP): Promise<{ rarer: string[]; common: string[] } | null> {
+  if (words.length < 2) return null;
+  const rows = await read(orTokenSharesSql(ftsLang, 'idx_facts_fts'), [words]).catch(() => [] as OrTokenShareRow[]);
+  const rarer = rows[0]?.analyzed ? narrowOrFallbackTokens(rows.map(tokenShare), Number(rows[0].rows), cap) : null;
+  return rarer && { rarer, common: rows.filter(r => Number(r.lexemes) > 0 && !rarer.includes(r.token)).map(r => r.token) };
+}
+
+const tokenShare = (r: OrTokenShareRow): OrTokenShare => ({ token: r.token, lexemes: Number(r.lexemes), share: r.share === null ? null : Number(r.share) });
+
 /** The websearch text an OR retry should match, or null to match the full OR query (no statistics: every term). */
 export function narrowedOrFallbackText(shares: OrTokenShareRow[]): string | null {
   if (!shares.length) return null;
-  const kept = narrowOrFallbackTokens(shares.map(r => ({ token: r.token, lexemes: Number(r.lexemes), share: r.share === null ? null : Number(r.share) })), Number(shares[0]!.rows));
+  const kept = narrowOrFallbackTokens(shares.map(tokenShare), Number(shares[0]!.rows));
   return kept ? kept.join(' OR ') : null;
 }
 

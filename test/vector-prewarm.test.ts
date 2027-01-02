@@ -10,7 +10,7 @@ import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { PREWARM_SHARED_BUFFERS_SHARE, prewarmFits, runVectorPrewarm } from '../src/core/vector-prewarm.ts';
+import { PREWARM_SHARED_BUFFERS_SHARE, prewarmFits, readVectorPrewarmPlan, runVectorPrewarm } from '../src/core/vector-prewarm.ts';
 import { mergeServeVectorPrewarm } from '../src/core/published-config.ts';
 import { renderCliError } from '../src/core/agent-output.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -99,6 +99,19 @@ describe('prewarm fit check', () => {
     const r = await runVectorPrewarm(f.engine, { dryRun: true });
     expect(r).toMatchObject({ dry_run: true, fits: true, loaded: [], extension_version: null, effective_cache_size_bytes: 24 * GB });
     expect(prewarmCalls(f)).toEqual([]);
+  });
+
+  test('the small sign-bit index is left alone while its switch is off', async () => {
+    const bits = 'CREATE INDEX idx_chunks_embedding_bits ON public.content_chunks USING hnsw (((binary_quantize(embedding))::bit(1024)) bit_hamming_ops)';
+    const plan = async (setting: string | null) => {
+      const f = fake({ indexes: [['idx_chunks_embedding', 3 * GB], ['idx_chunks_embedding_bits', GB / 2]], sharedBuffers: 8 * GB });
+      const read = f.engine.executeRaw.bind(f.engine);
+      f.engine.executeRaw = (async (sql: string, params?: unknown[]) => (await read<Record<string, unknown>>(sql, params)).map(row => 'shared_buffers' in row
+        ? { ...row, bits_setting: setting } : { ...row, def: row.index === 'idx_chunks_embedding_bits' ? bits : undefined })) as never;
+      return (await readVectorPrewarmPlan(f.engine)).indexes.map(i => i.index);
+    };
+    expect(await plan(null)).toEqual(['idx_chunks_embedding', 'idx_chunks_embedding_bits']);
+    expect(await plan('false')).toEqual(['idx_chunks_embedding']);
   });
 
   test('PGLite is refused without a statement', async () => {

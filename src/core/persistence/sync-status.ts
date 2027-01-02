@@ -254,7 +254,7 @@ export interface SyncStatus {
   landing_read: SyncStatusRead;
 }
 export type SyncStatusState = 'synced' | 'resumable' | 'blocked';
-type RefreshProbeRow = { id: string; worktree_id: string; state: import('./worktree-refresh-schema.ts').WorktreeRefreshState; source_ids: string[]; outcome: Record<string, unknown>; old_head: string; target_head: string; barrier_sequence: string | number | null; updated_at: string; owner_host_id: string | null };
+type RefreshProbeRow = { id: string; worktree_id: string; state: import('./worktree-refresh-schema.ts').WorktreeRefreshState; source_ids: string[]; outcome: Record<string, unknown>; old_head: string; target_head: string; barrier_sequence: string | number | null; created_at: string; updated_at: string; owner_host_id: string | null };
 /** Why the source is in its state; one closed list. */
 export const SYNC_STATUS_REASONS = ['nothing_pending', 'held_by_design', 'held_needs_human', 'cursor_unfinished', 'live_job', 'last_error', 'holds_actionable', 'recovery_pending', 'request_pending',
   'status_unknown', 'needs_human', 'head_blocked', 'recovery_blocked',
@@ -379,7 +379,7 @@ export async function readSyncStatus(engine: BrainEngine, sourceId: string, opts
       (SELECT r.request_id::text FROM persistence_effects e JOIN persistence_requests r ON r.id=e.request_id WHERE e.kind='git' AND e.state='failed' AND NOT (e.data ? 'settled')
         AND e.request_id IN (SELECT id::uuid FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(p.completed_keys->0->'obligations'->'converged'->'writeback')='array'
           THEN p.completed_keys->0->'obligations'->'converged'->'writeback' ELSE '[]'::jsonb END) AS w(id)) ORDER BY e.id LIMIT 1) AS writeback_failed,
-      (SELECT row_to_json(f) FROM (SELECT r.id,r.worktree_id,r.state,r.source_ids,r.outcome,r.old_head,r.target_head,r.barrier_sequence,r.updated_at,w.owner_host_id FROM persistence_worktree_refreshes r
+      (SELECT row_to_json(f) FROM (SELECT r.id,r.worktree_id,r.state,r.source_ids,r.outcome,r.old_head,r.target_head,r.barrier_sequence,r.created_at,r.updated_at,w.owner_host_id FROM persistence_worktree_refreshes r
         LEFT JOIN persistence_worktrees w ON w.id=r.worktree_id WHERE s.id=ANY(r.source_ids) AND r.state IN ${ACTIVE_REFRESH_STATES_SQL} LIMIT 1) f) AS refresh,
       (SELECT ir.completed_keys FROM op_checkpoints ir WHERE ir.op='${APPLE_CONTACTS_REVIEW_OP}' AND ir.fingerprint=s.id) AS identity_reviews,
       (SELECT hd.completed_keys FROM op_checkpoints hd WHERE hd.op='${APPLE_CONTACTS_PENDING_DELETES_OP}' AND hd.fingerprint=s.id) AS held_deletes, s.config FROM sources s
@@ -391,15 +391,16 @@ export async function readSyncStatus(engine: BrainEngine, sourceId: string, opts
   const failures = (await readManagedSyncFailures(engine, [sourceId])).filter(failure => failure.code !== 'sync_incomplete');
   const selected = await cursorHeader(engine, sourceId, source.incarnation, failures[0]?.cursor_key ?? null);
   const header = selected?.header ?? null;
+  // Counted by completion time through persistence_requests_compactable, which leaves out requests that still hold a recovery record: those few are counted apart. A compacted one has no intent left to match.
+  const recentSync = `WHERE source_id=$1 AND state='committed' AND NOT compacted AND intent->>'kind' IN ('managed_sync_import','managed_sync_delete') AND completed_at > now() - interval '10 minutes'`;
   // #7010: the push-hold probe rides this statement, so a source with no held Git effect costs no extra round trip (GBRA-161 PR 2: so does the fence-hold probe).
-  const [committed] = await engine.executeRaw<{ n: number | string; git_push_held: boolean; fence_held: boolean; last_committed_at: Date | string | null }>(`SELECT count(*) AS n, EXISTS (SELECT 1 FROM persistence_effects e
+  const [committed] = await engine.executeRaw<{ n: number | string; git_push_held: boolean; fence_held: boolean; last_committed_at: Date | string | null }>(`SELECT (SELECT COUNT(*) FROM persistence_requests ${recentSync} AND recovery IS NULL) + (SELECT COUNT(*) FROM persistence_requests ${recentSync} AND recovery IS NOT NULL) AS n,
+      EXISTS (SELECT 1 FROM persistence_effects e
       WHERE e.source_id=$1 AND e.kind='git' AND e.state IN ('queued','running','failed') AND e.error_code IN ('targets_parked', ${GIT_PUSH_CODES.map(code => `'${code}'`).join(',')})
         AND NOT (e.data ? 'settled')) AS git_push_held,
       EXISTS (SELECT 1 FROM derived_generations g WHERE g.source_id=$1 AND g.kind IN ('fact_fence','take_fence') AND g.state='held') AS fence_held,
-      (SELECT max(r.completed_at) FROM persistence_source_bindings b JOIN persistence_requests r ON r.worktree_id=b.worktree_id AND r.source_incarnation=b.source_incarnation
-        WHERE b.source_id=$1 AND r.state='committed' AND COALESCE(r.intent->>'kind','') LIKE 'managed_sync_%') AS last_committed_at
-    FROM persistence_requests WHERE source_id=$1 AND state='committed'
-    AND intent->>'kind' IN ('managed_sync_import','managed_sync_delete') AND completed_at > now() - interval '10 minutes'`, [sourceId]);
+      (SELECT r.completed_at FROM persistence_source_bindings b CROSS JOIN LATERAL (SELECT q.completed_at FROM persistence_requests q WHERE q.worktree_id=b.worktree_id AND q.source_incarnation=b.source_incarnation
+        AND q.state='committed' AND COALESCE(q.intent->>'kind','') LIKE 'managed_sync_%' ORDER BY q.completed_at DESC LIMIT 1) r WHERE b.source_id=$1) AS last_committed_at`, [sourceId]);
   const records = await observeDirtyEditors(engine, sourceId, source.incarnation,
     ((await readGitSourceHolds(engine, { sourceIds: [sourceId] }))[0]?.holds ?? []).filter(hold => hold.incarnation === source.incarnation));
   const auto = await fenceAutoRepairFor(engine, records);
@@ -431,8 +432,8 @@ export async function readSyncStatus(engine: BrainEngine, sourceId: string, opts
   if (failure && lastError) {
     const [seen] = await engine.executeRaw<{ failure_at: Date | string | null; committed_at: Date | string | null; admitted_at: Date | string | null; now_at: Date | string }>(`SELECT now() AS now_at,
       (SELECT f.updated_at FROM op_checkpoints f WHERE f.op='managed-sync-failure' AND f.fingerprint=$2) AS failure_at,
-      (SELECT max(r.completed_at) FROM persistence_source_bindings b JOIN persistence_requests r ON r.worktree_id=b.worktree_id AND r.source_incarnation=b.source_incarnation
-        WHERE b.source_id=$1 AND r.state='committed' AND COALESCE(r.intent->>'kind','') LIKE 'managed_sync_%') AS committed_at,
+      (SELECT r.completed_at FROM persistence_source_bindings b CROSS JOIN LATERAL (SELECT q.completed_at FROM persistence_requests q WHERE q.worktree_id=b.worktree_id AND q.source_incarnation=b.source_incarnation
+        AND q.state='committed' AND COALESCE(q.intent->>'kind','') LIKE 'managed_sync_%' ORDER BY q.completed_at DESC LIMIT 1) r WHERE b.source_id=$1) AS committed_at,
       (SELECT max(r.created_at) FROM persistence_source_bindings b JOIN persistence_requests r ON r.worktree_id=b.worktree_id AND r.source_incarnation=b.source_incarnation
         WHERE b.source_id=$1 AND r.state<>'committed' AND r.intent->>'kind' IN ('managed_sync_import','managed_sync_delete')) AS admitted_at`, [sourceId, failure.cursor_key]);
     // #7243: the newest pass (its row rides the source read) is evidence too: it pinned, and it read the level unless it stopped before.
@@ -479,6 +480,8 @@ export async function readSyncStatus(engine: BrainEngine, sourceId: string, opts
     ...await (await import('./worktree-refresh.ts')).refreshHolderReport(engine, refreshRow) } : null;
   // An orphaned or recovery_required refresh wedges the worktree, so its fix leads; one whose holder this host cannot probe is only the last fallback.
   const refreshFix = worktreeRefresh?.liveness === 'orphaned' || worktreeRefresh?.state === 'recovery_required' ? worktreeRefresh.fix : null;
+  // GBRA-2454: saves run beside a refresh's import and a refused one is told to read this status, so what it still has to import is pending here.
+  const importing = worktreeRefresh?.liveness === 'live' && worktreeRefresh.state === 'syncing';
   // #6643: a knock-on or a superseded run is not a failure of its page: the resume re-freezes the entry.
   const selfHealing = liveError?.detail === 'knock_on' || liveError?.detail === 'run_replaced';
   const actionable = holds.filter(hold => !hold.needs_human && hold.safe_actions[0] !== 'none');
@@ -486,6 +489,8 @@ export async function readSyncStatus(engine: BrainEngine, sourceId: string, opts
   // #6706: a live sync job already drains this cursor; the agent watches it instead of starting a second drainer beside it.
   const holderJob = holder?.kind === 'job' && holder.id && /^\d+$/.test(holder.id) ? Number(holder.id) : null;
   const liveJob = unfinished && !human ? holderJob ?? await (await import('./sync-movement.ts')).liveSyncJob(engine, sourceId, lease === undefined ? undefined : holder) : null;
+  const refreshImports: Action = { argv: verify.argv, consent: [], actor: 'agent', requires_exclusive: false, verify,
+    why: `Refresh ${worktreeRefresh?.refresh_id} is importing the commits this source waits for; start no sync beside it. Read this status again after a short wait, until it says synced.` };
   const next: Action | null = liveJob !== null
     ? { argv: ['gbrain', 'jobs', 'get', String(liveJob), '--json'], consent: [], actor: 'agent', requires_exclusive: false, verify,
       why: `Sync job #${liveJob} is draining this cursor (${header!.index}/${header!.total}); it resumes the frozen manifest on its own, so watch it rather than running a second sync beside it.` }
@@ -499,6 +504,7 @@ export async function readSyncStatus(engine: BrainEngine, sourceId: string, opts
           + `${repairable ? `, repairs the ${repairable} content hold(s) the content-repair lane clears (hash-bound repairs under the fences.repair caps, one receipt per file, then the re-screen)` : ''}`
           + ' and names the sync to run; it refuses the rest by name and drops nothing.' }
       : retired ? { ...repairPreview, verify }
+      : importing && unfinished && !liveError ? refreshImports
       : unfinished || liveError
         ? { argv: ['gbrain', 'sync', ...resume], consent: [], actor: 'agent', requires_exclusive: false, verify,
           why: liveError && selfHealing ? `The last run stopped on a page that only waited on another page of the same sync (${liveError.detail}); the same sync re-freezes it under a fresh request${liveError.root_cause?.request_id ? `, and request ${liveError.root_cause.request_id} is what it waited on` : ''}.`
@@ -518,8 +524,8 @@ export async function readSyncStatus(engine: BrainEngine, sourceId: string, opts
   const settled = statusState({ human: !!(liveError?.needs_human), heldForHuman: holds.some(hold => hold.needs_human), oldest, recovery, liveJob: liveJob !== null, unfinished, lastError: !!liveError, actionable: actionable.length > 0, holds: holds.length > 0, pass: passState });
   // GST-2515: a source with nothing else pending is not synced while its checkout has commits past the last synced commit.
   // A scoped convergence keeps last_commit by design, a hold that needs a person keeps its own reason, a writeback still
-  // integrating is the source's own commit, and an open worktree refresh or fence hold names its own next step.
-  const waiting = (settled[1] === 'nothing_pending' || settled[1] === 'held_by_design') && !gitPushHolds.length && !fenceHolds.length && !worktreeRefresh && source.last_commit
+  // integrating is the source's own commit, and an open worktree refresh (but one that is importing) or fence hold names its own next step.
+  const waiting = (settled[1] === 'nothing_pending' || settled[1] === 'held_by_design') && !gitPushHolds.length && !fenceHolds.length && (!worktreeRefresh || importing) && source.last_commit
     ? await commitsPastLastSync(engine, sourceId, source.last_commit) : null;
   const [state, stateReason]: [SyncStatusState, SyncStatusReason] = waiting ? ['resumable', 'commits_waiting'] : settled;
   const admission = await syncAdmissionStatus(engine, sourceId, source.incarnation,
@@ -541,6 +547,7 @@ export async function readSyncStatus(engine: BrainEngine, sourceId: string, opts
     resume_argv: resume, ...blockers, cursors: detail ? await liveCursors(engine, sourceId, source.incarnation, selected?.key ?? null, failures) : [],
     terminal_failures: terminal, connector_last_error: connectorLastError, git_push_holds: gitPushHolds, fence_holds: fenceHolds, worktree_refresh: worktreeRefresh, next: (passLeads && passNext ? passNext : next) ?? recovery_next ?? passNext ?? (stateReason === 'request_pending' && oldest.status === 'ok' && oldest.request ? { argv: ['gbrain', 'sync', ...resume], consent: [], actor: 'agent', requires_exclusive: false, verify,
       why: `Write request ${oldest.request.request_id} of this source is still ${oldest.request.state}${oldest.request.step ? ` (step ${oldest.request.step})` : ''}; a running owner finishes it on its own, and the next sync of this source drains it.` } satisfies Action
+      : stateReason === 'commits_waiting' && importing ? refreshImports
       : stateReason === 'commits_waiting' ? { argv: ['gbrain', 'sync', ...resume], consent: [], actor: 'agent', requires_exclusive: false, verify,
       why: `The checkout's HEAD is ${waiting} commit(s) past the last synced commit ${source.last_commit?.slice(0, 12)}; this sync imports them.` } satisfies Action
       : stateReason === 'status_unknown' ? { argv: ['gbrain', 'sync', 'status', '--source', sourceId, '--json'], consent: [], actor: 'agent', requires_exclusive: false, verify,
@@ -649,7 +656,7 @@ async function checkpointBlockers(engine: BrainEngine, header: CursorHeader | nu
   if (!header || header.done || intent?.kind !== 'managed_sync_checkpoint' || !header.binding?.worktree_id) return { checkpoint_blockers: [] };
   const rows = await listIncompleteSyncReceipts(engine, header.binding.worktree_id, header.runId, intent.supersededRequests ?? [], intent.settled ?? null);
   const knockOns = new Set(rows.length ? (await engine.executeRaw<{ id: string }>(`SELECT id::text AS id FROM persistence_requests r
-    WHERE r.id::text = ANY($1::text[]) AND ${syncKnockOnSql('r')}`, [rows.map(row => row.internal_id)])).map(row => row.id) : []);
+    WHERE r.id = ANY($1::text[]::uuid[]) AND ${syncKnockOnSql('r')}`, [rows.map(row => row.internal_id)])).map(row => row.id) : []);
   return { checkpoint_blockers: rows.map(({ internal_id, ...row }) => ({ ...row, recovery: row.recovery === true, knock_on: knockOns.has(internal_id) })) };
 }
 

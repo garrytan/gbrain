@@ -34,6 +34,8 @@
  * sees the constraint.
  */
 
+import { replaceFile } from '../replace-file.ts';
+import { sha256 } from '../persistence/digest.ts';
 import { execFileSync } from '../spawn.ts';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, appendFileSync, rmSync } from 'node:fs';
 import { dirname, relative } from 'node:path';
@@ -53,6 +55,7 @@ import { fenceRewriteWarnings } from '../fence-shared.ts';
 import { clearFenceHold, FACT_FENCE_KIND, fenceOwnerKey, readFenceBlocks } from '../generations/fence.ts';
 import { addFactRow, factsTableHoldsText } from './fence-in-place.ts';
 import { withHeldFactsFence } from './unfenced-facts.ts';
+import { claimOriginOf } from './claim-origin.ts';
 import { unparsedFenceRefusal } from '../fence-repair/refusal.ts';
 import type { OperationError } from '../ops/contract.ts';
 import { extractFactsFromFenceText, pageFactDate } from './extract-from-fence.ts';
@@ -72,6 +75,7 @@ import { bodyUnread } from '../page-body/page-shape.ts';
 import { bestEffortStoredBodyMirror, fileBodyMatchesStored, fileDatabaseDriftToken, mirrorFileBody, readStoredBody } from './file-body-guard.ts';
 import { isConnectorPage } from './connector-pages.ts';
 import { relativeEscapesRoot } from '../path-confine.ts';
+import { lossyRewriteRefusal } from '../lossy-rewrite.ts';
 
 /** Resolved source binding for the entity page. */
 export interface FenceTarget {
@@ -617,6 +621,7 @@ export async function writeFactsToFence(
           source:      f.source,
           context:     f.context ?? undefined,
           ...(f.attributedTo ? { attributedTo: f.attributedTo } : {}),
+          origin: claimOriginOf(derivation?.trust.tier ?? 'unknown', derivation?.trust.origin?.content_origin),
         };
         body = addsBesideText(target) ? addFactRow(body, row, { slug: target.slug }) : upsertFactRow(body, row, { slug: target.slug }).body;
         assignedRowNums.push(row.rowNum);
@@ -632,6 +637,7 @@ export async function writeFactsToFence(
 
       // 3. Atomic write: .tmp first, then parse-validate, then rename.
       assertSourceFilesystemActive();
+      if (lossyRewriteRefusal(filePath, body)) return drift('before');
       writeFileSync(tmpPath, body, 'utf-8');
 
       // 4. Parse-before-rename: re-read the .tmp content and verify the
@@ -737,7 +743,7 @@ async function commitFenceWriteTransaction(
     if (clearHold && mirrored) await clearFenceHold(tx, { kind: FACT_FENCE_KIND, sourceId: target.sourceId, ownerKey: fenceOwnerKey(target.slug) });
     if (!unchanged()) throw new FenceFileChanged();
     assertSourceFilesystemActive();
-    renameSync(tmpPath, filePath);
+    replaceFile(filePath, tmpPath, fileBefore === null ? null : sha256(fileBefore));
     return inserted;
   }).catch(err => {
     if (err instanceof FenceFileChanged) return null;

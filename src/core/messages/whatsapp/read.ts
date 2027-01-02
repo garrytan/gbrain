@@ -2,6 +2,8 @@
  * Turns what WhatsApp sent into messages. Everything a person sent becomes one: a kind this doesn't know is saved as a
  * line that says so, never skipped. Only WhatsApp's own housekeeping (keys, settings, receipts) gives no message.
  */
+import { nameWithTail } from '../page.ts';
+import { HISTORY_UNREAD } from '../queue.ts';
 import type { ChatMessage } from '../types.ts';
 
 export interface MessageKey { remoteJid?: string | null; remoteJidAlt?: string | null; fromMe?: boolean | null; id?: string | null; participant?: string | null; participantAlt?: string | null }
@@ -28,6 +30,10 @@ export interface Directory {
   known(id: string): Promise<string> | string;
   /** The name of a chat or a person, as saved by the owner, else as they call themselves. */
   name(id: string): string | null;
+  /** Whether the owner saved that name himself. */
+  isSaved(id: string): boolean;
+  /** The other IDs of a chat or a person. */
+  others(id: string): string[];
   rename(id: string, name: string, savedByOwner: boolean): void;
   /** When a message that is already here was sent. */
   sentAt(key: string): string | null;
@@ -99,7 +105,10 @@ export function contentOf(raw: Record<string, any> | null | undefined, baileys: 
     case 'pollCreationMessageV2':
     case 'pollCreationMessageV3': return { text: words([`Poll: ${body.name ?? ''}`, ...(body.options ?? []).map((o: any) => `- ${o.optionName}`)]), attachments: [] };
     case 'pollUpdateMessage': return { text: 'voted in a poll', attachments: [] };
-    case 'eventMessage': return { text: words([`Event: ${body.name ?? ''}`, body.description, body.location?.name]), attachments: [] };
+    case 'eventMessage': {
+      const [starts, ends] = [body.startTime, body.endTime].map(at => { const seconds = baileys.toNumber(at); return seconds > 0 ? `${new Date(seconds * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC` : null; });
+      return { text: words([`${body.isCanceled ? 'Cancelled event' : 'Event'}: ${body.name ?? ''}`, starts && `When: ${starts}${ends ? ` to ${ends}` : ''}`, body.description, body.location?.name, body.joinLink]), attachments: [] };
+    }
     case 'groupInviteMessage': return { text: words([`Invitation to the group ${body.groupName ?? ''}`, body.caption]), attachments: [] };
     case 'buttonsResponseMessage': return { text: words([body.selectedDisplayText]), attachments: [] };
     case 'listResponseMessage': return { text: words([body.title, body.description]), attachments: [] };
@@ -118,6 +127,23 @@ const iso = (seconds: number, fallback: number): string => new Date(seconds > 0 
 
 /** The key a message has in the queue: the same however WhatsApp names the chat and the sender. */
 const queueKey = (chat: string, sender: string | null, id: string): string => JSON.stringify([chat, sender, id]);
+/** The keys it has if it came while the chat or the sender was only known by another ID. */
+function otherKeys(chat: string, sender: string | null, id: string, directory: Directory): string[] {
+  if (chat === sender) return directory.others(chat).map(other => queueKey(other, other, id));
+  const senders = sender ? [sender, ...directory.others(sender)] : [null];
+  return [chat, ...directory.others(chat)].flatMap(c => senders.map(s => queueKey(c, s, id))).slice(1);
+}
+
+/** The message a reply or a reaction is about. `mine`: whether the owner wrote it, where WhatsApp says so. */
+function answeredBy(content: Record<string, any> | null | undefined): { id: string; author: string | null; mine?: boolean } | null {
+  const reacted = content?.reactionMessage?.key;
+  if (reacted?.id) return { id: reacted.id, author: reacted.participant ?? null, ...(reacted.fromMe ? { mine: true } : {}) };
+  for (const part of Object.values(content ?? {})) {
+    const { stanzaId, participant } = (part as { contextInfo?: { stanzaId?: string; participant?: string } } | null)?.contextInfo ?? {};
+    if (stanzaId && participant) return { id: stanzaId, author: participant };
+  }
+  return null;
+}
 
 /** Learns from a message that a hidden ID and a phone number are one person. */
 export function samePeople(id: string, alt: string, directory: Directory): void {
@@ -125,7 +151,7 @@ export function samePeople(id: string, alt: string, directory: Directory): void 
   else if (isPhone(id) && isLid(alt)) directory.same(alt, id);
 }
 
-export async function toMessages(wire: WireMessage, directory: Directory, baileys: BaileysRead, receivedAt: number): Promise<ChatMessage[]> {
+export async function toMessages(wire: WireMessage, directory: Directory, baileys: BaileysRead, receivedAt: number, me: readonly string[] = []): Promise<ChatMessage[]> {
   const { key } = wire;
   const normal = (id: string | null | undefined) => (id ? baileys.jidNormalizedUser(id) : '');
   let chat = normal(key.remoteJid);
@@ -142,8 +168,10 @@ export async function toMessages(wire: WireMessage, directory: Directory, bailey
   const sender = own ? null : many ? (participant ? await directory.known(participant) : null) : chatId;
   if (!own && sender && wire.pushName) directory.rename(sender, wire.pushName, false);
   const senderName = sender ? directory.name(sender) : null;
-  const base = { chat: chatId, chatName: directory.name(chatId), group, sentAt: iso(baileys.toNumber(wire.messageTimestamp), receivedAt), direction: own ? 'out' as const : 'in' as const, sender, senderName };
-  const message = (over: Partial<ChatMessage>): ChatMessage => ({ ...base, key: queueKey(chatId, sender, key.id!), text: null, attachments: [], ...over });
+  const senderSaved = !!sender && directory.isSaved(sender);
+  const title = directory.name(chatId);
+  const base = { chat: chatId, chatName: title && !many && !directory.isSaved(chatId) ? nameWithTail(title, chatId) : title, group, sentAt: iso(baileys.toNumber(wire.messageTimestamp), receivedAt), direction: own ? 'out' as const : 'in' as const, sender, senderName, senderSaved };
+  const message = (over: Partial<ChatMessage>): ChatMessage => ({ ...base, key: queueKey(chatId, sender, key.id!), otherKeys: otherKeys(chatId, sender, key.id!, directory), text: null, attachments: [], ...over });
 
   const housekeeping = baileys.normalizeMessageContent(wire.message)?.protocolMessage;
   if (housekeeping) {
@@ -153,13 +181,21 @@ export async function toMessages(wire: WireMessage, directory: Directory, bailey
     if (!housekeeping.key?.id) return [];
     // Whoever wrote the first message is named only when an admin deletes somebody else's.
     const target = housekeeping.key.participant && group ? await directory.known(normal(housekeeping.key.participant)) : sender;
-    const sentAt = directory.sentAt(queueKey(chatId, target, housekeeping.key.id)) ?? directory.sentAt(queueKey(chatId, null, housekeeping.key.id));
+    const sentAt = [target, null].flatMap(who => [queueKey(chatId, who, housekeeping.key.id), ...otherKeys(chatId, who, housekeeping.key.id, directory)])
+      .reduce<string | null>((found, known) => found ?? directory.sentAt(known), null);
     if (type === REVOKE) return [message({ change: { kind: 'deleted', sentAt } })];
     const edited = contentOf(housekeeping.editedMessage, baileys);
     return [message({ text: edited?.text ?? null, attachments: edited?.attachments ?? ['a change GBrain could not read'], change: { kind: 'edited', sentAt } })];
   }
   const content = contentOf(wire.message, baileys);
-  return content ? [message(content)] : [];
+  if (!content) return [];
+  const answered = answeredBy(baileys.normalizeMessageContent(wire.message));
+  if (!answered) return [message(content)];
+  const author = normal(answered.author);
+  const mine = answered.mine ?? (!!author && me.some(id => normal(id) === author));
+  const by = mine ? null : many ? author && await directory.known(author) : chatId;
+  const keys = [...(by ? [by] : []), null].flatMap(who => [queueKey(chatId, who, answered.id), ...otherKeys(chatId, who, answered.id, directory)]);
+  return [message({ ...content, ...(mine || by ? { answers: { keys, by: by ? { sender: by, senderName: directory.name(by), senderSaved: directory.isSaved(by) } : null } } : {}) })];
 }
 
 /** What is kept of an arrival beside its text: the stanza it came in, or what Baileys read of it. `me` is the owner as he was then. */
@@ -179,16 +215,23 @@ export async function readArrival(arrival: { raw: string; plain: Uint8Array | nu
   // Only the owner's own phone may hand over the history or a message again.
   const own = fullMessage.key.fromMe ? baileys.normalizeMessageContent(fullMessage.message)?.protocolMessage : undefined;
   if (own?.historySyncNotification) {
-    const history = await baileys.downloadAndProcessHistorySyncNotification(own.historySyncNotification, downloads);
+    const history = await baileys.downloadAndProcessHistorySyncNotification(own.historySyncNotification, downloads).catch((error: unknown) => {
+      // Only the server's name: the rest of the address opens the file.
+      const reason = (error instanceof Error ? error.message : String(error)).replace(/https?:\/\/([^\s/]+)\S*/g, '$1');
+      throw new Error(`${HISTORY_UNREAD} (${reason}).`);
+    });
     for (const { lid: hidden, pn } of history.lidPnMappings) directory.same(baileys.jidNormalizedUser(hidden), baileys.jidNormalizedUser(pn));
     for (const contact of history.contacts) {
       const name = contact.name ?? contact.notify;
       if (contact.id && name) directory.rename(baileys.jidNormalizedUser(contact.id), name, !!contact.name);
     }
-    return (await Promise.all(history.messages.map(async wire => {
+    const read = (await Promise.all(history.messages.map(async wire => {
       baileys.cleanMessage(wire, me.id, lid);
-      return toMessages(wire, directory, baileys, arrival.receivedAt);
+      return toMessages(wire, directory, baileys, arrival.receivedAt, [me.id, lid]);
     }))).flat();
+    // The newest comes first there, so messages of one second would be the wrong way round.
+    const back = read.reduce((n, { chat, sentAt }, at) => n + (read[at - 1]?.chat !== chat ? 0 : Math.sign(Date.parse(read[at - 1]!.sentAt) - Date.parse(sentAt))), 0);
+    return back > 0 ? read.reverse() : read;
   }
   const answers = own?.peerDataOperationRequestResponseMessage?.peerDataOperationResult as Array<{ placeholderMessageResendResponse?: { webMessageInfoBytes?: Uint8Array } }> | undefined;
   if (answers) {
@@ -197,9 +240,9 @@ export async function readArrival(arrival: { raw: string; plain: Uint8Array | nu
       if (!answer?.webMessageInfoBytes) continue;
       const wire = baileys.proto.WebMessageInfo.decode(answer.webMessageInfoBytes);
       baileys.cleanMessage(wire, me.id, lid);
-      found.push(...await toMessages(wire, directory, baileys, arrival.receivedAt));
+      found.push(...await toMessages(wire, directory, baileys, arrival.receivedAt, [me.id, lid]));
     }
     return found;
   }
-  return toMessages(fullMessage, directory, baileys, arrival.receivedAt);
+  return toMessages(fullMessage, directory, baileys, arrival.receivedAt, [me.id, lid]);
 }

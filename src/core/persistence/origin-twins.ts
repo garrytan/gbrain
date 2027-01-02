@@ -17,6 +17,7 @@ import { join } from 'node:path';
 import { resolveSlugForPath } from '../sync.ts';
 import { explicitIdVeto } from '../sync-rename-identity.ts';
 import type { BrainEngine } from '../engine.ts';
+import { slugLineageSql } from '../search/declared-origins.ts';
 import { privacyPartSql, privatePagesFilterFragment } from '../search/private-visibility.ts';
 
 /** The kill switch for the sync-time auto-resolve (default on), modelled on `sync.slug_conflicts.auto_remove`. */
@@ -54,7 +55,7 @@ export async function readOriginClaimants(engine: Pick<BrainEngine, 'executeRaw'
        CASE WHEN p.compiled_truth IS NULL THEN NULL ELSE md5(p.compiled_truth) || md5(COALESCE(p.timeline, '')) END AS body_hash,
        p.frontmatter->>'id' AS fm_id, p.trust_tier::text AS trust_tier, (${privatePagesFilterFragment('p')}) AS private,
        (p.page_readers IS NOT NULL OR p.folder_rule_ids IS NOT NULL OR NOT (${privacyPartSql('p')})
-         OR gbrain_access_origin_restricted(p.id, p.source_id, p.type, p.frontmatter)) AS guarded,
+         OR gbrain_access_origin_restricted(p.id, p.source_id, p.type, ${slugLineageSql('p')})) AS guarded,
        (EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id=p.source_id AND w.subject=p.slug)
          OR EXISTS (SELECT 1 FROM fact_purges f WHERE f.source_id=p.source_id AND f.subject=p.slug)) AS restricted
      FROM pages p WHERE p.source_id=$1 AND p.id=ANY($2::bigint[]) AND p.deleted_at IS NULL ORDER BY p.id`, [sourceId, [...ids]]);

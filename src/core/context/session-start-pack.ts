@@ -15,12 +15,14 @@
 import {
   CONTEXT_PACK_CLIENT_TIMEOUT_MS,
   IPC_UNAVAILABLE,
-  hookResolveSocketForConfig,
-  readIpcSecretForConfig,
+  hookIpcForConfig,
   requestContextPack,
   type ContextPackResponse,
   type IpcPathConfig,
 } from './resolve-ipc.ts';
+import { readCodexTomlTable } from '../bootstrap/codex-toml.ts';
+import { codexConfigPath } from '../bootstrap/host-specs.ts';
+import { CODEX_LAZY_START_KEY } from '../setup/codex.ts';
 import { claudeCodeSpawnsServe, codexSpawnsServe } from '../setup/local-receipts.ts';
 import type { FirstSessionOutcome, SessionStartSection } from './session-start-sections.ts';
 
@@ -33,17 +35,22 @@ const WRITE_MARGIN_MS = 100;
  * (source startup or resume; clear and compact run inside a process whose
  * serve is already up) and an installed `gbrain setup` receipt for that
  * harness says the process spawns a stdio serve (Claude Code: for this
- * directory). Codex starts its MCP servers alongside the hook too, and a
- * serve binds its socket only after its MCP handshake (src/mcp/server.ts), so
+ * directory), or this is the hook of a gbrain plugin (GBRAIN_HOOK_LANE=plugin),
+ * whose manifest starts the serve itself. Codex 0.180 and newer starts a server only at its first tool call unless
+ * CODEX_LAZY_START_KEY is false, so its plugin hook waits only then (setup writes that line itself). Codex then starts
+ * its MCP servers alongside the hook too, and a serve binds its socket only after its MCP handshake (src/mcp/server.ts), so
  * without the wait the hook's attempt and its one retry both land before the
  * bind. Fail-open: false.
  */
 export function sessionStartAwaitsServe(source: unknown, harness: string, cwd: string): boolean {
   if (source !== undefined && source !== 'startup' && source !== 'resume') return false;
   try {
+    if (process.env.GBRAIN_HOOK_LANE === 'plugin') {
+      return harness !== 'codex' || readCodexTomlTable(codexConfigPath(), ['features', CODEX_LAZY_START_KEY]) === false;
+    }
     if (harness === 'codex') return codexSpawnsServe();
     return harness === 'claude-code' && claudeCodeSpawnsServe(cwd);
-  } catch {
+  } catch { // silent-read-ok: an unreadable receipt or config means no wait; the pack is still asked for once
     return false;
   }
 }
@@ -56,6 +63,8 @@ export interface SessionStartPackResult {
   ipcUnavailable?: boolean;
   /** No serve was found: no socket, or no secret (no serve ever started). */
   noServe?: boolean;
+  /** With `noServe`: this machine's own brain, which no serve has served yet (not a thin client, which has nothing to ask). */
+  neverServed?: boolean;
   /** A serve answered without the protocol echo (an older serve). */
   stale?: boolean;
   /** The one retry of a transient failure ran (onboarding PR 2 d8). */
@@ -70,15 +79,15 @@ export interface SessionStartPackResult {
  */
 export async function requestSessionStartPack(
   cfg: IpcPathConfig | null,
-  opts: { sourceId?: string; sessionId: string; trigger: string; deadlineAt: number; awaitServe: boolean; sections?: string[]; harness?: string; retryOnce?: boolean; clientTimeoutMs?: number },
+  opts: { sourceId?: string; sessionId: string; trigger: string; deadlineAt: number; awaitServe: boolean; sections?: string[]; harness?: string; ownSession?: import('./own-session.ts').OwnSessionClaim; ownSessionUnsure?: true; retryOnce?: boolean; clientTimeoutMs?: number },
 ): Promise<SessionStartPackResult> {
   let retried = false;
   for (;;) {
-    const socket = await hookResolveSocketForConfig(cfg, opts.sourceId);
-    if (!socket) return { pack: null, serveNotReady: false, noServe: true };
+    const ipc = await hookIpcForConfig(cfg, opts.sourceId);
+    if (!ipc) return { pack: null, serveNotReady: false, noServe: true };
     const remaining = opts.deadlineAt - Date.now() - WRITE_MARGIN_MS;
     if (remaining <= WRITE_MARGIN_MS) return { pack: null, serveNotReady: opts.awaitServe };
-    const secret = readIpcSecretForConfig(cfg);
+    const { socket, secret } = ipc;
     const res = secret
       ? await requestContextPack(socket, {
         secret,
@@ -87,6 +96,8 @@ export async function requestSessionStartPack(
         trigger: opts.trigger,
         ...(opts.sections ? { sections: opts.sections } : {}),
         ...(opts.harness ? { harness: opts.harness } : {}),
+        ...(opts.ownSession ? { ownSession: opts.ownSession } : {}),
+        ...(opts.ownSessionUnsure ? { ownSessionUnsure: true as const } : {}),
       }, { timeoutMs: Math.min(opts.clientTimeoutMs ?? CONTEXT_PACK_CLIENT_TIMEOUT_MS, remaining) })
       : IPC_UNAVAILABLE;
     if (res !== IPC_UNAVAILABLE) {
@@ -95,7 +106,7 @@ export async function requestSessionStartPack(
     }
     // d8: one retry of a transient failure (the serve's socket and secret exist); a retried request reuses its session's reservation.
     if (!opts.awaitServe && secret && opts.retryOnce && !retried) { retried = true; continue; }
-    if (!opts.awaitServe) return { pack: null, serveNotReady: false, ...(secret ? { ipcUnavailable: true } : { noServe: true }), ...(retried ? { retried } : {}) };
+    if (!opts.awaitServe) return { pack: null, serveNotReady: false, ...(secret ? { ipcUnavailable: true } : { noServe: true, neverServed: true }), ...(retried ? { retried } : {}) };
     await new Promise((r) => setTimeout(r, POLL_MS));
   }
 }
@@ -114,8 +125,7 @@ export async function acknowledgeSessionStartSection(
 ): Promise<{ result: 'recorded' | 'refused' | 'unavailable'; reason?: string; retried: boolean }> {
   let retried = false;
   for (;;) {
-    const socket = await hookResolveSocketForConfig(cfg, opts.sourceId);
-    const secret = socket ? readIpcSecretForConfig(cfg) : null;
+    const { socket = null, secret = null } = await hookIpcForConfig(cfg, opts.sourceId) ?? {};
     const res = socket && secret
       ? await requestContextPack(socket, {
         secret, sessionId: opts.sessionId, bankOnly: true, trigger: 'session-start-ack',
@@ -160,6 +170,15 @@ export function firstSessionPackOutcome(res: SessionStartPackResult): { outcome?
   }
   if (pack.block?.firstSession) return {};
   return pack.degradedReason === 'server_budget' ? { outcome: 'deadline', reason: 'server_budget' } : { outcome: 'unsupported', reason: 'no_sections' };
+}
+
+/** True when this brain has been served but gave no pack: the serve was too slow, starting, failed, or is not running. False when it was never served, and for an older serve. */
+export function sessionStartPackUnanswered(res: SessionStartPackResult): boolean {
+  if (res.noServe || res.stale) return false;
+  const pack = res.pack;
+  if (!pack) return true;
+  if (!pack.ok) return pack.error !== 'unsupported_kind' && pack.error !== 'unsupported_protocol';
+  return pack.degradedReason === 'server_budget' && !pack.block?.facts;
 }
 
 /** Receipt refusals that are the record's decision (nothing was due); any other refusal means the receipt did not land. */

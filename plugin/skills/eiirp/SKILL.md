@@ -34,6 +34,18 @@ triggers:
   - "analyze this document"
   - "deep analysis"
   - "review this report"
+  - "organize my notes"
+  - "group my notes by"
+  - "sort my saved files into groups"
+  - "put these with the other records"
+  - "move the notes into another folder"
+  - "archive the old ones"
+  - "move them into an older folder"
+  - "put away the finished ones"
+  - "sort them by"
+  - "gather the loose notes"
+  - "cluster these together"
+  - "file them under"
 tools:
   - search
   - query
@@ -75,6 +87,8 @@ distinct_from:
     reason: "meeting-ingestion (like idea-ingest, media-ingest, voice-note-ingest, book-mirror) is a dedicated pipeline with its own brain-write logic. The auto-fire gate EXEMPTS dedicated-pipeline content — it never double-files."
 when_to_use: "Use when the user asks: \"everything in its right place\", \"eiirp\", \"store this research\", \"put this in the brain\", \"file this properly\"."
 ---
+
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
 
 # EIIRP — Everything In Its Right Place
 

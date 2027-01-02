@@ -8,12 +8,14 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { codexHookCensus, codexHookGroupRuns } from './codex-hooks.ts';
-import { classifyHarnessHook } from './hooks.ts';
+import { classifyHarnessHook, parseClaudeHookCommand } from './hooks.ts';
 import { isTurnRuleEntry } from '../setup/turn-hook.ts';
 import { isSkillResolverEntry } from '../setup/skill-resolver-lane.ts';
 import { claudeSetupPaths } from '../setup/claude-code.ts';
 import { codexSetupPaths } from '../setup/codex.ts';
-import { CLAUDE_HOOK_SUBCOMMAND, claudeUserSettingsPath, codexConfigPath, codexHooksPath, GBRAIN_HOOK_MARKER_KEY } from './host-specs.ts';
+import { CLAUDE_HOOK_SUBCOMMAND, claudeManagedSettingsPaths, claudePluginEnabled, claudePluginProvidesName, claudeUserSettingsPath, codexConfigPath, codexHooksPath, GBRAIN_HOOK_MARKER_KEY, pluginNamesFor, PLUGIN_LANE_NAMES } from './host-specs.ts';
+
+export { claudePluginProvidesName, PLUGIN_LANE_NAMES };
 
 // ── Plugin-lane detection (codex/claude plugins provide an MCP server) ─────
 //
@@ -25,15 +27,6 @@ import { CLAUDE_HOOK_SUBCOMMAND, claudeUserSettingsPath, codexConfigPath, codexH
 // (`--mcp-even-if-plugin`) and copy that says "enabled, not necessarily
 // healthy". All three detectors below share the read/normalize posture of
 // codexBlockOwnsName: fail-open (null/false) on any read or parse error.
-
-/**
- * The gbrain plugin and its persona variants (plugin-variants/), which all
- * serve the `gbrain` MCP server, in fixed per-turn hook precedence: when
- * several are enabled, only the first one's hook runs (pluginHookYields).
- */
-export const PLUGIN_LANE_NAMES = ['gbrain', 'gbrain-coding', 'gbrain-daily'] as const;
-
-const pluginNamesFor = (name: string): readonly string[] => (name === 'gbrain' ? PLUGIN_LANE_NAMES : [name]);
 
 /**
  * Marketplace-qualified id (`<plugin>@<marketplace>`) when an ENABLED codex
@@ -65,39 +58,6 @@ function codexPluginEnabled(configPath: string, name: string): string | null {
         if (line.startsWith('[')) break;
         if (/^enabled\s*=\s*true\b/.test(line)) return `${name}@${marketplace}`;
       }
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Marketplace-qualified id when an ENABLED Claude Code plugin providing
- * server `name` exists in `~/.claude/settings.json` (`enabledPlugins`:
- * `"<plugin>@<mkt>": true` — the shape verified on a live install), else
- * null (for `gbrain`, the first enabled of PLUGIN_LANE_NAMES). User-level
- * file only; project-scope enablement is out of best-effort scope.
- */
-export function claudePluginProvidesName(settingsPath: string, name: string): string | null {
-  for (const plugin of pluginNamesFor(name)) {
-    const id = claudePluginEnabled(settingsPath, plugin);
-    if (id) return id;
-  }
-  return null;
-}
-
-function claudePluginEnabled(settingsPath: string, name: string): string | null {
-  if (!existsSync(settingsPath)) return null;
-  try {
-    const parsed = JSON.parse(readFileSync(settingsPath, 'utf8')) as {
-      enabledPlugins?: Record<string, unknown>;
-    };
-    const enabled = parsed.enabledPlugins;
-    if (!enabled || typeof enabled !== 'object') return null;
-    const prefix = `${name}@`;
-    for (const [key, value] of Object.entries(enabled)) {
-      if (key.startsWith(prefix) && value === true) return key;
     }
     return null;
   } catch {
@@ -191,14 +151,15 @@ export function claudeAnyRegistrationExists(
  * (one consent for both lanes), or when another gbrain install lane
  * (`gbrain setup`, `gbrain bootstrap harness`, a workspace bootstrap) already
  * wires this hook subcommand for the harness, so the event fires once. Claude Code: any gbrain-marked or
- * harness-lane entry in the user settings or the cwd's .claude settings;
+ * harness-lane entry in the user settings, the cwd's .claude settings or the managed settings (#8057), or one
+ * with the command gbrain writes: Claude Code can drop the marker (#9505);
  * Codex: a setup or bootstrap group in CODEX_HOME/hooks.json that Codex runs
  * (trusted in config.toml and not disabled). A persona variant
  * (GBRAIN_PLUGIN, set by its manifest) also yields to an enabled plugin
  * earlier in PLUGIN_LANE_NAMES. Fail-open: an unreadable file counts as
  * not wired.
  */
-export function pluginHookYields(harness: string, subcommand: string, cwd: string): boolean {
+export function pluginHookYields(harness: string, subcommand: string, cwd: string, managedDir?: string): boolean {
   const rank = (PLUGIN_LANE_NAMES as readonly string[]).indexOf(process.env.GBRAIN_PLUGIN ?? '');
   for (const plugin of PLUGIN_LANE_NAMES.slice(0, Math.max(rank, 0))) {
     if (harness === 'codex' ? codexPluginEnabled(codexConfigPath(), plugin) : claudePluginEnabled(claudeUserSettingsPath(), plugin)) return true;
@@ -215,14 +176,15 @@ export function pluginHookYields(harness: string, subcommand: string, cwd: strin
       return codexHookCensus(hooksPath).some((g) => g.event === event && g.lane !== 'other' && codexHookGroupRuns(hooksPath, codexConfigPath(), g));
     } catch { return false; }
   }
-  for (const path of [claudeUserSettingsPath(), join(cwd, '.claude', 'settings.json'), join(cwd, '.claude', 'settings.local.json')]) {
+  for (const path of [claudeUserSettingsPath(), join(cwd, '.claude', 'settings.json'), join(cwd, '.claude', 'settings.local.json'), ...claudeManagedSettingsPaths(managedDir)]) {
     try {
       if (!existsSync(path)) continue;
       const groups = (JSON.parse(readFileSync(path, 'utf8')) as { hooks?: Record<string, unknown> }).hooks?.[event];
       if (!Array.isArray(groups)) continue;
       for (const g of groups) {
         const entries = (g as { hooks?: unknown })?.hooks;
-        if (Array.isArray(entries) && entries.some((e) => !isSkillResolverEntry(e) && (typeof (e as Record<string, unknown> | null)?.[GBRAIN_HOOK_MARKER_KEY] === 'string' || classifyHarnessHook(e, event, 'any') || isTurnRuleEntry(e)))) return true;
+        if (Array.isArray(entries) && entries.some((e) => !isSkillResolverEntry(e) && (typeof (e as Record<string, unknown> | null)?.[GBRAIN_HOOK_MARKER_KEY] === 'string' || classifyHarnessHook(e, event, 'any') || isTurnRuleEntry(e)
+          || parseClaudeHookCommand(String((e as { command?: unknown } | null)?.command ?? ''))?.subcommand === subcommand))) return true;
       }
     } catch { /* fail-open */ }
   }

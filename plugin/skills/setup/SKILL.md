@@ -7,6 +7,9 @@ triggers:
   - "gbrain setup"
   - "install gbrain into this agent workspace"
   - "add gbrain to my agent"
+  - "add memory to my agent"
+  - "memory without an API key"
+  - "connect my hosted brain"
 tools:
   - get_stats
   - get_health
@@ -15,6 +18,8 @@ tools:
 mutating: true
 when_to_use: "Use when the user asks: \"set up gbrain\", \"initialize brain\", \"gbrain setup\", \"install gbrain into this agent workspace\", \"add gbrain to my agent\"."
 ---
+
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
 
 # Set up GBrain memory
 
@@ -216,8 +221,7 @@ Follow the [agent operator protocol](../conventions/agent-operator-protocol.md) 
 - Replacing an existing agent's identity or creating a private repository during ordinary memory setup.
 - Treating ambient configuration, available API keys, or a successful probe as permission to adopt data or spend.
 - Automatically enabling capture, importing unrelated files, or installing a worker to improve a health score.
-- Reinitializing memory to repair a partial install, removing a live lock, or rotating credentials during ordinary grant repair.
-- Declaring native activation or cross-conversation recall complete without observing it.
+- Reinitializing memory to repair a partial install, or rotating credentials during ordinary grant repair.
 
 ## Output Format
 

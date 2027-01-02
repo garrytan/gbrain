@@ -23,7 +23,7 @@ import { boundedBodyPrefixSql } from '../page-window/bounded-lead.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
 import { renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 import { cosineByChunkIdsStatement } from './chunks.ts';
-import { privatePagesFilterForCaller } from '../search/private-visibility.ts';
+import { closedLinkFilterForCaller, privatePagesFilterForCaller } from '../search/private-visibility.ts';
 
 /**
  * The supersede-edge probe. `link_type` stays a literal so the planner matches the partial index
@@ -74,6 +74,11 @@ export async function hasSupersedeEdges(exec: LegacyUnscopedRead): Promise<boole
  * origin page must be readable. Self-edges are ignored. The first row per id wins.
  */
 function originLinkVisible(policy: PageReadPolicy | undefined, fromAlias: 'pf', toAlias: 'pt'): SqlFragment {
+  const origin = linkOriginVisible(policy, fromAlias, toAlias);
+  return policy?.excludePrivate ? sqlFragment`(${origin} AND ${trustedSql(closedLinkFilterForCaller('l'))})` : origin;
+}
+
+function linkOriginVisible(policy: PageReadPolicy | undefined, fromAlias: 'pf', toAlias: 'pt'): SqlFragment {
   const visible = (alias: keyof typeof POLICY_ALIASES) => policy
     ? readFilter(alias, policy, true) : trustedSql(rederiveHiddenSql('pages', POLICY_ALIASES[alias]));
   const originExists = sqlFragment`EXISTS (SELECT 1 FROM pages origin WHERE origin.id = l.origin_page_id AND ${visible('origin')})`;
@@ -201,17 +206,19 @@ export interface PageCollapseFactRow { id: number; target: string | null; body: 
 /**
  * Collapse facts per page id in `ids` (missing pages have no row): the
  * frontmatter redirect target, the bounded body's length and, for
- * `bodyIds`, an md5 of a substantial body and its leading characters.
+ * `bodyIds`, an md5 of a substantial body and its leading characters. The
+ * inner read takes the stored body once per page; written out four times it
+ * was unpacked four times (#15024).
  */
 export async function pageCollapseFacts(exec: LegacyUnscopedRead, ids: number[], bodyIds: number[]): Promise<PageCollapseFactRow[]> {
   return rows(exec, sqlFragment`SELECT p.id,
             COALESCE(NULLIF(btrim(p.frontmatter->>'redirect_to'), ''), NULLIF(btrim(p.frontmatter->>'redirect'), ''),
                      NULLIF(btrim(p.frontmatter->>'merged_into'), ''),
                      CASE WHEN ${trustedSql(STATUS_REDIRECT)} THEN NULLIF(btrim(p.frontmatter->>'superseded_by'), '') END) AS target,
-            length(${trustedSql(BODY)}) AS body_chars,
-            CASE WHEN p.id = ANY(${bodyIds}::int[]) AND length(${trustedSql(BODY)}) >= ${trustedSql(IDENTICAL_BODY_MIN_CHARS)} THEN md5(${trustedSql(BODY)}) END AS body,
-            CASE WHEN p.id = ANY(${bodyIds}::int[]) THEN left(${trustedSql(BODY)}, ${trustedSql(OVERLAP_PREFIX_CHARS)}) END AS lead
-       FROM pages p WHERE p.id = ANY(${ids}::int[]) AND ${trustedSql(rederiveHiddenSql('pages', 'p'))}`);
+            length(p.body) AS body_chars,
+            CASE WHEN p.id = ANY(${bodyIds}::int[]) AND length(p.body) >= ${trustedSql(IDENTICAL_BODY_MIN_CHARS)} THEN md5(p.body) END AS body,
+            CASE WHEN p.id = ANY(${bodyIds}::int[]) THEN left(p.body, ${trustedSql(OVERLAP_PREFIX_CHARS)}) END AS lead
+       FROM (SELECT p.id, p.frontmatter, ${trustedSql(BODY)} AS body FROM pages p WHERE p.id = ANY(${ids}::int[]) AND ${trustedSql(rederiveHiddenSql('pages', 'p'))} OFFSET 0) p`);
 }
 
 /** Up to two live slugs in `sourceId` that are `word` or end in `/word` (LIKE-escaped). */

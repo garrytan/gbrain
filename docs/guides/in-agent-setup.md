@@ -210,8 +210,9 @@ row of `test.yml` runs the stale-socket test natively.
 | --- | --- |
 | Full PGLite database: pages, DB-only facts, jobs, settings, authentication state, and other tables | Runtime packages, Bun, caches, Git metadata, previous backups |
 | Files under the receipt's managed data paths, subject to the exclusions below; fresh setup uses `memory/` and `instructions/` | Remote object storage contents |
-| Every other source's folder as it is on disk, also files Git has not committed, does not track or ignores; and a local attachment store | Git history, `node_modules`, caches, browser profiles, links, and a source whose folder is on another machine |
-| Config with recognized credential fields removed, source/path inventory, and install metadata | Known standalone credential files such as `credentials.json`, `auth.json`, `token.txt`, and `.env*`; `.gbrain/credential-deliveries`; known cache, browser-profile, and backup directories |
+| The brain's own schema packs (`.gbrain/schema-packs`), up to 4 MiB together | The [secret store](secret-store.md) key and originals still waiting to be stored; the output names both |
+| Every other source's folder as it is on disk, and the notes folder in `sync.repo_path`, also files Git has not committed, does not track or ignores; and a local attachment store | Git history, `node_modules`, caches, browser profiles, links, and a source whose folder is on another machine |
+| Config with recognized credential fields removed, source/path inventory, and install metadata; the [encrypted](credential-vault.md#encryption) `.gbrain/credentials.json`, without the key that opens it | A `.gbrain/credentials.json` that isn't encrypted. Known standalone credential files such as `credentials.json`, `auth.json`, `token.txt`, and `.env*`; `.gbrain/credential-deliveries`; known cache, browser-profile, and backup directories |
 | File hashes, package/schema versions, and explicit omitted-item inventory | Native app accounts, installed skills, routines, and platform state |
 
 A source's folder never makes a backup fail. A file that cannot be read, or that
@@ -239,8 +240,7 @@ encryption and access controls, and verify that the copied archive can restore.
 Do not upload an archive to a public issue or chat.
 
 This PGLite recovery format currently accepts managed `.gbrain/brain.pglite` databases,
-PostgreSQL 17 PGLite clusters, and at most 8 GiB of payload (a Rust brain's is
-described under [Large brains on the Rust engine](#large-brains-on-the-rust-engine)). `backup status` and
+PostgreSQL 17 PGLite clusters, and at most 8 GiB of payload. `backup status` and
 `backup check` report file coverage; neither creates this snapshot. Markdown
 exports alone cannot recover facts that exist only in the database.
 
@@ -279,45 +279,14 @@ The restore drill in `test/backup-preflight-6649.serial.test.ts` runs these step
 `.gbrain` alias to another directory: it copies the stopped brain, opens the
 copy in its own home with the data intact, archives the copy and restores that
 archive into a third root. Archives over 8 GiB are not supported yet; this
-runbook (and the Rust one below) is the recovery route until a streaming format ships
+runbook is the recovery route until a streaming format ships
 ([#6649](https://github.com/garrytan/gbrain/issues/6649)).
 
-### Large brains on the Rust engine
+### Backups of a brain on the retired Rust engine
 
-A Rust brain is a directory, `<root>/.gbrain/brain.rust`, that holds two files you copy, `FORMAT` and `records.redb`. Beside
-them a running brain keeps `.gbrain-owner.sock` (and a `.gbrain-owner.lock` next to the directory): the process that owns
-the brain. Never copy those.
-
-`gbrain backup create` works on a Rust brain whose archive fits the same 8 GiB cap. It asks the process that owns the brain
-for one copy at one committed generation (writers keep going), checks the copy against its own digests, and retakes it up to
-three times over a minute while the copy holds unfinished write requests; if they never finish it stops with
-`writers_active` and writes nothing. The source list in the archive is read from that same accepted copy, and each
-source keeps the incarnation it has there; a source row without one refuses the backup with `source_incarnation_missing`. Above the cap, or in a flat or symlinked layout, the command refuses with `backup_too_large` or
-`unmanaged_database_path` and names this runbook. Ask the user before step 1: it stops their memory service.
-
-1. **Stop every writer.** Stop `gbrain serve`, autopilot and jobs workers, and any agent session using this brain. The
-   brain is stopped when `.gbrain-owner.sock` is gone from the directory.
-2. **Copy.** Copy `FORMAT` and `records.redb` and nothing else from `<root>/.gbrain/brain.rust` into
-   `<new-home>/.gbrain/brain.rust`, and `config.json` to `<new-home>/.gbrain/config.json`. Do not start writers again
-   until the copy finishes.
-3. **Point the copy at itself.** Set `database_path` in the copied `config.json` to `<new-home>/.gbrain/brain.rust`.
-4. **Verify the copy (mandatory).** Run `gbrain backup verify-store <new-home>/.gbrain/brain.rust --json`. It reads the copy
-   without opening it the normal way, so nothing in it changes: no format upgrade, no repair, no index build. It reports the
-   brain id, record format, generation, key count and digests per record kind, and the keyword index state (a healthy
-   incomplete index is reported as incomplete, not as damage). A copy that was not closed cleanly, has an unknown format, or
-   has a damaged record file is refused or reported as `mismatch` or `integrity`. It cannot see a changed value inside an
-   intact file, so also compare `sha256sum` of the two `records.redb` files.
-5. **Open it in isolation.** Run `GBRAIN_HOME=<new-home> gbrain doctor --json` and an entity recall against the copy.
-
-Restoring an archive of a Rust brain (`gbrain backup restore ARCHIVE --into <new absent root>`) checks the restored bytes
-against the snapshot before it changes anything, then detaches external sources, rebases managed ones, switches
-automation off, cancels unfinished jobs and prints what to reconnect. It
-refuses, by name and publishing nothing, an archive that holds unfinished write requests, a purge that was committed after
-the snapshot, a live OAuth client or local writer (`archived_authority`; restore revokes nothing), or a record kind this build cannot make safe (access tokens among them). It also refuses when the purge mirror it has to read is unreadable or malformed (`purge_mirror_unreadable`). See
-[`restore_step_unsupported`](troubleshooting.md#restore-step-unsupported). The default `new-brain` mode is the only one. The restored brain gets a
-fresh brain id, and the restore output names the old and the new one. The archive's source list is also checked against
-the sources of the verified restored store: an omitted, swapped or repeated source refuses the restore as `invalid_backup`,
-and nothing is published.
+The first Rust engine is retired. `gbrain backup create` on a brain whose config names it, and `gbrain backup restore` of
+an archive made from one, refuse with `rust_engine_retired` and change nothing. To get everything out of the brain folder
+or the archive, follow [Recover an old Rust brain](recover-old-rust-brain.md).
 
 Postgres brains are unchanged: they keep `pg_dump` and `pg_restore` (`gbrain backup create` on one refuses with
 `pglite_required` and names them), and the PGLite path above is as it was.
@@ -337,6 +306,11 @@ source, page, and known config paths; detaches external source/config paths; and
 cancels every unfinished background job in one transaction, preserving its
 previous status for inspection. Completed history remains. No worker, connector,
 sync, native routine, or paid operation starts.
+
+A backup made by an older GBrain restores too: the restored copy is upgraded to the
+database schema of the GBrain you restore with, and the archive stays as it was. An
+older GBrain can't open that copy afterwards. If the copy can't be upgraded, the restore stops with
+`backup_schema_upgrade_failed` before anything is published and names the version to restore with.
 
 A restore leaves out archived settings that you should choose on this machine:
 commands, addresses, provider keys, approvals given in advance and instructions for
@@ -358,7 +332,12 @@ Archive paths are portable forward-slash names; traversal, reserved Windows
 names and ambiguous case or normalization collisions are rejected. Recognized
 nested paths are rebased using the recorded platform's path rules. Unrecognized
 legacy absolute page origins remain unchanged and appear in the reconnect
-inventory for review before sync. Remembered text is never rewritten to replace
+inventory for review before sync.
+
+A save that was accepted but not finished when the backup was made is cancelled. The
+output names it, and its text is in `.gbrain/restore-detached.json` under
+`unfinished_saves`: save it again if you still want it. If something that was purged after
+the backup may have been in it, its text is not brought back, and the output says so. Remembered text is never rewritten to replace
 old paths, and restoration is not a promise that every historical origin is
 portable.
 
@@ -367,8 +346,9 @@ their live connector configuration is quarantined and sync is disabled. The
 prior configuration is retained in the private `.gbrain/restore-detached.json`
 inventory and an inert database record. Google token commands, GitHub
 materializers, and remote clone settings cannot reactivate merely because
-someone runs `sync --source ... --repo ...`. A detached source keeps `owner_only`
-and an `extract_atoms` opt-out. Chat connector auto-sync is switched
+someone runs `sync --source ... --repo ...`. A detached source keeps what
+you decided about it, such as `owner_only`, `mirror-readonly`, a Git-canonical source and
+an `extract_atoms` opt-out. The output names every setting it loses. Chat connector auto-sync is switched
 off, remote storage is detached, and an `autopilot-paused` marker holds the
 daemon until an operator explicitly resumes it. Keep that pause when using
 the recommended finite CLI commands and native harness routines.
@@ -407,6 +387,10 @@ For a source called `notes`, with `GBRAIN_HOME` set to the new root:
 
 Either way a page that is only in the database stays.
 
+Automatic sync stays off for the source, so notes you edit by hand arrive only when you run
+`gbrain sync --source notes`. To let them arrive on their own again, run
+`gbrain sources set-sync notes on`.
+
 A successful `restore-receipt.json` says `state: ready`, `launcher_ready: false`,
 and `setup_required: true`. Reinstall the runtime at the new root:
 
@@ -418,20 +402,6 @@ Fetch the helper again if `/tmp/gbrain-setup.sh` is gone. For a backup from the
 managed setup, **do not add `--adopt`**: restore writes the ownership receipt
 that repair needs. For a backup of a pre-existing unmanaged local brain, review
 the restored config and use `--adopt`. For Muse, retain `--harness muse`.
-
-A restored Rust brain is different: `setup-in-agent.sh` reads a PGLite install
-only, so do not run it on a Rust root. Its `restore-receipt.json` says
-`setup_required: false`, and the restore output names the manual steps: run `gbrain`
-with `GBRAIN_HOME=<the new root>` and reattach the agent harness by hand. A launcher
-that recreates a Rust runtime is a follow-up.
-
-If the brain is in place but the final receipt cannot be written (a full disk, say),
-the Rust restore still succeeds: the result has `receipt_finalized: false` and its
-first reconnect line says so, and the receipt may still read `restoring`. The brain
-is complete and was not rolled back (no failed receipt is written), so verify the
-root before use. A purge mirror that cannot be read (a permission or I/O error, not a
-missing file) or is malformed refuses the restore as `purge_mirror_unreadable`, and
-nothing is published.
 
 Read the reconnect inventory, restore excluded credentials using the platform's
 secure entry mechanism, and explicitly reattach external sources. Re-run the
@@ -451,6 +421,26 @@ its schedule. Treat the private inventory as sensitive, like the full backup.
 If restoration fails or is interrupted, keep that destination for inspection
 and retry into another absent root. An incomplete restore receipt blocks setup.
 Do not rename partial database directories into an active installation.
+
+<a id="read-a-backup-that-a-restore-refuses"></a>
+### Read a backup that a restore refuses
+
+`restore_recovery_required` means that the archive was made while a file change was
+interrupted. If the original brain still exists, finish the change there
+(`gbrain repair stuck-recovery`) and make a new backup. If it is lost, the pages are
+still in the copy the refused restore unpacked, in the hidden `.restore-…` folder
+under `--into`. Copy it into a separate gbrain home and export the pages:
+
+```bash
+mkdir -p /srv/read/.gbrain
+cp -r /srv/restored/.restore-*/restored/.gbrain/brain.pglite /srv/read/.gbrain/
+printf '{"engine":"pglite","database_path":"/srv/read/.gbrain/brain.pglite"}' > /srv/read/.gbrain/config.json
+GBRAIN_HOME=/srv/read gbrain export --brain host --dir /srv/pages
+```
+
+Use that copy only for reading. It has the identity and the access of the original,
+and an export holds the pages, not the members, tokens or facts kept only in the database.
+Run these commands without `GBRAIN_DATABASE_URL` and `DATABASE_URL`.
 
 ## Repair, upgrade, and remove
 

@@ -13,6 +13,7 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { VERSION } from '../version.ts';
+import { isOfDatabase, nothingSent } from './call-reach.ts';
 import { OperationError, __registerOperationErrorRenderer, provesNotAdmitted, type WithdrawnDetail } from './ops/contract.ts';
 import { StructuredAgentError } from './errors.ts';
 import { canonicalCodeFor, codeEntry, codeClass, codeRetryable, exitCodeForCode } from './error-catalogue.ts';
@@ -24,6 +25,7 @@ import { redactUrlsInText } from './url-redact.ts';
 import { parseRepoBase } from './repo-base.ts';
 import { recordAgentContractEvent } from './agent-contract-log.ts';
 import { cliRouting, pinRouting, type FixRouting } from './fix-routing.ts';
+export { noteResolvedBrain } from './fix-routing.ts';
 import { noteCliErrorCode } from './telemetry/error-tally.ts';
 
 export const CONTRACT_VERSION = 1 as const;
@@ -139,6 +141,8 @@ export interface AgentErrorContext {
   op?: string;
   command?: string;
   mutating?: boolean;
+  /** The op is a write, also when it failed before it started (`mutating` is set once it has). */
+  writes?: boolean;
   idempotent?: boolean;
   outcome?: 'not_started' | 'failed' | 'unknown' | 'committed' | 'pending';
   render: RenderContext;
@@ -158,6 +162,19 @@ export function cliRenderContext(overrides: Partial<RenderContext> = {}): Render
   const routing = cliRouting();
   return { transport: 'cli', isCallable: () => false, preapproved: () => false, ...(routing ? { routing } : {}), ...overrides };
 }
+
+/**
+ * Every gbrain argv inside `value`, naming the brain this CLI ran on, for commands printed outside a rendered `Action`
+ * (which pins its own).
+ */
+export function onThisBrain<T>(value: T): T {
+  if (Array.isArray(value)) return (value[0] === 'gbrain' ? pinRouting(value as string[], { brain: cliRouting()?.brain }) : value.map(onThisBrain)) as T;
+  if (value === null || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, onThisBrain(v)])) as T;
+}
+
+/** `gbrain <argv>` as shell text, naming the brain this CLI ran on. */
+export const commandOnThisBrain = (...argv: string[]): string => shellQuote(onThisBrain(['gbrain', ...argv]));
 
 // ── text safety ────────────────────────────────────────────────────────────
 
@@ -264,6 +281,11 @@ export function deriveNext(a: Action, ctx: RenderContext): Next {
   return 'run';
 }
 
+/** What the user is told about a fix that is only an MCP call, which this command line cannot make. */
+export function relayMessage(call: McpCall): string {
+  return `Call the ${call.tool} tool over MCP with ${JSON.stringify(call.arguments)}; this command line cannot call it.`;
+}
+
 function renderVerify(v: Action['verify'], ctx: RenderContext): RenderedAction['verify'] {
   if (!v) return undefined;
   const mcp = v.mcp && ctx.isCallable(v.mcp.tool, v.mcp.arguments) ? v.mcp : undefined;
@@ -281,7 +303,7 @@ export function renderAction(a: Action, ctx: RenderContext): RenderedAction {
   const mcp = callable ?? relay;
   const actor: Actor = cliOnlyOnMcp ? (ctx.transport === 'http' ? 'host_admin' : 'user') : relay && a.actor === 'agent' ? 'user' : a.actor;
   const effective: Action = { ...a, mcp, actor };
-  const userMessage = a.user_message ?? (relay ? `Call the ${relay.tool} tool over MCP with ${JSON.stringify(relay.arguments)}; this command line cannot call it.` : undefined);
+  const userMessage = a.user_message ?? (relay ? relayMessage(relay) : undefined);
   const verify = renderVerify(a.verify, ctx);
   const remote = { remote: ctx.transport === 'http' };
   const argv = a.argv ? pinRouting(a.argv, ctx.routing, remote) : undefined;
@@ -591,6 +613,12 @@ const REMOTE_REASON_CODE: Record<string, string> = {
   'network:timeout': 'timeout', 'network:aborted': 'interrupted', parse: 'internal_error',
 };
 
+/** A fix a brain host rendered, back to the stored form: `next` is computed again here, so "ask the user first" is kept as `ask_user`. */
+function receivedAction(fix: RenderedAction): Action {
+  const { next, command: _command, then, ...rest } = fix;
+  return { ...rest, ...(next === 'ask_user' ? { ask_user: true as const } : {}), ...(then ? { then: receivedAction(then) } : {}) };
+}
+
 const named = (name: string) => (e: unknown) => e instanceof Error && e.name === name;
 
 /** The normaliser table: first matching row wins; the last row is the unknown-throw fallback. */
@@ -605,6 +633,13 @@ function trustRaiseRefusalMessage(error: unknown): string | null {
   const rawTable = e.table_name ?? e.table;
   const table = typeof rawTable === 'string' && /^[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(rawTable) ? rawTable : undefined;
   return `The trust-tier guard refused a write${table ? ` on ${table}` : ''}: raising a tier needs the owner's confirmation. Nothing was committed.`;
+}
+
+/** What the triggers of a closed brain say (brain-copy/closed.ts), which take no save at all. */
+export function brainMovedMessage(error: unknown): string | null {
+  if (error instanceof OperationError || !error || typeof error !== 'object') return null;
+  const { code, message } = error as { code?: unknown; message?: unknown };
+  return code === 'P0001' && typeof message === 'string' && message.startsWith('brain_moved: ') ? message.slice('brain_moved: '.length) : null;
 }
 
 const ROWS: Row[] = [
@@ -644,6 +679,10 @@ const ROWS: Row[] = [
       fix: registryTemplateFix('connection_inherited_read_only', {}) }),
   },
   {
+    match: e => brainMovedMessage(e) !== null,
+    map: (e: unknown) => ({ error: 'brain_moved', code: 'brain_moved', message: brainMovedMessage(e)!, suggestion: codeEntry('brain_moved')?.suggestion, not_admitted: true }),
+  },
+  {
     match: e => trustRaiseRefusalMessage(e) !== null,
     map: (e: unknown) => ({
       error: 'trust_raise_refused',
@@ -651,6 +690,10 @@ const ROWS: Row[] = [
       message: trustRaiseRefusalMessage(e)!,
       suggestion: codeEntry('trust_raise_refused')?.suggestion,
     }),
+  },
+  {
+    match: e => e instanceof Error && (e as { code?: unknown }).code === 'spend_hook_stop',
+    map: (e: Error) => ({ error: 'spend_hook_stop', code: 'spend_hook_stop', message: e.message, suggestion: codeEntry('spend_hook_stop')?.suggestion }),
   },
   {
     match: e => e instanceof Error && (e as { tag?: unknown }).tag === 'BUDGET_EXHAUSTED',
@@ -688,8 +731,8 @@ const ROWS: Row[] = [
         write_request: d.write_request, write_error: typeof d.write_error === 'string' ? d.write_error : undefined,
         ...(typeof d.retryable === 'boolean' ? { retryable: d.retryable } : {}),
         ...(d.not_admitted === true ? { not_admitted: true } : {}),
-        notices: Array.isArray(d.notices) ? d.notices as Notice[] : undefined,
-        fix: d.fix && typeof d.fix === 'object' ? d.fix as Action
+        notices: Array.isArray(d.notices) ? (d.notices as RenderedNotice[]).map(n => n.fix ? { ...n, fix: receivedAction(n.fix) } : n as Notice) : undefined,
+        fix: d.fix && typeof d.fix === 'object' ? receivedAction(d.fix as RenderedAction)
           : e.reason !== 'tool_error' ? { argv: ['gbrain', 'remote', 'doctor'], consent: [], actor: 'agent', requires_exclusive: false,
             why: 'remote doctor checks the remote brain URL, OAuth discovery and credentials from this machine.' } : undefined,
       };
@@ -750,14 +793,15 @@ const ROWS: Row[] = [
   {
     // source-resolver: a caller-selected source (--source, GBRAIN_SOURCE) that is malformed, unregistered or archived.
     match: named('SourceTargetError'),
-    map: (e: Error) => {
+    map: (e: Error & { pinned?: string }) => {
       const code = e.message.startsWith('Invalid ') ? 'invalid_source' : 'unknown_source';
       return {
         error: code, code, message: e.message,
-        suggestion: 'Pass a registered, active source id with --source or GBRAIN_SOURCE (or unset it for the default source); `gbrain sources list --json` shows them.',
+        suggestion: e.pinned ?? 'Pass a registered, active source id with --source or GBRAIN_SOURCE (or unset it for the default source); `gbrain sources list --json` shows them.',
         fix: {
           argv: ['gbrain', 'sources', 'list', '--json'], mcp: { tool: 'sources_list', arguments: {} }, consent: [], actor: 'agent', requires_exclusive: false,
           why: 'Lists the source ids this brain has, so the next call can name one that exists.',
+          ...(e.pinned ? { user_message: e.message } : {}),
         },
       };
     },
@@ -782,10 +826,12 @@ const ROWS: Row[] = [
   // ── generic rows: the DB classifier runs before these ──
   {
     match: e => named('AIConfigError')(e) || named('AITransientError')(e),
-    map: (e: Error & { fix?: string }) => ({
-      error: 'unavailable', code: 'unavailable', message: e.message,
+    map: (e: Error & { fix?: string }, ctx) => ({
+      error: 'unavailable', code: 'unavailable',
+      message: ctx.mutating ? `${e.message.replace(/[\s.]+$/, '')}. This came from the AI service, not the database: what the call had already saved stays saved.` : e.message,
       reason: e.name === 'AIConfigError' ? 'ai_config' : 'ai_transient',
-      suggestion: e.fix, retryable: e.name === 'AITransientError',
+      suggestion: ctx.mutating ? `Before you repeat the call, read what it was to change.${e.fix ? ` ${e.fix}` : ''}` : e.fix,
+      retryable: e.name === 'AITransientError',
     }),
   },
   {
@@ -833,7 +879,18 @@ function argvFromPricing(command: string): string[] | undefined {
   return argv?.map(a => a.replace(/^PLACEHOLDER_(.+)$/, '<$1>'));
 }
 
+const LOST_DATABASE: ReadonlySet<string> = new Set(['conn_refused', 'network_unreachable', 'dns_failed', 'conn_dropped', 'server_starting']);
+
+/** #13838: what a write that met a database it could not reach says about the save. */
+function saveDuringOutage(reason: string, ctx: AgentErrorContext): { message: string; next: string; nothingSaved: boolean } | null {
+  if (!LOST_DATABASE.has(reason) || !(ctx.mutating || ctx.writes)) return null;
+  if (!ctx.mutating || nothingSent()) return { message: 'Nothing was saved: the database can\'t be reached.', next: 'Repeat the call when the database answers again.', nothingSaved: true };
+  return { message: 'It isn\'t known whether this was saved: the database stopped answering during the call.', nothingSaved: false,
+    next: 'When the database answers again, repeat the call with the same request_id, which is saved once; without one, first read what the call was to change.' };
+}
+
 function dbParts(e: unknown, ctx: AgentErrorContext): EnvelopeParts | undefined {
+  if (!isOfDatabase(e)) return undefined;
   const d = classifyPgAccessError(e, { url: ctx.db?.url ?? null, brainId: ctx.db?.brainId });
   if (d.reason === 'unknown') return undefined;
   const verb = isVerbOp(ctx);
@@ -858,9 +915,13 @@ function dbParts(e: unknown, ctx: AgentErrorContext): EnvelopeParts | undefined 
       ...(verb ? { detail: d.reason, protocol_version: 1 as const } : {}),
     };
   }
+  const save = saveDuringOutage(d.reason, ctx);
   return {
     error: verb ? 'unavailable' : 'database_error', code: verb ? 'unavailable' : 'database_error', reason: d.reason,
-    message: d.message, suggestion: `${formatDbAccessMarker(d)}. ${d.remediation} Run: gbrain db-repair`,
+    message: save ? `${d.message}. ${save.message}` : d.message,
+    suggestion: `${save ? `${save.next} ` : ''}${formatDbAccessMarker(d)}. ${d.remediation} Run: gbrain db-repair`,
+    ...(save?.nothingSaved ? { not_admitted: true as const } : {}),
+    ...(save && d.transient && (save.nothingSaved || ctx.idempotent) ? { retryable: true } : {}),
     fix: {
       argv: ['gbrain', 'db-repair'], consent: [], actor: 'agent',
       why: 'db-repair diagnoses the database connection without changing anything.', requires_exclusive: false,

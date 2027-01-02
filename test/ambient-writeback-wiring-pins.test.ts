@@ -3,10 +3,7 @@
  *   - dispatch stamps `remember_status` (inserted|duplicate) onto the verb
  *     usage sidecar (the [c11] fire-and-forget lane) and the memory_writeback
  *     doctor check aggregates it into `remember_over_mcp_7d` with the honest
- *     all-MCP-callers label (OV-A11);
- *   - the writeback-consent advisor collector is REGISTERED in COLLECTORS
- *     (the per-collector registration-pin convention, see
- *     advisor-mcp-client-fit.test.ts).
+ *     all-MCP-callers label (OV-A11).
  *
  * Hermetic PGLite + the usage-log path seam (doctor-memory-verbs-check.test.ts
  * pattern); GBRAIN_HOME scoped per assertion via withEnv.
@@ -20,7 +17,6 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { __setUsageLogPathForTests, readVerbUsage, type VerbUsageEvent } from '../src/core/verbs/usage-log.ts';
 import { buildMemoryWritebackCheck } from '../src/commands/doctor/checks/memory-writeback.ts';
-import { COLLECTORS } from '../src/core/advisor/run.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 let engine: PGLiteEngine;
@@ -119,11 +115,5 @@ describe('dispatch remember_status → usage sidecar → doctor counters (OV-A11
       // Honest label: the wire cannot distinguish ambient from explicit.
       expect(counters.note).toContain('ambient and explicit');
     });
-  });
-});
-
-describe('advisor registration', () => {
-  test('writeback-consent collector is registered in COLLECTORS', () => {
-    expect(COLLECTORS.some((c) => c.id === 'writeback-consent')).toBe(true);
   });
 });

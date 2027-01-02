@@ -6,6 +6,8 @@ import { join, resolve } from 'node:path';
 import postgres from '#postgres'
 import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import { assertSafeE2eDatabaseUrl } from './helpers/db-guard.ts';
+import { freePortBelowEphemeralRange } from './helpers/free-port.ts';
+import { LEFT_OVERSIZED, runChatPastSizeLimit, SUMMARY_CANARY } from './helpers/openclaw-size-limit-host.ts';
 import { pumpText, waitForText } from './helpers/stream-text.ts';
 
 const host = process.env.GBRAIN_TEST_OPENCLAW_BIN;
@@ -36,6 +38,27 @@ describe.skipIf(!host)('pinned OpenClaw native context-engine startup', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 60_000);
+
+  // CHATREWRITE-297000: a fold does not shrink the stored chat, and OpenClaw then drops the oldest messages on every turn.
+  for (const [name, agent, plugin] of [
+    ['a chat with folding on', 'main', {}],
+    ['a chat of an excluded agent', 'side', { excludedAgentIds: ['side'] }],
+  ] as const) {
+    test(`${name} gets a stored summary at the 2 MB limit and is not rewritten on the turns after it`, async () => {
+      const run = await runChatPastSizeLimit(host!, { agent, plugin, turns: 9 });
+      expect(run.unfoldOffered).toBe(agent === 'main');
+      expect(Math.max(...run.sentChars)).toBeGreaterThan(1_500_000);
+      expect(run.storedSummaries).toHaveLength(1);
+      expect(run.storedSummaries[0]).toContain(SUMMARY_CANARY);
+      const summarized = run.firstMessages.findIndex((message) => message.includes(SUMMARY_CANARY));
+      expect(summarized).toBeGreaterThan(0);
+      expect(new Set(run.firstMessages.slice(0, summarized)).size).toBe(1);
+      expect(new Set(run.firstMessages.slice(summarized)).size).toBe(1);
+      expect(run.firstMessages.length - summarized).toBeGreaterThanOrEqual(3);
+      expect(run.sentChars[summarized]).toBeLessThan(run.sentChars[summarized - 1]! / 2);
+      expect(run.gatewayLog).not.toContain(LEFT_OVERSIZED);
+    }, 240_000);
+  }
 
   test('loads the shipped plugin and injects the correct workspace into new conversations after restart', async () => {
     const databaseUrl = process.env.GBRAIN_TEST_OPENCLAW_DATABASE_URL;
@@ -174,7 +197,7 @@ describe.skipIf(!host)('pinned OpenClaw native context-engine startup', () => {
       expect(otherMessages).not.toContain('main-source-saved-page-canary');
 
       // #6316: a real host compaction (2026.9.x passes sessionTarget, no sessionFile) banks a segment.
-      const gatewayPort = 20_000 + Math.floor(Math.random() * 20_000);
+      const gatewayPort = await freePortBelowEphemeralRange();
       const config = JSON.parse(readFileSync(configPath, 'utf8'));
       writeFileSync(configPath, JSON.stringify({ ...config, gateway: { mode: 'local', port: gatewayPort, bind: 'loopback', auth: { mode: 'none' } } }));
       const gateway = Bun.spawn([host!, 'gateway', 'run'], { env, cwd: otherWorkspace, stdout: 'pipe', stderr: 'pipe' });

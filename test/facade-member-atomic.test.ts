@@ -5,7 +5,6 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { PostgresEngine } from '../src/core/postgres-engine.ts';
-import { openRustBrain, removeBrainDir, type RustBrainDir } from './engine-parity/rust-arm.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { publishSegmentedPage, segmentText } from './helpers/page-body-fixtures.ts';
@@ -16,7 +15,7 @@ const TERMS = 'a1b2c3d4e5f60718';
 const STAGING = '11111111-1111-4111-8111-111111111111';
 import type { RelationshipStateRow } from '../src/core/link-relationships.ts';
 
-type Backend = 'pglite' | 'postgres' | 'rust';
+type Backend = 'pglite' | 'postgres';
 type Opened = { engine: BrainEngine; close: () => Promise<void> };
 
 function injectSecondStatement(engine: BrainEngine, marker: string, position = 2) {
@@ -59,7 +58,7 @@ async function addRelationship(engine: BrainEngine, from: string, to: string) {
   expect(await engine.writeManualLinkTransitions({ from, to, linkType: 'works_at', sourceId }, [{ kind: 'start', occurred_on: '2026-01-01' }])).toMatchObject({ inserted: 1 });
 }
 
-for (const backend of [...testBackends(), ...(process.env.GBRAIN_TEST_RUST_ARM === '1' ? ['rust'] : [])] as Backend[]) {
+for (const backend of testBackends() as Backend[]) {
   describe(`facade multi-statement atomicity (${backend})`, () => {
     let opened: Opened;
     beforeAll(async () => {
@@ -68,11 +67,8 @@ for (const backend of [...testBackends(), ...(process.env.GBRAIN_TEST_RUST_ARM =
         await engine.connect({});
         await engine.initSchema();
         opened = { engine, close: () => engine.disconnect() };
-      } else if (backend === 'postgres') {
-        opened = await isolatedPersistencePostgres(process.env.DATABASE_URL!);
       } else {
-        const rust: RustBrainDir = await openRustBrain();
-        opened = { engine: rust.engine as unknown as BrainEngine, close: async () => { await rust.engine.disconnect(); removeBrainDir(rust.dir); } };
+        opened = await isolatedPersistencePostgres(process.env.DATABASE_URL!);
       }
     }, 120_000);
     afterAll(async () => { await opened?.close(); });
@@ -97,57 +93,34 @@ for (const backend of [...testBackends(), ...(process.env.GBRAIN_TEST_RUST_ARM =
       const { engine } = opened;
       await engine.putPage('notes/atomic', { type: 'note', title: 'Atomic', compiled_truth: 'body' });
       const populated = { id: EVENT_ID, client_id: 'fixture', op: 'query', pages: [{ source_id: 'default', slug: 'notes/atomic', content_hash: null, rank: 1, cited: true }], links: [] };
-      if (backend === 'rust') {
-        // Store::insert_retrieval_events validates then commits all records through one Store::write transaction.
-        await expect(engine.insertRetrievalEvents([populated, { ...populated, id: 'atomic-invalid-event', op: 'invalid' }])).rejects.toThrow();
-      } else {
-        const restore = injectSecondStatement(engine, 'retrieval_event_pages');
-        try { await expect(engine.insertRetrievalEvents([populated])).rejects.toThrow('injected later statement'); } finally { restore(); }
-      }
+      const restore = injectSecondStatement(engine, 'retrieval_event_pages');
+ try { await expect(engine.insertRetrievalEvents([populated])).rejects.toThrow('injected later statement'); } finally { restore(); }
       expect(await engine.readRetrievalEvent(EVENT_ID)).toBeNull();
     });
 
     test('forgetWakeMember rolls back its populated queue when ending its watch fails second', async () => {
       const { engine } = opened;
       await seedMember(engine);
-      if (backend === 'rust') {
-        expect(await engine.forgetWakeMember('member')).toEqual({ ended: 1, queued: 1 });
-      } else {
-        const restore = injectSecondStatement(engine, 'wake_subscriptions SET state');
-        try { await expect(engine.forgetWakeMember('member')).rejects.toThrow('injected later statement'); } finally { restore(); }
-        expect(await engine.countPendingWakeForgets()).toBe(0);
-        expect((await engine.listWakeWatches({ principalKind: 'oauth_client', principalId: 'client', memberId: 'member', scope: 'open' })).length).toBe(1);
-        expect(await engine.hasWakeTermsAcceptance('member:member', TERMS)).toBe(true);
-      }
+      const restore = injectSecondStatement(engine, 'wake_subscriptions SET state');
+ try { await expect(engine.forgetWakeMember('member')).rejects.toThrow('injected later statement'); } finally { restore(); }
+ expect(await engine.countPendingWakeForgets()).toBe(0);
+ expect((await engine.listWakeWatches({ principalKind: 'oauth_client', principalId: 'client', memberId: 'member', scope: 'open' })).length).toBe(1);
+ expect(await engine.hasWakeTermsAcceptance('member:member', TERMS)).toBe(true);
     });
 
     test('forgetWakeCredential rolls back its populated queue when ending its watch fails second', async () => {
       const { engine } = opened;
       await seedCredential(engine);
-      if (backend === 'rust') {
-        // Store::forget_wake_principal uses one Store::write transaction; its non-empty member case is covered above.
-        expect(await engine.forgetWakeCredential('legacy_token', TOKEN)).toMatchObject({ ended: 1 });
-      } else {
-        const restore = injectSecondStatement(engine, 'wake_subscriptions SET state');
-        try { await expect(engine.forgetWakeCredential('legacy_token', TOKEN)).rejects.toThrow('injected later statement'); } finally { restore(); }
-        expect(await engine.countPendingWakeForgets()).toBe(0);
-        expect((await engine.listWakeWatches({ principalKind: 'legacy_token', principalId: TOKEN, memberId: null, scope: 'open' })).length).toBe(1);
-        expect(await engine.hasWakeTermsAcceptance(`legacy_token:${TOKEN}`, TERMS)).toBe(true);
-      }
+      const restore = injectSecondStatement(engine, 'wake_subscriptions SET state');
+ try { await expect(engine.forgetWakeCredential('legacy_token', TOKEN)).rejects.toThrow('injected later statement'); } finally { restore(); }
+ expect(await engine.countPendingWakeForgets()).toBe(0);
+ expect((await engine.listWakeWatches({ principalKind: 'legacy_token', principalId: TOKEN, memberId: null, scope: 'open' })).length).toBe(1);
+ expect(await engine.hasWakeTermsAcceptance(`legacy_token:${TOKEN}`, TERMS)).toBe(true);
     });
 
     test('splitManifestGeneration rolls back its populated copy when the real update fails second', async () => {
       const { engine } = opened;
       const page = await publishSegmentedPage(engine, 'notes/manifest', [segmentText('Atomic manifest row.')]);
-      if (backend === 'rust') {
-        const [row] = await engine.readManifest(page.pageId);
-        await engine.stageManifestRows([{ ...row!, genFrom: 2, stagingId: STAGING }]);
-        await expect(engine.splitManifestGeneration(page.pageId, 1, STAGING)).rejects.toThrow('duplicate key');
-        expect(await engine.readManifest(page.pageId, { stagingId: STAGING })).toMatchObject([{ occurrenceId: row!.occurrenceId, genFrom: 2 }]);
-        expect(await engine.readManifest(page.pageId, { stagingId: STAGING })).toHaveLength(1);
-        expect(await engine.readManifest(page.pageId)).toHaveLength(1);
-        return;
-      }
       const restore = injectSecondStatement(engine, 'UPDATE page_body_manifest');
       try { await expect(engine.splitManifestGeneration(page.pageId, 1, STAGING)).rejects.toThrow('injected later statement'); } finally { restore(); }
       expect(await engine.countPageManifestRows(page.pageId)).toBe(1);
@@ -172,12 +145,8 @@ for (const backend of [...testBackends(), ...(process.env.GBRAIN_TEST_RUST_ARM =
       const to = await engine.putPage('atomic/state-to', { type: 'note', title: 'To', compiled_truth: 'body' });
       await addRelationship(engine, from.slug, to.slug);
       const write = { upserts: [state(from.id, to.id)], removals: [{ from_page_id: from.id, to_page_id: to.id, link_type: 'works_at', scope: 'world' as const }], changed: 1 };
-      if (backend === 'rust') {
-        await expect(engine.writeLinkRelationshipState({ ...write, upserts: [...write.upserts, state(999999, to.id)] })).rejects.toThrow();
-      } else {
-        const restore = injectSecondStatement(engine, 'DELETE FROM link_relationships');
-        try { await expect(engine.writeLinkRelationshipState(write)).rejects.toThrow('injected later statement'); } finally { restore(); }
-      }
+      const restore = injectSecondStatement(engine, 'DELETE FROM link_relationships');
+ try { await expect(engine.writeLinkRelationshipState(write)).rejects.toThrow('injected later statement'); } finally { restore(); }
       expect(await engine.staleLinkRelationshipKeys(10)).toContainEqual({ from_page_id: from.id, to_page_id: to.id, link_type: 'works_at' });
     });
 
@@ -187,15 +156,10 @@ for (const backend of [...testBackends(), ...(process.env.GBRAIN_TEST_RUST_ARM =
       const survivor = await engine.putPage('atomic/survivor', { type: 'note', title: 'Survivor', compiled_truth: 'body' });
       const target = await engine.putPage('atomic/target', { type: 'note', title: 'Target', compiled_truth: 'body' });
       await addRelationship(engine, twin.slug, target.slug);
-      if (backend === 'rust') {
-        expect(await engine.moveTwinRelationships({ twinId: twin.id, survivorId: survivor.id })).toMatchObject({ linksMoved: [expect.any(Number)], transitionsMoved: 1 });
-        expect(await engine.linkRelationshipKeysForPages([survivor.id])).toContainEqual({ from_page_id: survivor.id, to_page_id: target.id, link_type: 'works_at' });
-      } else {
-        const restore = injectSecondStatement(engine, 'UPDATE link_transitions', 6);
-        try { await expect(engine.moveTwinRelationships({ twinId: twin.id, survivorId: survivor.id })).rejects.toThrow('injected later statement'); } finally { restore(); }
-        expect(await engine.linkRelationshipKeysForPages([twin.id])).toContainEqual({ from_page_id: twin.id, to_page_id: target.id, link_type: 'works_at' });
-        expect(await engine.linkRelationshipKeysForPages([survivor.id])).toEqual([]);
-      }
+      const restore = injectSecondStatement(engine, 'UPDATE link_transitions', 6);
+ try { await expect(engine.moveTwinRelationships({ twinId: twin.id, survivorId: survivor.id })).rejects.toThrow('injected later statement'); } finally { restore(); }
+ expect(await engine.linkRelationshipKeysForPages([twin.id])).toContainEqual({ from_page_id: twin.id, to_page_id: target.id, link_type: 'works_at' });
+ expect(await engine.linkRelationshipKeysForPages([survivor.id])).toEqual([]);
     });
   });
 }

@@ -30,7 +30,8 @@ response: a repair PR whose body says `Fixes #<issue>`.
   above the high-water mark (`evaluated`: run number, then attempt) in the newest
   issue's JSON block. A dropped or superseded watch therefore loses nothing; a
   run that completes after a newer one was evaluated is ignored; a successful
-  re-run is a newer attempt; a run cancelled by a newer push changes nothing.
+  re-run is a newer attempt; a run a newer push replaced while it waited (shown
+  as cancelled, with no jobs) is "not run" and changes nothing.
   The first watch for a workflow with no master-red issue yet opens only an
   incident that is still red.
 - **Cancelled jobs are not run:** a job cancelled with its run (a newer push,
@@ -109,6 +110,8 @@ attempt. It lists every failing test identity (lane, file, test, arm) and, per
 file, how many tests executed, failed and were skipped. It is `complete` only
 when every lane's receipts are valid (no killed shard, truncated report, receipt
 from a later attempt than the manifest's own, or lane that executed nothing without a declared skip row).
+A run whose [fast pass](ci-event-parity.md#fast-pass-first) failed never started the unit shards: its manifest lists
+the fast files that failed and is not `complete`.
 
 nightly-watch also reads the failing jobs' annotations. A manifest or annotation
 that cannot be read, or a manifest from another SHA or attempt, is incomplete

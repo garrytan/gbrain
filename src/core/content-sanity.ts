@@ -46,6 +46,8 @@
  */
 import { isLargePageBytes, PAGE_MAX_BYTES } from './page-size-policy.ts';
 import { isMessageApp } from './messages/types.ts';
+import { gbrainFenceMatches, htmlTagMatches, imageMatches, linkMatches } from './prose-patterns.ts';
+import { replaceMatches } from './text-scan.ts';
 
 /** Maximum number of body bytes scanned for pattern matches. The body
  *  is sliced to this size before regex/substring evaluation so pattern
@@ -277,18 +279,11 @@ export interface ProseAssessment {
   markup_ratio: number;
 }
 
-// Pattern set for `assessProse`. Code (fenced + inline) is stripped FIRST
+// Pattern set for `assessProse`, with the scanners in prose-patterns.ts. Code (fenced + inline) is stripped FIRST
 // and excluded from the denominator entirely (Codex #2 — a code-heavy doc
 // must not read as high-markup). The remaining strips count toward markup.
 const FENCED_CODE_RE = /```[\s\S]*?```|~~~[\s\S]*?~~~/g;
-// gbrain's own facts/takes fences (#5822): their table cells are the page's
-// structured facts, written by gbrain itself, so they are excluded like code.
-const GBRAIN_FENCE_RE = /<!--- gbrain:([a-z_-]+):begin -->[\s\S]*?<!--- gbrain:\1:end -->/g;
 const INLINE_CODE_RE = /`[^`\n]*`/g;
-const HTML_TAG_RE = /<\/?[a-z][^>]*>/gi;
-const MD_IMAGE_RE = /!\[[^\]]*\]\([^)]*\)/g;
-// Keep anchor text, drop the URL: [text](url) -> text
-const MD_LINK_RE = /\[([^\]]*)\]\([^)]*\)/g;
 // Line-leading structural markers: headings, list bullets, blockquotes,
 // table pipes/separators, hr rules, emphasis runs.
 const MD_STRUCT_RE = /^[ \t]*(#{1,6}\s|[-*+]\s|>\s|\|.*\||[-=]{3,}\s*$|\d+\.\s)/gm;
@@ -306,17 +301,16 @@ const TABLE_PIPE_RE = /\|/g;
  */
 export function assessProse(body: string): ProseAssessment {
   // Code and gbrain-managed fences are excluded from the denominator (Codex #2): a code doc isn't junk.
-  const noCode = body.replace(GBRAIN_FENCE_RE, ' ').replace(FENCED_CODE_RE, ' ').replace(INLINE_CODE_RE, ' ');
+  const noCode = replaceMatches(body, gbrainFenceMatches(body), () => ' ').replace(FENCED_CODE_RE, ' ').replace(INLINE_CODE_RE, ' ');
   const total_chars = noCode.replace(/\s+/g, '').length;
   if (total_chars === 0) {
     return { prose_chars: 0, total_chars: 0, markup_ratio: 0 };
   }
   // Strip markup constructs to leave (approximately) prose. Order matters:
   // images before links (image syntax is a superset), links before emphasis.
-  const prose = noCode
-    .replace(MD_IMAGE_RE, ' ')
-    .replace(MD_LINK_RE, '$1')
-    .replace(HTML_TAG_RE, ' ')
+  const noImages = replaceMatches(noCode, imageMatches(noCode), () => ' ');
+  const noLinks = replaceMatches(noImages, linkMatches(noImages), link => link[1]!);
+  const prose = replaceMatches(noLinks, htmlTagMatches(noLinks), () => ' ')
     .replace(MD_STRUCT_RE, ' ')
     .replace(TABLE_PIPE_RE, ' ')
     .replace(MD_EMPHASIS_RE, ' ');
@@ -393,6 +387,24 @@ export function assessJunkWindows(windows: string[], opts: { max_markup_ratio?: 
  * fix: pages can have huge timeline sections that would evade a
  * compiled_truth-only check). Frontmatter is NOT counted.
  */
+type JunkConfig = { junk_disposition?: unknown; junk_patterns_enabled?: unknown; disabled_patterns?: unknown } | undefined;
+
+/**
+ * A page that quotes a block or error page is somebody's text, so the built-in patterns run only for an
+ * operator who set `junk_disposition` or `junk_patterns_enabled: true`.
+ */
+export function runsJunkPatterns(cs: JunkConfig): boolean {
+  if (cs?.junk_patterns_enabled === false) return false;
+  return cs?.junk_patterns_enabled === true || cs?.junk_disposition === 'quarantine' || cs?.junk_disposition === 'reject';
+}
+
+/** The built-in patterns a caller skips. */
+export function skippedJunkPatterns(cs: JunkConfig): string[] {
+  if (!runsJunkPatterns(cs)) return BUILT_IN_JUNK_PATTERNS.map(p => p.name);
+  // #4702: the file plane is hand-edited JSON.
+  return Array.isArray(cs?.disabled_patterns) ? cs.disabled_patterns : [];
+}
+
 export function assessContentSanity(opts: {
   /** Post-parseMarkdown body (before timeline split). */
   compiled_truth: string;
@@ -427,7 +439,7 @@ export function assessContentSanity(opts: {
    *  transcripts holds none of it — but it does hold people *writing about*
    *  the things the patterns name. `access_denied` is a line-anchored body
    *  match, so a page that quotes "Access Denied when I open the staging
-   *  dashboard" at the start of a line is hidden from search. Today the
+   *  dashboard" at the start of a line is hidden from search. The
    *  escapes are `content_sanity.junk_patterns_enabled: false` (all
    *  patterns off) or the `content_sanity.disabled` kill-switch (also drops
    *  the load-bearing size gates); an operator who needs ONE pattern off

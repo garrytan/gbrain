@@ -11,12 +11,12 @@ import { startHeartbeat } from '../../../core/progress.ts';
 import { computeQueueHealthCheck } from './queue-jobs.ts';
 import { checkSubagentCapability } from './search-eval.ts';
 import type { Check } from '../../doctor.ts';
-import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
+import { connectedEngine, entryChecks, type DoctorContext, type DoctorEntry } from '../context.ts';
 
 async function runQueueHealth(ctx: DoctorContext): Promise<Check[]> {
   const { progress } = ctx;
   const engine = connectedEngine(ctx);
-  const checks: Check[] = [];
+  const checks: Check[] = entryChecks(ctx);
 
   progress.heartbeat('queue_health');
   const queueHealthHb = startHeartbeat(progress, 'scanning queue health…');
@@ -189,7 +189,7 @@ export const indexAuditEntry: DoctorEntry = {
 async function runImageAssets(ctx: DoctorContext): Promise<Check[]> {
   const { progress } = ctx;
   const engine = connectedEngine(ctx);
-  const checks: Check[] = [];
+  const checks: Check[] = entryChecks(ctx);
 
   // v0.27.1: image_assets — vanished images (files row exists but file
   // missing on disk). Cherry-4b. Engine-agnostic; uses listFilesForPage's

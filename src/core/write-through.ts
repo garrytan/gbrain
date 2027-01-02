@@ -1,3 +1,6 @@
+import { replaceFile, writePageFile } from './replace-file.ts';
+import { sha256 } from './persistence/digest.ts';
+import { pageFolderUnder } from './page-folder.ts';
 import { hasSourceFilesystemLock, withSourceFilesystemLock, assertSourceFilesystemActive } from './minions/source-filesystem.ts';
 /**
  * Shared disk write-through for the canonical ingestion path.
@@ -22,7 +25,7 @@ import { hasSourceFilesystemLock, withSourceFilesystemLock, assertSourceFilesyst
  * only does "row exists + repo is a real dir → render + atomic write".
  */
 
-import { existsSync, statSync, mkdirSync, unlinkSync, readdirSync, readFileSync, renameSync, rmSync } from 'fs';
+import { existsSync, statSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'path';
 import { atomicStagingPath, atomicWriteFileSync } from './atomic-write.ts';
 import { flushDirectory } from './fs-durable.ts';
@@ -347,6 +350,18 @@ export async function otherSourceOwning(engine: BrainEngine, sourceId: string, p
 }
 
 /**
+ * The folder `resolvePageWriteTarget` gives a source without a `local_path` of its own: under `sync.repo_path`. Null when
+ * that is not a folder on this machine, undefined when no such folder is set up or it is another source's tree.
+ */
+export async function fallbackSourceRoot(engine: BrainEngine, sourceId: string): Promise<string | null | undefined> {
+  const repo = await engine.getConfig('sync.repo_path');
+  if (!repo) return undefined;
+  if (!isHostAbsolutePath(repo) || !existsSync(repo)) return null;
+  const root = sourceId === 'default' ? repo : join(repo, '.sources', sourceId); // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- sourceId names a sources row; every file under it passes isWriteTargetContained before a write
+  return existsSync(root) && await otherSourceOwning(engine, sourceId, root) === null ? root : undefined;
+}
+
+/**
  * Compute the ONE file a (source, slug) pair lives in on disk.
  *
  * #2018: pick the disk target so a page is NEVER written into a different
@@ -429,7 +444,7 @@ export async function resolvePageWriteTarget(
     if (!isHostAbsolutePath(repoPath) || !existsSync(repoPath) || !statSync(repoPath).isDirectory()) {
       return { ok: false, skipped: 'repo_not_found' };
     }
-    const pageRoot = sourceId === 'default' ? repoPath : join(repoPath, '.sources', sourceId);
+    const pageRoot = pageFolderUnder(repoPath, sourceId);
     const knownPath = recordedPath ?? recordedPathFromFileUri(recordedUri, pageRoot);
     filePath = knownPath ? join(pageRoot, knownPath) : resolvePageFilePath(repoPath, slug, sourceId);
     // Leak guard: refuse a file inside some OTHER source's own working tree
@@ -500,9 +515,10 @@ export async function writePageThrough(
     if (segmented && opts.frontmatterOverrides) {
       return { written: false, error: `page ${slug} is stored in segments, and its file is streamed as gbrain export writes it, without frontmatter overrides` };
     }
-    const md = segmented ? null : opts.fileText ?? serializePageToMarkdown(writtenPage, await engine.getTags(slug, { sourceId }), {
+    const rendered = segmented ? null : opts.fileText ?? serializePageToMarkdown(writtenPage, await engine.getTags(slug, { sourceId }), {
       frontmatterOverrides: opts.frontmatterOverrides,
     });
+    const md = rendered !== null && existsSync(filePath) ? (await import('./persistence/kept-frontmatter.ts')).withFileDigits(readFileSync(filePath, 'utf-8'), rendered) : rendered;
     // A segmented body alone over the cap is refused before its segments are streamed to measure the file.
     const overByBody = segmented && Number((writtenPage as { body_bytes?: number | string | null }).body_bytes ?? 0) > PUSH_SCAN_MAX_FILE_BYTES;
     const streamed = segmented && !overByBody ? await segmentedPageFile(engine, slug, sourceId) : null;
@@ -545,6 +561,7 @@ export async function writePageThrough(
     const fileChanged = () => (opts.expectedFileBytes !== undefined
       && (existsSync(filePath) ? readFileSync(filePath, 'utf-8') : null) !== opts.expectedFileBytes)
       || (opts.expectedFileHash !== undefined && hashFile(filePath) !== opts.expectedFileHash);
+    const seen = opts.expectedFileHash ?? (typeof opts.expectedFileBytes === 'string' ? sha256(opts.expectedFileBytes) : hashFile(filePath));
     if (fileChanged()) return { written: false, skipped: 'file_changed' };
 
     await engine.transaction(tx => bindOrigin(tx, { sourceId, slug, sourcePath: sourcePathToBind, onlyIfUnset: true, liveOnly: true }));
@@ -555,8 +572,8 @@ export async function writePageThrough(
     const changedWhileStaging = new Error('file_changed');
     const verify = () => { assertSourceFilesystemActive(); if (fileChanged()) throw changedWhileStaging; };
     try {
-      if (md !== null) atomicWriteFileSync(filePath, md, { verify });
-      else await writeStreamedFile(engine, filePath, streamed!, verify);
+      if (md !== null) writePageFile(filePath, md, seen, { verify });
+      else await writeStreamedFile(engine, filePath, streamed!, seen, verify);
     } catch (error) {
       if (error === changedWhileStaging) return { written: false, skipped: 'file_changed' };
       throw error;
@@ -613,7 +630,7 @@ async function segmentedPageFile(engine: BrainEngine, slug: string, sourceId: st
  * `revision_conflict`), keeping an existing file's mode as atomicWriteFileSync does, then renames it over `filePath`
  * after `verify`. Never held as one string, whatever its size.
  */
-async function writeStreamedFile(engine: BrainEngine, filePath: string, content: StreamedFileContent, verify: () => void): Promise<void> {
+async function writeStreamedFile(engine: BrainEngine, filePath: string, content: StreamedFileContent, seen: string | null, verify: () => void): Promise<void> {
   const { stageStreamedContent } = await import('./persistence/large-file.ts');
   let mode: number | null = null;
   try { if (existsSync(filePath)) mode = statSync(filePath).mode & 0o7777; } catch { /* stat raced a delete: default mode */ }
@@ -621,7 +638,7 @@ async function writeStreamedFile(engine: BrainEngine, filePath: string, content:
   await stageStreamedContent(engine, filePath, content, stage, mode);
   try {
     verify();
-    renameSync(stage.path, filePath);
+    replaceFile(filePath, stage.path, seen, stage.hash);
   } catch (error) {
     rmSync(stage.path, { force: true });
     throw error;
@@ -708,12 +725,13 @@ export async function deletePageThrough(
     if (!existsSync(filePath)) {
       return { removed: false, path: filePath, skipped: 'file_not_present' };
     }
+    const seen = opts.expectedFileBytes === undefined ? hashFile(filePath) : sha256(opts.expectedFileBytes);
     if (opts.expectedFileBytes !== undefined && readFileSync(filePath, 'utf-8') !== opts.expectedFileBytes) {
       return { removed: false, path: filePath, skipped: 'file_changed' };
     }
 
     assertSourceFilesystemActive();
-    unlinkSync(filePath);
+    replaceFile(filePath, null, seen);
     // Mirror writePageThrough (#2426): on a durability-hardened repo, commit
     // the removal (path-limited) so the post-commit hook pushes it. Pre-fix
     // the deletion sat in the working tree as an uncommitted ` D` — invisible

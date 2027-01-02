@@ -69,6 +69,8 @@ export interface VectorPoolAttempt {
   exact: boolean;
   /** Run the statement's `indexWalkSql` with INDEX_WALK_SETTINGS instead of `sql`. */
   indexWalk?: boolean;
+  /** Run the statement's `filteredWalkSql` with INDEX_WALK_SETTINGS instead of `sql`. */
+  filteredWalk?: boolean;
   /** Run the statement's `scopeScanSql` instead of `sql`. */
   scopeScan?: boolean;
 }
@@ -83,6 +85,8 @@ export interface VectorPoolAttempt {
  */
 export const INDEX_WALK_ESCALATIONS = 2;
 export const INDEX_WALK_ATTEMPT_BUDGET_MS = 2_000;
+/** For a walk over the sign-bit index: after a restart it also loads that index, which the next ones then find in memory. */
+export const BITS_WALK_ATTEMPT_BUDGET_MS = 4_000;
 export const INDEX_WALK_WIDEN_FACTOR = 4;
 
 /**
@@ -95,7 +99,7 @@ export function indexWalkMaxScanTuples(innerLimit: number, overfetch: number): n
   return Math.min(POOL_MAX_SCAN_TUPLES, Math.max(2_000, innerLimit * overfetch));
 }
 
-function recordPartialWalkRows(
+export function recordPartialWalkRows(
   cascade: VectorCascadeState | undefined,
   batch: VectorPoolBatch,
   innerLimit: number,
@@ -116,19 +120,24 @@ function recordPartialWalkRows(
  * attempt's 2 s budget (bounded by `cascade.deadline` when supplied), or during
  * an active walk I/O-pressure cooldown, this returns null and the caller runs
  * the pool.
+ *
+ * A walk over the sign-bit index (`stmt.bitsWalk`) has twice that budget
+ * (BITS_WALK_ATTEMPT_BUDGET_MS) and neither starts nor obeys the cooldown: the
+ * pool's statement would read more blocks, from the larger index.
  */
 export async function searchIndexWalk(
-  stmt: Pick<VectorSearchStatement, 'indexWalkSql' | 'scopeScanSql' | 'innerLimit' | 'indexWalkOverfetch'>,
+  stmt: Pick<VectorSearchStatement, 'indexWalkSql' | 'scopeScanSql' | 'innerLimit' | 'indexWalkOverfetch' | 'bitsWalk'>,
   limit: number,
   run: (attempt: VectorPoolAttempt) => Promise<VectorPoolBatch>,
   cascade?: VectorCascadeState,
 ): Promise<Record<string, unknown>[] | null> {
-  const attemptBudget = () => {
-    if (!cascade) return INDEX_WALK_ATTEMPT_BUDGET_MS;
-    return Math.min(INDEX_WALK_ATTEMPT_BUDGET_MS, Math.max(0, Math.floor(cascade.deadline - performance.now())));
+  const attemptBudget = (bits: boolean) => {
+    const most = bits ? BITS_WALK_ATTEMPT_BUDGET_MS : INDEX_WALK_ATTEMPT_BUDGET_MS;
+    return cascade ? Math.min(most, Math.max(0, Math.floor(cascade.deadline - performance.now()))) : most;
   };
   const attempt = async (kind: { indexWalk: true } | { scopeScan: true }, innerLimit = stmt.innerLimit) => {
-    const remainingMs = attemptBudget();
+    const isWalk = 'indexWalk' in kind;
+    const remainingMs = attemptBudget(isWalk && !!stmt.bitsWalk);
     if (remainingMs <= 0) {
       if (cascade) {
         cascade.walkTimedOut = true;
@@ -136,7 +145,6 @@ export async function searchIndexWalk(
       }
       return null;
     }
-    const isWalk = 'indexWalk' in kind;
     recordSearchArmAttempt(isWalk ? 'vector_index_walk' : 'vector_scope_scan');
     emitVectorCascadeEvent(cascade, isWalk ? { kind: 'walk_start', innerLimit, remainingMs } : { kind: 'scope_start', innerLimit, remainingMs });
     const startedAt = performance.now();
@@ -160,7 +168,7 @@ export async function searchIndexWalk(
         if (cascade) {
           if (isWalk) {
             cascade.walkTimedOut = true;
-            const recorded = cascade.admission.recordWalkTimeout(elapsedMs, remainingMs);
+            const recorded = stmt.bitsWalk ? { overran: false, bypassArmed: false } : cascade.admission.recordWalkTimeout(elapsedMs, remainingMs);
             if (recorded.overran) cascade.walkOverran = true;
             emitVectorCascadeEvent(cascade, { kind: 'walk_timeout', innerLimit, remainingMs, elapsedMs, bypassArmed: recorded.bypassArmed });
           } else {
@@ -173,7 +181,7 @@ export async function searchIndexWalk(
     }
   };
   if (stmt.indexWalkSql) {
-    const gate = cascade?.admission.beginIndexWalkAttempt();
+    const gate = stmt.bitsWalk ? undefined : cascade?.admission.beginIndexWalkAttempt();
     if (gate?.bypass) {
       cascade!.walkBypassed = true;
       emitVectorCascadeEvent(cascade, { kind: 'walk_bypassed_pressure', innerLimit: stmt.innerLimit });
@@ -225,6 +233,13 @@ export async function searchIndexWalk(
  */
 export const POOL_MAX_SCAN_TUPLES = 20_000;
 
+/**
+ * How long a full page from a short HNSW-ordered window waits for the exact scan (#14616). The scan reads every chunk,
+ * so on a large brain, where the window is short because the walk stopped at POOL_MAX_SCAN_TUPLES, it can't finish in
+ * time and the page the walk found is the answer.
+ */
+export const SHORT_WINDOW_EXACT_BUDGET_MS = 300;
+
 export function remainingVectorBudget(deadline: number): number {
   const remaining = Math.floor(deadline - performance.now());
   if (remaining <= 0) throw Object.assign(new Error('Vector candidate deadline exhausted'), { code: '57014' });
@@ -237,7 +252,11 @@ export function remainingVectorBudget(deadline: number): number {
  * ordered by an iterative HNSW scan (HNSW_ORDERED_POOL_SETTINGS): a short
  * window then means the scan reached `hnsw.max_scan_tuples`, which a wider
  * window does not raise, so the exact fallback comes next with the rest of the
- * deadline. A non-iterative scan stops at `ef_search`, which widening raises,
+ * deadline. Rows that fill the limit don't change that: the walk can miss the
+ * nearest chunks and fill the page with far ones (#14616), so they answer only
+ * if no other chunk is eligible or the exact scan doesn't finish within
+ * SHORT_WINDOW_EXACT_BUDGET_MS. After a timeout or under pressure they answer
+ * at once. A non-iterative scan stops at `ef_search`, which widening raises,
  * so it keeps widening.
  *
  * When `cascade` is supplied (Postgres), walk/scopeScan/pool/exact share one
@@ -279,6 +298,7 @@ export async function searchVectorPool(
   let reason: 'candidate_budget' | 'iterative_scan_unavailable' | 'deadline' =
     postTimeout ? 'deadline' : indexed && !iterative ? 'iterative_scan_unavailable' : 'candidate_budget';
   let releasePostTimeoutPool: (() => void) | null = null;
+  let filled: Record<string, unknown>[] | null = null;
 
   const updateBest = (candidate: VectorPoolBatch) => {
     if (candidate.rows.length > bestBatch.rows.length) {
@@ -326,11 +346,15 @@ export async function searchVectorPool(
       batch = await run({ innerLimit, maxScanTuples: POOL_MAX_SCAN_TUPLES, remainingMs: rem, exact: false });
       updateBest(batch);
       emitVectorCascadeEvent(cascade, { kind: 'pool_ok', rows: batch.rows.length, candidatePool: batch.candidatePool });
-      if (batch.rows.length >= limit) {
-        recordSearchArmSuccess('vector');
-        return batch.rows;
-      }
       const pressureNow = isUnderWalkPressure();
+      if (batch.rows.length >= limit) {
+        if (!hnswOrdered || batch.candidatePool >= innerLimit || needsSerializedPool || pressureNow) {
+          recordSearchArmSuccess('vector');
+          return batch.rows;
+        }
+        filled = batch.rows;
+        deadline = Math.min(deadline, performance.now() + SHORT_WINDOW_EXACT_BUDGET_MS);
+      }
       if (batch.candidatePool < innerLimit) {
         if (!indexed) {
           recordSearchArmSuccess('vector');
@@ -406,6 +430,10 @@ export async function searchVectorPool(
     reason = 'deadline';
   } finally {
     releasePostTimeoutPool?.();
+  }
+  if (filled) {
+    recordSearchArmSuccess('vector');
+    return filled;
   }
   if (reason === 'deadline') recordSearchArmStatus('vector', 'timeout');
   recordVectorPoolUnderfilled();

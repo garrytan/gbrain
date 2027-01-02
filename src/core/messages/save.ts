@@ -1,39 +1,98 @@
 /**
- * Adds the waiting messages of a queue to their pages.
+ * Adds the waiting messages of a queue to the pages of its account's source, through `connectors/saving.ts`.
  *
- * Text is only ever added: the first messages of a chat's day create the page, everything after goes through
- * `append_page`, which adds text at the end and adds nothing twice for one request ID. No page is read to build
- * another version of it, so an incomplete read can't shorten a page, and what the owner wrote on it stays.
+ * Text is only ever added, once for each request ID, so what the owner wrote on a page stays. A batch that fails stays in
+ * the queue and is tried again after RETRY_MS, without an end. Batches of other days go on.
  *
- * A batch that fails stays in the queue and is tried again after RETRY_MS, without an end. Batches of other pages go on.
- * After an error the write's own receipt decides: committed counts as saved, still pending keeps the request ID, ended
- * without a change gets a new one.
+ * The brain and this queue are two files, and either can be put back to an older copy. So the brain keeps how much of the
+ * queue it has (`Saved`), which goes back with it:
+ * - It has less than the queue thinks: each batch after that is asked about, and what the brain lost waits again.
+ * - It has more, or another queue of this account wrote last: messages from before now may be on their page already, so
+ *   they are compared with it. In doubt a message is there twice rather than not at all.
  */
-import { dirname } from 'node:path';
-import type { BrainEngine } from '../engine.ts';
-import type { OperationContext } from '../ops/contract.ts';
-import { OperationError } from '../ops/contract.ts';
-import { admitPageAppend } from '../persistence/page-append.ts';
-import { initializeLocalPersistence, requestPrincipalForContext, submitPageMutation } from '../persistence/page-mutations.ts';
-import { getWriteRequest } from '../persistence/journal.ts';
-import { isTerminalWriteState } from '../persistence/types.ts';
-import { chatKey, messageDay, messageLines, pageHead, pageSlug, speakerLabelOf } from './page.ts';
-import { holdLock, type Batch, type MessageQueue, type QueuedMessage } from './queue.ts';
-import type { MessageSource } from './source.ts';
+import { setImmediate as breathe } from 'node:timers/promises';
+import { isValidTimeZone } from '../cycle/cycle-date.ts';
+import { collectorStopOf, type CollectorRun, type TextAdded } from '../connectors/saving.ts';
+import { compareReports, noteLost } from './gap.ts';
+import { chatKey, messageBlocks, messageDay, messageLines, pageHead, sameMessage, speakerLabelOf } from './page.ts';
+import { whenFree, type Batch, type MessageQueue, type QueuedMessage } from './queue.ts';
 
 const MINUTE = 60_000;
 export const RETRY_MS: readonly number[] = [MINUTE, 5 * MINUTE, 15 * MINUTE, 60 * MINUTE];
-/** The most text one page write carries, and the size at which a day goes on in a second page (`<day>-2`). */
+/** The most text one addition carries, and the size at which a day goes on in a second page (`<day>-2`). */
 export const BATCH_BYTES = 512 * 1024;
 export const PAGE_BYTES = 1024 * 1024;
 const READ_AT_ONCE = 1000;
+/** How far the clocks of a phone and this machine may be apart. */
+const CLOCKS_MS = 10 * MINUTE;
 
-export interface PageWriter {
-  /** Resolves once the write committed; throws otherwise. */
-  write(batch: Batch): Promise<void>;
-  /** What became of the batch's request, however long ago: `none` when nothing was admitted under its ID. */
-  outcome(batch: Batch): Promise<'none' | 'pending' | 'committed' | 'ended'>;
-  page(slug: string): Promise<'live' | 'deleted' | 'none'>;
+/** What the brain knows of the queues of an account: how many batches of each it has, which one wrote last, and the time of the collector's last good report. */
+export interface Saved { last: string; queues: Record<string, number>; report: number | null }
+
+export interface SaveOptions {
+  timezone: string;
+  /** Also save groups the owner has written nothing in. */
+  allGroups?: boolean;
+  /** What arrived before this time stays off the pages; `later`: everything does. */
+  pagesFrom?: string | null;
+  now?: () => number;
+}
+
+export interface SaveResult { saved: number; failed: number; unsaved: number }
+
+export const itemOf = ({ day, part }: Pick<Batch, 'day' | 'part'>): string => (part === 1 ? day : `${day}/${part}`);
+const pathOf = (queue: MessageQueue, { day, part }: Pick<Batch, 'day' | 'part'>): string => `${queue.app}/${day}${part === 1 ? '' : `-${part}`}.md`;
+
+/** A source's settings as its collector left them, so that `gbrain sync` saves like the server does. */
+export function saveOptionsOf(settings: CollectorRun['source']['settings']): SaveOptions {
+  const { timezone, groups, pages_from: from } = settings;
+  return { pagesFrom: typeof from === 'string' ? from : null, timezone: typeof timezone === 'string' && isValidTimeZone(timezone) ? timezone : 'UTC', allGroups: groups === 'all' };
+}
+
+export async function saveWaiting(queue: MessageQueue, run: CollectorRun, opts: SaveOptions): Promise<SaveResult> {
+  const now = opts.now ?? Date.now;
+  const result: SaveResult = { saved: 0, failed: 0, unsaved: 0 };
+  const before = run.position<Saved>();
+  await reconcile(queue, run, before, now());
+  const report = await whenFree(() => compareReports(queue, before, now()));
+  try {
+    await whenFree(() => queue.keepBack(opts.pagesFrom ?? null));
+    if (opts.allGroups) await whenFree(() => queue.releaseHeld());
+    const planner = new Planner(queue, run, opts.timezone);
+    await saveDue(queue, run, now, result);
+    for (let after: QueuedMessage | undefined; ;) {
+      const rows = queue.waiting(READ_AT_ONCE, after);
+      if (!rows.length) break;
+      after = rows.at(-1);
+      if (await planner.plan(rows, now())) await saveDue(queue, run, now, result);
+    }
+  } finally {
+    await run.keep({ last: queue.queueId, queues: { ...before?.queues, [queue.queueId]: queue.seq }, report } satisfies Saved);
+  }
+  result.unsaved = queue.unsavedCount();
+  return result;
+}
+
+/** Brings the queue in line with what the brain really has. */
+async function reconcile(queue: MessageQueue, run: CollectorRun, saved: Saved | null, now: number): Promise<void> {
+  const compare = () => queue.set('compare_before', new Date(now + CLOCKS_MS).toISOString());
+  const known = saved?.queues[queue.queueId] ?? 0;
+  if (known > queue.seq) {
+    // This file is an older copy of itself. What it saves from here on are other batches than the brain has under those numbers.
+    await whenFree(() => queue.tx(() => { compare(); queue.renew(); }));
+  } else if (saved && saved.last !== queue.queueId) await whenFree(compare);
+  const from = Number(queue.get('asked_from') ?? 0);
+  for (let seq = Math.max(from, known > queue.seq ? 0 : known); ;) {
+    const batches = queue.savedAfter(seq, 200);
+    if (!batches.length) return;
+    for (const batch of batches) {
+      seq = batch.seq;
+      if (await run.outcome(batch.id) === 'committed') continue;
+      // A brain that was copied elsewhere may have the page and not know the request.
+      if (batch.kept) await whenFree(() => queue.tx(() => { compare(); queue.reopen(batch.id); }));
+      else if (await run.page(itemOf(batch)) === null) await whenFree(() => noteLost(queue, batch, now));
+    }
+  }
 }
 
 function ambiguousNames(queue: MessageQueue, chat: string): Set<string> {
@@ -45,153 +104,128 @@ function ambiguousNames(queue: MessageQueue, chat: string): Set<string> {
   return new Set([...people].filter(([, senders]) => senders.size > 1).map(([label]) => label));
 }
 
-/** Turns every waiting message into a batch for its page, oldest first; a page with an unsaved batch waits for it. */
-export function planBatches(queue: MessageQueue, timezone: string, now: number = Date.now()): number {
-  let planned = 0;
-  let after = 0;
-  const open = queue.openSlugs();
-  for (;;) {
-    const rows = queue.waiting(READ_AT_ONCE, after);
-    if (!rows.length) return planned;
-    after = rows.at(-1)!.id;
-    planned += queue.tx(() => planRows(queue, rows, timezone, open, now));
-  }
-}
+/** Turns waiting messages into batches for their pages; a day with an unsaved batch waits for it. */
+class Planner {
+  private readonly open: ReadonlySet<string>;
+  private readonly compareBefore: string;
+  /** What a day's pages have that this queue didn't put there: how often each message is left to be recognised. */
+  private readonly strangers = new Map<string, Map<string, number>>();
 
-function planRows(queue: MessageQueue, rows: readonly QueuedMessage[], timezone: string, open: ReadonlySet<string>, now: number): number {
-  const days = new Map<string, QueuedMessage[]>();
-  for (const row of rows) {
-    const id = `${row.message.chat}\u0000${messageDay(row.message, timezone)}`;
-    days.set(id, [...days.get(id) ?? [], row]);
+  constructor(private readonly queue: MessageQueue, private readonly run: CollectorRun, private readonly timezone: string) {
+    this.open = queue.openDays();
+    this.compareBefore = queue.get('compare_before') ?? '';
   }
-  let planned = 0;
-  for (const group of days.values()) {
+
+  async plan(rows: readonly QueuedMessage[], now: number): Promise<number> {
+    const days = new Map<string, QueuedMessage[]>();
+    for (const row of rows) {
+      const id = `${row.message.chat}\u0000${messageDay(row.message, this.timezone)}`;
+      const group = days.get(id);
+      if (group) group.push(row); else days.set(id, [row]);
+    }
+    let planned = 0;
+    for (const group of days.values()) {
+      planned += await this.planDay(group, now);
+      await breathe();
+    }
+    return planned;
+  }
+
+  private async planDay(group: readonly QueuedMessage[], now: number): Promise<number> {
+    const { queue, timezone } = this;
     const { message: first } = group[0]!;
-    const day = messageDay(first, timezone);
-    const chat = queue.chat(first.chat, { key: chatKey(queue.app, first.chat), group: first.group, name: group.map(r => r.message.chatName).filter(Boolean).at(-1) ?? null });
-    const base = pageSlug(queue.app, chat.key, day);
-    const slugs = (part: number) => (part === 1 ? base : `${base}-${part}`);
-    let part = 1;
-    while (queue.pageBytes(slugs(part + 1)) !== null) part++;
-    if ([...Array(part)].some((_, i) => open.has(slugs(i + 1)))) continue;
+    const date = messageDay(first, timezone);
+    const chat = await whenFree(() => queue.chat(first.chat, { key: chatKey(queue.app, first.chat), group: first.group, name: group.map(r => r.message.chatName).filter(Boolean).at(-1) ?? null }));
+    const day = `${chat.key}/${date}`;
+    if (this.open.has(day)) return 0;
+    const strangers = group.some(row => row.message.sentAt < this.compareBefore) ? await this.strangersOn(day, chat.group) : null;
     const ambiguous = ambiguousNames(queue, first.chat);
     const ordered = [...group].sort((a, b) => (a.message.sentAt < b.message.sentAt ? -1 : a.message.sentAt > b.message.sentAt ? 1 : a.id - b.id));
-    let text = '';
-    let ids: number[] = [];
-    const flush = () => {
-      if (!ids.length) return;
-      const bytes = queue.pageBytes(slugs(part));
-      if (bytes !== null && bytes + Buffer.byteLength(text, 'utf8') > PAGE_BYTES) part++;
-      const slug = slugs(part);
-      queue.addBatch({ slug, mode: queue.pageBytes(slug) === null ? 'create' : 'append', text, ids,
-        head: pageHead({ app: queue.app, key: chat.key, day, timezone, name: chat.name, group: chat.group }) }, now);
-      planned++;
-      text = ''; ids = [];
-    };
-    for (const row of ordered) {
-      const lines = `${messageLines(row.message, timezone, ambiguous)}\n`;
-      if (ids.length && Buffer.byteLength(text, 'utf8') + Buffer.byteLength(lines, 'utf8') > BATCH_BYTES) flush();
-      text += lines; ids.push(row.id);
-    }
-    flush();
+    const head = pageHead({ app: queue.app, key: chat.key, day: date, timezone, name: chat.name, group: chat.group });
+    return whenFree(() => queue.tx(() => {
+      let planned = 0;
+      let text = '';
+      let known = '';
+      let taken: QueuedMessage[] = [];
+      const flush = () => {
+        if (!taken.length) return;
+        let { part, bytes } = queue.dayPart(day);
+        if (bytes && bytes + Buffer.byteLength(text, 'utf8') > PAGE_BYTES) part++;
+        queue.addBatch({ day, part, head, text, known, ids: taken.map(row => row.id), sent: { first: taken[0]!.message.sentAt, last: taken.at(-1)!.message.sentAt } }, now);
+        planned++;
+        text = ''; known = ''; taken = [];
+      };
+      for (const row of ordered) {
+        const lines = `${messageLines(row.message, timezone, ambiguous, key => queue.sentAt(key))}\n`;
+        if (taken.length && Buffer.byteLength(text, 'utf8') + Buffer.byteLength(lines, 'utf8') > BATCH_BYTES) flush();
+        const same = sameMessage(lines, chat.group);
+        const there = row.message.sentAt < this.compareBefore ? strangers?.get(same) ?? 0 : 0;
+        if (there > 0) { strangers!.set(same, there - 1); known += lines; } else text += lines;
+        taken.push(row);
+      }
+      flush();
+      return planned;
+    }));
   }
-  return planned;
+
+  private async strangersOn(day: string, group: boolean): Promise<Map<string, number>> {
+    const before = this.strangers.get(day);
+    if (before) return before;
+    const counts = new Map<string, number>();
+    const count = (text: string, by: number) => { for (const block of messageBlocks(text)) { const same = sameMessage(block, group); counts.set(same, (counts.get(same) ?? 0) + by); } };
+    let part = 1;
+    for (; ; part++) {
+      const page = await this.run.page(itemOf({ day, part }));
+      if (page === null) break;
+      count(page, 1);
+      // Another copy of this queue may have gone on in a part this one doesn't know.
+      if (part >= this.queue.dayPart(day).part) await whenFree(() => this.queue.setDayPart(day, { part, bytes: Buffer.byteLength(page, 'utf8') }));
+    }
+    for (const text of this.queue.savedText(day)) count(text, -1);
+    this.strangers.set(day, counts);
+    return counts;
+  }
 }
 
-export interface SaveOptions {
-  timezone: string;
-  /** Also save groups the owner has written nothing in. */
-  allGroups?: boolean;
-  now?: () => number;
-  signal?: AbortSignal;
-}
-
-export interface SaveResult { saved: number; failed: number; unsaved: number }
-
-const failureOf = (error: unknown): { code: string; message: string } => ({
-  code: error instanceof OperationError ? error.code : 'error',
-  message: error instanceof Error ? error.message : String(error),
-});
-
-export async function saveWaiting(queue: MessageQueue, writer: PageWriter, opts: SaveOptions): Promise<SaveResult> {
-  const now = opts.now ?? Date.now;
-  const result: SaveResult = { saved: 0, failed: 0, unsaved: 0 };
-  // Two processes that retry one batch could both add it, each under another request ID.
-  const lock = queue.path === ':memory:' ? null : holdLock(dirname(queue.path), 'save');
-  if (queue.path !== ':memory:' && !lock) return { ...result, unsaved: queue.unsavedCount() };
-  try {
-    if (opts.allGroups) queue.releaseHeld();
-    await saveDue(queue, writer, opts, now, result);
-  } finally { lock?.close(); }
-  result.unsaved = queue.unsavedCount();
-  return result;
-}
-
-async function saveDue(queue: MessageQueue, writer: PageWriter, opts: SaveOptions, now: () => number, result: SaveResult): Promise<void> {
-  planBatches(queue, opts.timezone, now());
+async function saveDue(queue: MessageQueue, run: CollectorRun, now: () => number, result: SaveResult): Promise<void> {
   const stuck = new Set<string>();
   for (const batch of queue.dueBatches(now())) {
-    if (opts.signal?.aborted) break;
-    if (stuck.has(batch.slug)) continue;
-    if (await saveBatch(queue, writer, batch, now)) result.saved++;
-    else { result.failed++; stuck.add(batch.slug); }
+    if (stuck.has(batch.day)) continue;
+    if (await saveBatch(queue, run, batch, now)) result.saved++;
+    else { result.failed++; stuck.add(batch.day); }
   }
 }
 
-async function saveBatch(queue: MessageQueue, writer: PageWriter, batch: Batch, now: () => number): Promise<boolean> {
-  try {
-    queue.startAttempt(batch.id);
-    await writer.write(batch);
-    queue.batchSaved(batch.id, now());
-    return true;
-  } catch (error) {
-    const failure = failureOf(error);
-    const wait = RETRY_MS[Math.min(batch.attempts, RETRY_MS.length - 1)]!;
-    queue.batchFailed(batch.id, failure, now() + wait, now());
+/** Once the text of a batch is in, or is found to be in, the batch counts as saved. */
+async function saveBatch(queue: MessageQueue, run: CollectorRun, batch: Batch, now: () => number): Promise<boolean> {
+  const failed = (code: string, message: string) => whenFree(() => queue.batchFailed(batch.id, { code, message }, now() + RETRY_MS[Math.min(batch.attempts, RETRY_MS.length - 1)]!, now()));
+  const done = async () => { await whenFree(() => queue.batchSaved(batch.id, now())); return true; };
+  if (!batch.text) return done();
+  await whenFree(() => queue.startAttempt(batch.id));
+  for (; ;) {
+    let added: TextAdded;
     try {
-      const outcome = await writer.outcome(batch);
-      if (outcome === 'committed') { queue.batchSaved(batch.id, now()); return true; }
-      if (outcome === 'pending') return false;
-      const page = await writer.page(batch.slug);
-      const mode = page === 'live' ? 'append' : 'create';
-      if (outcome === 'ended' || mode !== batch.mode) queue.resubmit(batch.id, mode);
-    } catch {
-      // The brain can't be asked right now; the batch keeps its request ID and is tried again.
+      added = await run.addText({ item: itemOf(batch), path: pathOf(queue, batch), part: batch.day.split('/')[0], private: false, head: batch.head, text: batch.text, requestId: batch.id });
+    } catch (error) {
+      // A run that was only stopped says nothing about this batch. After anything else the next run begins with another one.
+      if (!collectorStopOf(error, run.signal)) await failed(codeOf(error), error instanceof Error ? error.message : String(error));
+      throw error;
     }
-    return false;
+    switch (added.status) {
+      case 'saved':
+      case 'unchanged': return done();
+      case 'pending': await failed('pending', 'The brain has taken the messages and not put them on their page yet.'); return false;
+      case 'refused':
+        if (added.code !== 'path_taken') {
+          await failed(added.code, added.message);
+          if (await run.outcome(batch.id) === 'ended') await whenFree(() => queue.resubmit(batch.id));
+          return false;
+        }
+    }
+    // The owner deleted that page, or something else is in its place: it stays as it is, and the day goes on in a page of its own.
+    await whenFree(() => queue.nextPart(batch));
+    batch.part++;
   }
 }
 
-/** Writes batches into `source` as the trusted local writer; a source that took its ID later gets nothing. */
-export function brainPageWriter(context: OperationContext, source: MessageSource): PageWriter {
-  const ctx: OperationContext = { ...context, expectedSourceIncarnation: source.incarnation };
-  const sourceId = source.id;
-  const engine: BrainEngine = ctx.engine;
-  const committed = (receipt: Record<string, unknown>) => {
-    if (receipt.state === 'committed') return;
-    throw new OperationError(String(receipt.error_code ?? 'write_pending'), `The page write is ${String(receipt.state ?? 'pending')}.`, 'It is tried again by itself.');
-  };
-  return {
-    async write(batch) {
-      if (batch.mode === 'append') {
-        committed(await admitPageAppend(ctx, { slug: batch.slug, source_id: sourceId, text: batch.text, request_id: batch.id, region: 'truth' }));
-        return;
-      }
-      // A page the owner deleted keeps its row for a while; the new page takes its place without the deleted text.
-      const old = await engine.readPageSnapshot(batch.slug, { sourceId, includeDeleted: true });
-      committed(await submitPageMutation(ctx, { operation: 'put_page', params: { slug: batch.slug, source_id: sourceId, content: batch.head + batch.text, request_id: batch.id,
-        ...(old?.page.deleted_at ? { expected_revision: old.revision } : {}) } }));
-    },
-    async outcome(batch) {
-      await initializeLocalPersistence(ctx);
-      const row = await getWriteRequest(engine, await requestPrincipalForContext(ctx), batch.id);
-      if (!row) return 'none';
-      if (row.state === 'committed') return 'committed';
-      return isTerminalWriteState(row.state) ? 'ended' : 'pending';
-    },
-    async page(slug) {
-      const snapshot = await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
-      return !snapshot ? 'none' : snapshot.page.deleted_at ? 'deleted' : 'live';
-    },
-  };
-}
+const codeOf = (error: unknown): string => { const { code } = error as { code?: unknown }; return typeof code === 'string' ? code : 'error'; };

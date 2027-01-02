@@ -11,11 +11,8 @@
  * deterministic, parsed from the ORIGINAL query (never the LLM-expanded
  * variant) so the recall arm stays bit-for-bit reproducible.
  *
- * Precision-first (D4): this returns a CANDIDATE. The arm fires only when a
- * resolvable seed entity is also found (seed resolution lives in
- * relational-recall.ts). Patterns require the relation phrase and the entity
- * to be adjacent, so "who invested TIME in learning Rust" does not match the
- * "who invested in <seed>" pattern.
+ * Precision-first (D4): this returns a CANDIDATE. The arm fires only when a resolvable seed entity
+ * is also found (seed resolution lives in relational-recall.ts).
  *
  * Vocabulary (D2): the default bank covers the common archetypes; a schema
  * pack can extend it with `extraVerbs`. Every emitted link_type is validated

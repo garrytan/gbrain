@@ -7,12 +7,13 @@
  * src/commands/doctor/registry.ts and src/core/doctor-categories.ts.
  */
 
+import { onOffWord } from '../../../core/config-switches.ts';
 import { lstatSync } from 'node:fs';
 import { EMBED_SKIP_FILTER_FRAGMENT } from '../../../core/embed-skip.ts';
 import { startHeartbeat } from '../../../core/progress.ts';
 import { checkUnverifiedExtractions } from './extraction-sync.ts';
 import type { Check } from '../../doctor.ts';
-import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
+import { connectedEngine, entryChecks, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { agentFix, checkError, doctorVerify, withSkippedSegmented } from '../check-fix.ts';
 import { scanDeadline } from '../budget.ts';
 import { isMissingSchemaObject } from '../../../core/utils.ts';
@@ -23,6 +24,9 @@ import { DEFAULT_BYTES_WARN } from '../../../core/content-sanity.ts';
 import type { BrainEngine } from '../../../core/engine.ts';
 import { rethrowCapabilityRefusal } from '../../../core/engine-capability-refusal.ts';
 import { loadGbrainEnvFile } from '../../../core/gbrain-env-file.ts';
+import { MEMBER_PAGE_PREFIX, SCOPE_PAGE_SLUG } from '../../../core/access/principals.ts';
+import { isHoldingSlug } from '../../../core/facts-fence.ts';
+import { pageBodyBytesSql } from '../../../core/page-size-policy.ts';
 import { isSegmentedPage, pageBodyBytes } from '../../../core/page-body/page-shape.ts';
 import { preparationConfigView } from '../../../core/persistence/config-snapshot.ts';
 import { ReadDeadlineError, withReadDeadline } from '../../../core/read-deadline.ts';
@@ -73,11 +77,13 @@ function isPureOversizeWarnEvent(ev: ContentSanityAuditEvent): boolean {
     && typeof ev.source_id === 'string' && ev.source_id.length > 0;
 }
 
+/** #14818: a page `remember` keeps its facts on. It grows with every fact and nobody can split it, so its size alone is no warning. */
+const isFactLedgerSlug = (slug: string): boolean => isHoldingSlug(slug) || slug === SCOPE_PAGE_SLUG || slug.startsWith(MEMBER_PAGE_PREFIX);
+
 function needsPreparationConfigView(kind: BrainEngine['kind']): boolean {
   switch (kind) {
     case 'postgres': return true;
-    case 'pglite':
-    case 'rust': return false;
+    case 'pglite': return false;
     default: {
       const unreachable: never = kind;
       return unreachable;
@@ -108,11 +114,11 @@ async function resolveSettlementBytesWarn(engine: BrainEngine): Promise<{ bytesW
   const rows = keysToRead.length ? await engine.getConfigValues(keysToRead) : [];
   const disabled = rows.find(row => row.key === 'content_sanity.disabled')?.value;
   const warn = rows.find(row => row.key === 'content_sanity.bytes_warn')?.value;
-  if (disabled && disabled !== 'true' && disabled !== 'false') throw new Error('Invalid content_sanity.disabled');
+  if (disabled && onOffWord(disabled) === undefined) throw new Error('Invalid content_sanity.disabled');
   if (warn && (!/^[1-9]\d*$/.test(warn.trim()) || !Number.isFinite(Number(warn)))) throw new Error('Invalid content_sanity.bytes_warn');
   return {
     bytesWarn: localWarn ?? (warn ? Number(warn) : DEFAULT_BYTES_WARN),
-    disabled: localDisabled ?? (disabled === 'true'),
+    disabled: localDisabled ?? onOffWord(disabled) === true,
   };
 }
 
@@ -198,7 +204,7 @@ async function settleOversizeWarnEvents(
 async function runContentSanity(ctx: DoctorContext): Promise<Check[]> {
   const { args, progress } = ctx;
   const engine = connectedEngine(ctx);
-  const checks: Check[] = [];
+  const checks: Check[] = entryChecks(ctx);
 
   // 11b. Content sanity checks (v0.41).
   //
@@ -237,14 +243,20 @@ async function runContentSanity(ctx: DoctorContext): Promise<Check[]> {
       ? await preparationConfigView(deadlineBoundEngine(engine))
       : engine;
     const bytesBlock = await (await import('../../../core/import-screen.ts')).effectiveBytesBlock(configEngine);
+    // A segmented page has its size in body_bytes; a schema from before that column has inline bodies only.
+    const segmentedSchema = await engine.executeRaw('SELECT p.body_storage, p.body_bytes FROM pages p LIMIT 0').then(() => true, (e: unknown) => {
+      if (isMissingSchemaObject(e, 'column', 'body_storage')) return false;
+      throw e;
+    });
+    const bodyBytes = segmentedSchema ? pageBodyBytesSql('p') : "(octet_length(p.compiled_truth) + octet_length(COALESCE(p.timeline, '')))";
     // #1871: engine.executeRaw, not the dead-on-PGLite postgres singleton.
     const rows = await engine.executeRaw<{ slug: string; source_id: string; bytes: number }>(
       `SELECT p.slug, p.source_id,
-              octet_length(p.compiled_truth) + octet_length(COALESCE(p.timeline, '')) AS bytes
+              ${bodyBytes} AS bytes
        FROM pages p
        WHERE p.deleted_at IS NULL
          AND ${EMBED_SKIP_FILTER_FRAGMENT}
-         AND (octet_length(p.compiled_truth) + octet_length(COALESCE(p.timeline, ''))) > $1
+         AND ${bodyBytes} > $1
        ORDER BY bytes DESC
        LIMIT ${OVERSIZED_LIST_LIMIT + 1}`,
       [bytesBlock],
@@ -256,29 +268,23 @@ async function runContentSanity(ctx: DoctorContext): Promise<Check[]> {
     const [skipped] = await engine.executeRaw<{ n: number; chunkless: number }>(`SELECT COUNT(*)::int AS n,
          COUNT(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM content_chunks cc WHERE cc.page_id = p.id))::int AS chunkless FROM pages p
        WHERE p.deleted_at IS NULL AND p.frontmatter->'embed_skip'->>'reason' = 'oversized'
-         AND (octet_length(p.compiled_truth) + octet_length(COALESCE(p.timeline, ''))) <= $1`, [bytesBlock]);
+         AND ${bodyBytes} <= $1`, [bytesBlock]);
     const backfillable = Number(skipped?.n ?? 0);
     const chunklessMarked = Number(skipped?.chunkless ?? 0);
-    // Decision #10: a segmented page's body columns are NULL, so both size scans above pass it by.
-    const [segmented] = await engine.executeRaw<{ n: number }>(`SELECT COUNT(*)::int AS n FROM pages p WHERE p.deleted_at IS NULL AND p.body_storage = 'segmented'`).catch((e: unknown) => {
-      if (isMissingSchemaObject(e, 'column', 'body_storage')) return [];
-      throw e;
-    });
-    const oversizedCheck = (check: Check) => checks.push(withSkippedSegmented(check, Number(segmented?.n ?? 0)));
     if (backfillable > 0) {
-      oversizedCheck({
+      checks.push({
         name: 'oversized_pages',
         status: 'warn',
         // #7184: a marked page keeps its chunks once healed or rewritten, so say how many are truly invisible.
         message: `${backfillable} page(s) still carry the size-skip marker an older gbrain wrote, and now fit under the ${bytesBlock}-byte bytes_block: `
           + `${chunklessMarked} have no chunks, so not even keyword search finds them, and ${backfillable - chunklessMarked} are keyword-only with no vectors. `
-          + 'A page whose rewrite fails (an invalid fence, for example) keeps the marker until its content is repaired. Fix: gbrain reindex --oversized (free, CPU only; pages over 1 MiB then wait for embedding approval).',
+          + 'The next gbrain embed --stale takes the marker off by itself. Fix: gbrain reindex --oversized does it now (free, CPU only).',
         details: { marked: backfillable, chunkless: chunklessMarked },
-        fix: agentFix(['gbrain', 'reindex', '--oversized'], 'Re-chunks the size-skipped pages so keyword search finds them; it calls no paid provider and holds large pages for embedding approval.',
+        fix: agentFix(['gbrain', 'reindex', '--oversized'], 'Re-chunks the size-skipped pages so keyword search finds them; it calls no paid provider, and the next embed run gives the pages their vectors.',
           'oversized_pages', { docs: 'docs/guides/memory-boundaries.md#large-pages-upgrade' }),
       });
     } else if (rows.length === 0) {
-      oversizedCheck({
+      checks.push({
         name: 'oversized_pages',
         status: 'ok',
         message: `No pages exceed ${bytesBlock} bytes (excluding embed_skip pages, which already took the accepted non-embeddable remediation)`,
@@ -288,7 +294,7 @@ async function runContentSanity(ctx: DoctorContext): Promise<Check[]> {
       const top = oversizeRows.slice(0, 3)
         .map(r => `${r.slug} (${r.bytes}b, src=${r.source_id})`)
         .join('; ');
-      oversizedCheck({
+      checks.push({
         name: 'oversized_pages',
         status: 'warn',
         details: { count: Math.min(rows.length, OVERSIZED_LIST_LIMIT), exact: !capped, ...(capped ? { limit: OVERSIZED_LIST_LIMIT } : {}) },
@@ -303,14 +309,14 @@ async function runContentSanity(ctx: DoctorContext): Promise<Check[]> {
 
   progress.heartbeat('scraper_junk_pages');
   try {
-    const { assessContentSanity } = await import('../../../core/content-sanity.ts');
-    const { loadOperatorLiterals } = await import('../../../core/content-sanity-literals.ts');
-    const literals = loadOperatorLiterals();
+    const { assessContentSanity, skippedJunkPatterns } = await import('../../../core/content-sanity.ts');
+    const { loadImportSanityConfig } = await import('../../../core/import-screen.ts');
+    const { cs, extraLiterals: literals } = await loadImportSanityConfig(engine);
     const scanLimit = fullContentAudit ? null : 1000;
     // #1871: engine.executeRaw, not the dead-on-PGLite postgres singleton.
     const rows = scanLimit
       ? await engine.executeRaw(
-          `SELECT p.slug, p.source_id, p.title,
+          `SELECT p.slug, p.source_id, p.type, p.title,
                   LEFT(p.compiled_truth, 2048) AS body_head,
                   LEFT(COALESCE(p.timeline, ''), 1024) AS tl_head,
                   p.frontmatter
@@ -321,7 +327,7 @@ async function runContentSanity(ctx: DoctorContext): Promise<Check[]> {
           [scanLimit],
         )
       : await engine.executeRaw(
-          `SELECT p.slug, p.source_id, p.title,
+          `SELECT p.slug, p.source_id, p.type, p.title,
                   LEFT(p.compiled_truth, 2048) AS body_head,
                   LEFT(COALESCE(p.timeline, ''), 1024) AS tl_head,
                   p.frontmatter
@@ -329,7 +335,7 @@ async function runContentSanity(ctx: DoctorContext): Promise<Check[]> {
             WHERE p.deleted_at IS NULL`,
         );
     const hits: Array<{ slug: string; matched: string[] }> = [];
-    const scanRows = rows as unknown as Array<{ slug: string; source_id: string; title: string; body_head: string; tl_head: string; frontmatter: Record<string, unknown> | null }>;
+    const scanRows = rows as unknown as Array<{ slug: string; source_id: string; type: string; title: string; body_head: string; tl_head: string; frontmatter: Record<string, unknown> | null }>;
     // Decision #10: a segmented row's body heads are NULL, so only its title was assessed (LIMIT NULL is the full audit).
     const [segmentedRow] = await engine.executeRaw<{ n: number }>(`SELECT COUNT(*)::int AS n FROM (SELECT p.body_storage FROM pages p
        WHERE p.deleted_at IS NULL ORDER BY p.updated_at DESC LIMIT $1) s WHERE s.body_storage = 'segmented'`, [scanLimit]).catch((e: unknown) => {
@@ -342,9 +348,11 @@ async function runContentSanity(ctx: DoctorContext): Promise<Check[]> {
         compiled_truth: r.body_head ?? '',
         timeline: r.tl_head ?? '',
         title: r.title ?? '',
+        page_kind: r.type,
         bytes_warn: Number.MAX_SAFE_INTEGER, // we ONLY care about junk-pattern hits here
         bytes_block: Number.MAX_SAFE_INTEGER,
         extra_literals: literals,
+        disabled_patterns: skippedJunkPatterns(cs),
       });
       if (sanity.shouldHardBlock) {
         hits.push({
@@ -366,7 +374,7 @@ async function runContentSanity(ctx: DoctorContext): Promise<Check[]> {
       checks.push(withSkippedSegmented({
         name: 'scraper_junk_pages',
         status: 'warn',
-        message: `${hits.length} page(s) match junk patterns. Top: ${top}. ${scanLimit ? '(scanned 1000 most-recent; rerun with --content-audit for full scan)' : '(full audit)'} New ingests with these shapes are now hard-blocked; existing inventory should be cleaned at source.`,
+        message: `${hits.length} page(s) match junk patterns. Top: ${top}. ${scanLimit ? '(scanned 1000 most-recent; rerun with --content-audit for full scan)' : '(full audit)'} A page like these is hidden from search when it is saved: gbrain quarantine list.`,
       }, segmentedScanned));
     }
   } catch (err) {
@@ -377,12 +385,15 @@ async function runContentSanity(ctx: DoctorContext): Promise<Check[]> {
   try {
     const { readRecentContentSanityEvents, summarizeContentSanityEvents } =
       await import('../../../core/audit/content-sanity-audit.ts');
-    const events = readRecentContentSanityEvents(7);
+    const recent = readRecentContentSanityEvents(7);
+    const events = recent.filter(ev => !(isPureOversizeWarnEvent(ev) && isFactLedgerSlug(ev.slug)));
+    const onLedgers = recent.length - events.length;
+    const ledgerNote = onLedgers > 0 ? ` Not counted: ${onLedgers} size notice(s) on the pages gbrain keeps facts on, which grow with every saved fact.` : '';
     if (events.length === 0) {
       checks.push({
         name: 'content_sanity_audit_recent',
         status: 'ok',
-        message: 'No content-sanity events in last 7 days (audit JSONL is local to this host; share GBRAIN_AUDIT_DIR for multi-host visibility)',
+        message: 'No content-sanity events in last 7 days (audit JSONL is local to this host; share GBRAIN_AUDIT_DIR for multi-host visibility)' + ledgerNote,
       });
     } else {
       const { activeEvents, settledCount, bytesWarn } = await settleOversizeWarnEvents(engine, events);
@@ -420,7 +431,7 @@ async function runContentSanity(ctx: DoctorContext): Promise<Check[]> {
       checks.push({
         name: 'content_sanity_audit_recent',
         status,
-        message: settledSuffix,
+        message: settledSuffix + ledgerNote,
       });
     }
   } catch (err) {
@@ -466,7 +477,7 @@ export const partialEmbeddingEntry: DoctorEntry = {
 async function runQuarantine(ctx: DoctorContext): Promise<Check[]> {
   const { orphanRatioSourceId, progress } = ctx;
   const engine = connectedEngine(ctx);
-  const checks: Check[] = [];
+  const checks: Check[] = entryChecks(ctx);
 
   // v0.42 (#1699) content-quality gate: quarantined (hidden junk) +
   // flagged (warned, still searchable) page counts. Both are simple
@@ -530,7 +541,7 @@ export const quarantineEntry: DoctorEntry = {
 async function runFrontmatter(ctx: DoctorContext): Promise<Check[]> {
   const { progress } = ctx;
   const engine = connectedEngine(ctx);
-  const checks: Check[] = [];
+  const checks: Check[] = entryChecks(ctx);
 
   // 11a. Frontmatter integrity (v0.22.4, hardened in v0.38.2.0).
   // scanBrainSources walks every registered source's local_path on disk
@@ -637,7 +648,7 @@ async function runFrontmatter(ctx: DoctorContext): Promise<Check[]> {
         sourceMessages.push(`${src.source_id}: ${src.total} (${codes})`);
       }
       const repairHint = 'Fix: gbrain repair frontmatter --source <id> previews the line fix for every file it can repair (and names the manual fix for the rest, '
-        + 'such as a missing opening ---); on an unmanaged checkout gbrain frontmatter validate <source-path> --fix applies the same safe fixes';
+        + 'such as a missing opening ---); on an unmanaged checkout gbrain frontmatter validate <source-path> --fix shows the same fixes and writes them with --yes';
       const sourcesWithIssues = report.per_source.filter(src => src.total > 0).map(src => src.source_id);
       const missingHint = missing.length ? `Restore the missing directory, or point the source at its checkout with gbrain sources set-path <id> <path>. ` : '';
       const fixHint = missingHint + (report.partial
@@ -666,7 +677,7 @@ async function runFrontmatter(ctx: DoctorContext): Promise<Check[]> {
     // OOM, disk full, etc.). Pre-v0.38.2.0 (PR #1287) had an unreachable
     // abort-classifier branch here; removed because timer-based aborts
     // in a sync walker can't surface as a thrown error anyway.
-    checks.push(checkError('frontmatter_integrity', 'scan frontmatter', e));
+    checks.push(checkError('frontmatter_integrity', 'scan frontmatter', e), checkError('frontmatter_repairable', 'scan frontmatter', e));
   } finally {
     fmHb();
   }

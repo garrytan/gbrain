@@ -16,6 +16,8 @@ export interface SkillDeliveryEntry extends SharedSkillIdentity {
   description?: string;
   triggers?: string[];
   requirements?: unknown;
+  /** Why a skill sits in `blocked_skills`: policy/grant drift vs requirements the serving surface cannot provide (#9062). */
+  block_reason?: 'requirements_changed' | 'surface_unservable';
   [key: string]: unknown;
 }
 

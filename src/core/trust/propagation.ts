@@ -4,10 +4,13 @@
  * (trust/taint.ts derivedWriteTrust). When an input is later lowered, each
  * row derived from it, transitively through `derivation_inputs`, is lowered to
  * the least trusted of its current inputs when that is below its own tier.
+ * A fact a person confirmed keeps its tier (#13276): the confirmation is their
+ * own, whatever the page it was read from is worth now.
  * A raise never propagates: promoting a derivative needs its own
  * recomputation under the owner-promotion policy. Recorded tiers stay as they
  * were (page_versions snapshots, trust proposals); the lowered row's
- * `write_origin.input_lowered` names the tier it had.
+ * `write_origin.input_lowered` names the tier it had (`from`) and the highest
+ * one over all its lowerings (`highest`).
  *
  * The walk has purge's bound (derivedRowsFrom: 1,000 rows, eight hops). On a
  * managed brain the lowering writes only rows of sources the enclosing
@@ -15,11 +18,11 @@
  * `needs_rederive` (reason `input_lowered`) instead.
  */
 import type { BrainEngine } from '../engine.ts';
-import { derivedRowsFrom, KEEP_HIDDEN_AT, type DerivationRef } from '../facts/derivation-inputs.ts';
+import { derivedRowsFrom, KEEP_HIDDEN_AT, PRESERVE_PAGE_HOLD_REASON_SQL, type DerivationRef } from '../facts/derivation-inputs.ts';
 import { readManagedMode } from '../persistence/managed-mode.ts';
 import { clearRebuildableCache } from '../persistence/rebuildable-cache.ts';
 import { appendRetierEvents, retierInputCauses } from '../belief/retier.ts';
-import { compareTrust, storedTrustTier, trustRankSql, trustTierFromRankSql, type TrustTier } from './tier.ts';
+import { compareTrust, ownerHeldSql, storedTrustTier, trustRankSql, trustTierFromRankSql, type TrustTier } from './tier.ts';
 
 const TIERED = ['facts', 'takes', 'pages', 'timeline_entries'] as const;
 type Tiered = typeof TIERED[number];
@@ -28,6 +31,7 @@ export interface LoweredRow { table: Tiered; id: number; from: TrustTier; to: Tr
 const numericId = (column: string) => `(CASE WHEN ${column} ~ '^[0-9]+$' THEN ${column}::bigint END)`;
 const sourceOf = (table: Tiered) => table === 'facts' || table === 'pages' ? 'x.source_id' : '(SELECT p.source_id FROM pages p WHERE p.id = x.page_id)';
 const WRITABLE = (source: string) => `(NOT $3::boolean OR COALESCE(NULLIF(current_setting('gbrain.write_sources', true), ''), '[]')::jsonb ? ${source})`;
+const LOWERED_HIGHEST = `COALESCE(x.write_origin->'input_lowered'->>'highest', x.write_origin->'input_lowered'->>'from')`;
 const INPUT_TIER = 'COALESCE(f.trust_tier, k.trust_tier, p.trust_tier, t.trust_tier)';
 
 /** Each derived row of `table` among `ids` whose current inputs are less trusted than it: the tier it lowers to. */
@@ -41,7 +45,7 @@ async function lowerable(tx: BrainEngine, table: Tiered, ids: readonly string[],
       WHERE di.derived_table = $1 AND di.derived_id = ANY($2::text[]) AND ${INPUT_TIER} IS NOT NULL
       GROUP BY di.derived_id)
     SELECT x.id, ${sourceOf(table)} AS source_id, x.trust_tier AS from_tier, ${trustTierFromRankSql('low.r')} AS to_tier, ${WRITABLE(sourceOf(table))} AS writable
-      FROM low JOIN ${table} x ON x.id = ${numericId('low.derived_id')} WHERE low.r < ${trustRankSql('x.trust_tier')}
+      FROM low JOIN ${table} x ON x.id = ${numericId('low.derived_id')} WHERE low.r < ${trustRankSql('x.trust_tier')}${table === 'facts' ? ` AND NOT ${ownerHeldSql('x')}` : ''}
       ORDER BY x.id FOR UPDATE OF x`, [table, [...ids], managed]);
 }
 
@@ -70,7 +74,8 @@ export async function propagateTierLowering(tx: BrainEngine, inputs: readonly De
       deferred.push(...candidates.filter(c => !c.writable).map(c => ({ table, id: String(c.id), source_id: c.source_id })));
       if (!writable.length) continue;
       await tx.executeRaw(`UPDATE ${table} x SET trust_tier = c.to_tier,
-          write_origin = COALESCE(x.write_origin, '{}'::jsonb) || jsonb_build_object('input_lowered', jsonb_build_object('from', c.from_tier, 'at', now()::text))
+          write_origin = COALESCE(x.write_origin, '{}'::jsonb) || jsonb_build_object('input_lowered', jsonb_build_object('from', c.from_tier, 'at', now()::text,
+            'highest', CASE WHEN ${trustRankSql(LOWERED_HIGHEST)} > ${trustRankSql('c.from_tier')} THEN ${LOWERED_HIGHEST} ELSE c.from_tier END))
         FROM jsonb_to_recordset($1::text::jsonb) AS c(id bigint, from_tier text, to_tier text) WHERE x.id = c.id`,
       [JSON.stringify(writable.map(c => ({ id: Number(c.id), from_tier: c.from_tier, to_tier: c.to_tier })))]);
       lowered.push(...writable.map(c => ({ table, id: Number(c.id), from: storedTrustTier(c.from_tier), to: storedTrustTier(c.to_tier) })));
@@ -80,7 +85,7 @@ export async function propagateTierLowering(tx: BrainEngine, inputs: readonly De
     await tx.executeRaw(`WITH marked AS (
       INSERT INTO needs_rederive(derived_table, derived_id, source_id, reason)
       SELECT d.derived_table, d.derived_id, d.source_id, 'input_lowered' FROM jsonb_to_recordset($1::text::jsonb) AS d(derived_table text, derived_id text, source_id text)
-      ON CONFLICT (derived_table, derived_id) DO UPDATE SET source_id = EXCLUDED.source_id, reason = EXCLUDED.reason, marked_at = ${KEEP_HIDDEN_AT}
+      ON CONFLICT (derived_table, derived_id) DO UPDATE SET source_id = EXCLUDED.source_id, reason = ${PRESERVE_PAGE_HOLD_REASON_SQL}, marked_at = ${KEEP_HIDDEN_AT}
       RETURNING derived_table, derived_id
     )
     UPDATE pages SET emotional_weight = 0.0, emotional_weight_recomputed_at = NULL

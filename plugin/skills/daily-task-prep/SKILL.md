@@ -2,9 +2,7 @@
 name: daily-task-prep
 version: 1.0.0
 audience: owner
-description: |
-  Morning preparation. Calendar lookahead, meeting context loading, open threads
-  from yesterday, active task review. Extends briefing with actionable prep.
+description: 'Prepare the day: calendar, context for each meeting, yesterday''s open threads and active tasks. Use in the morning or for "what''s on my plate".'
 triggers:
   - "morning prep"
   - "prepare for today"
@@ -21,6 +19,8 @@ hardening_docs:
   - hardening.md
 when_to_use: "Use when the user asks: \"morning prep\", \"prepare for today\", \"what's on my plate\", \"day prep\"."
 ---
+
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
 
 # Daily Task Prep
 

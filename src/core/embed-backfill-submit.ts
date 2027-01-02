@@ -41,7 +41,7 @@
  * (`gbrain sources status`, webhook response body, sync completion banner).
  */
 import { DEFAULT_JOB_CAP_USD, EMBED_BACKFILL_ADVISORY_LOCK_SQL, minFiniteUsd, readEmbedBackfill24hLedger, readEmbedBackfillJobCap, type EmbedBackfill24hLedger } from './embed-backfill-spend.ts';
-import { admitJob } from './engine-sql/jobs.ts';
+import { admitJob, admitJobSettled } from './engine-sql/jobs.ts';
 import type { BrainEngine } from './engine.ts';
 import { cliRenderContext, noticeBlock, renderNotice, type Notice, type RenderedNotice } from './agent-output.ts';
 import { getCompanyBrainProfile } from './company-brain/profile.ts';
@@ -80,7 +80,7 @@ export type SubmitEmbedBackfillResult =
   | (EmbedBackfill24hLedger & { status: 'spend_capped'; spend24hUsd: number; spendCapUsd: number; remainingUsd: number; jobStarted: false; inspectCommand: string })
   /** #6803: the last EMBED_BACKFILL_STALL_LIMIT backfills failed identically with nothing embedded, and nothing has changed since. */
   | { status: 'stalled'; failures: number; remaining: number; blocked: number; lastFailedAt: string }
-  | { status: 'no_worker_surface'; engineKind: 'pglite' | 'rust' | 'unknown' }
+  | { status: 'no_worker_surface'; engineKind: 'pglite' | 'unknown' }
   /** The brain is keyless by choice: nothing to embed. `notice` is set only the first time for this brain state. */
   | { status: 'embedding_disabled'; notice: Notice | null };
 
@@ -174,7 +174,7 @@ export async function submitEmbedBackfill(
       idempotency_key: idempotencyKey,
       maxWaiting: 1,
     }, {
-      admitInTransaction: (db, spec, policy) => db.transaction(async tx => {
+      admitInTransaction: (db, spec, policy) => admitJobSettled(db, async tx => {
         await tx.executeRaw(EMBED_BACKFILL_ADVISORY_LOCK_SQL, [sourceId]);
         const gate = await checkBackfillAdmission(tx, sourceId, opts);
         if (gate.status !== 'allowed') throw new BackfillSkipped(gate);

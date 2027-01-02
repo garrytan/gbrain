@@ -16,11 +16,15 @@ triggers:
   - "job is slow"
   - "sync is stuck"
   - "raise the timeout"
+  - "which step timed out"
+  - "which step is slow"
 mutating: false
 writes_pages: false
 writes_to: []
 when_to_use: "Use when the user asks: \"keeps timing out\", \"ETIMEDOUT\", \"why is this data stale\", \"freshness alert\", \"wedged\"."
 ---
+
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
 
 # Measure Before You Fix
 

@@ -6,7 +6,8 @@ import { isAbsolute } from 'node:path';
 import { OperationError, markNotAdmitted, opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { redactConnectionInfo } from '../audit/redact-connection-info.ts';
-import type { Action } from '../agent-output.ts';
+import { brainMovedMessage, type Action } from '../agent-output.ts';
+import { codeEntry } from '../error-catalogue.ts';
 import type { ProjectionBacklog } from '../page-state/projections.ts';
 import { resolveSocketPathForConfig, socketHasLiveListener } from '../context/resolve-ipc.ts';
 import { ownerExceptionFailure, ownerExceptionLogText } from './publication-failure.ts';
@@ -117,6 +118,8 @@ export interface PersistenceIpcCapabilities {
   meta?: true;
   /** GST-4183: the owner runs its trusted local CLI's call under the `agent_marker` it names. */
   agent_marker?: true;
+  /** The owner purges no fact without the revision of its preview (facts/purge.ts). */
+  purge_revision?: true;
   /** The owner asks for the brain owner's code before it withdraws or purges a saved rule while enforcement is on. */
   saved_rules?: true;
   /** G8: the reads beyond `operations` this owner answers (PERSISTENCE_IPC_READ_EXTENSIONS); an entry this build does not know is ignored. */
@@ -234,6 +237,8 @@ const clientBug = (message: string): OperationError => opError('invalid_params',
  */
 function publicError(error: unknown, requestId?: string): Record<string, unknown> {
   if (error instanceof OperationError) return error.toJSON();
+  const moved = brainMovedMessage(error);
+  if (moved !== null) return opError('brain_moved', moved, codeEntry('brain_moved')!.suggestion).toJSON();
   const incident = randomUUID();
   // Never reflect driver errors, SQL, credentials, or private payloads: the cause stays on this host's owner log.
   try {
@@ -353,6 +358,7 @@ export async function startPersistenceIpcServer(
               room: true,
               meta: true,
               agent_marker: true,
+              purge_revision: true,
               saved_rules: true,
               read_extensions: PERSISTENCE_IPC_READ_EXTENSIONS,
               read_env: readEnv,
@@ -447,10 +453,16 @@ export async function startPersistenceIpcServer(
 
 /** No receipt is fabricated when delivery is ambiguous: the durable state is unknown. */
 export class PersistenceIpcTransportError extends Error {
-  constructor(public sent: boolean, public requestId?: string) {
+  /** Set on a read that reached its own deadline (`--timeout`, else the read default): it timed out, whatever the owner was doing. */
+  readDeadlineMs?: number;
+  /** This side's own timer ended the exchange, whether or not the connection had opened by then. */
+  deadlinePassed = false;
+  /** `timedOut`: the owner still held the connection when this side stopped waiting, so it is busy rather than gone. */
+  constructor(public sent: boolean, public requestId?: string, public timedOut = false) {
     super(sent && requestId
       ? `The persistence response was lost. Submission state is unknown for request ${requestId}.`
-      : 'The local persistence owner is unavailable.');
+      : timedOut && !sent ? 'The gbrain serve that holds this brain is busy and did not answer in time. The command was not sent to it, so it changed nothing.'
+        : 'The local persistence owner is unavailable.');
     this.name = 'PersistenceIpcTransportError';
   }
   toJSON() {
@@ -461,7 +473,8 @@ export class PersistenceIpcTransportError extends Error {
       suggestion: this.requestId
         ? `Retry the same operation and arguments with request_id ${this.requestId}; do not generate a replacement ID.`
         : this.sent ? 'Inspect writer status and local registrations before repeating administration; the acknowledgment was lost.'
-          : 'Restart the persistence owner, then retry.',
+          : this.timedOut ? 'Run the same command again once the call it is working on is done. If it never answers, restart the agent session or server that runs it.'
+            : 'Restart the persistence owner, then retry.',
     };
   }
 }
@@ -504,7 +517,7 @@ function remoteOperationError(value: unknown): OperationError {
  * #7707, #8130: the owner sends a refusal's `fix` already rendered (`toJSON`), or as the stored Action when it never loaded the renderer.
  * Back to an Action, so a delegated refusal prints the same structured fix as the direct path; a value of any other shape is dropped.
  */
-function wireAction(value: unknown): Action | undefined {
+export function wireAction(value: unknown): Action | undefined {
   if (!record(value) || !Array.isArray(value.consent) || typeof value.actor !== 'string' || typeof value.why !== 'string'
     || typeof value.requires_exclusive !== 'boolean') return undefined;
   const argv = Array.isArray(value.argv) && value.argv.every(arg => typeof arg === 'string') ? value.argv as string[] : undefined;
@@ -544,7 +557,7 @@ async function exchange(socketPath: string, request: unknown, timeoutMs: number,
       if (error) reject(error); else resolve(result);
     };
     const lost = () => settle(new PersistenceIpcTransportError(sent, requestId));
-    const timer = setTimeout(lost, timeoutMs);
+    const timer = setTimeout(() => settle(Object.assign(new PersistenceIpcTransportError(sent, requestId, sent), { deadlinePassed: true })), timeoutMs);
     socket.once('error', lost);
     socket.once('close', () => { if (!done) lost(); });
     socket.once('connect', () => {
@@ -608,8 +621,11 @@ async function exchangeWhenAdmitted(socketPath: string, request: object, timeout
   }
 }
 
+/** Asks what the owner can do. It carries no work, so a failure here never leaves a command's outcome open: `sent` is false. */
 export async function requestPersistenceCapabilities(socketPath: string, timeoutMs = 2_000): Promise<PersistenceIpcCapabilities> {
-  const value = await exchangeWhenAdmitted(socketPath, { version: 1, kind: 'capabilities' } as object, timeoutMs);
+  const value = await exchangeWhenAdmitted(socketPath, { version: 1, kind: 'capabilities' } as object, timeoutMs).catch((error: unknown) => {
+    throw error instanceof PersistenceIpcTransportError ? Object.assign(new PersistenceIpcTransportError(false, undefined, error.timedOut), { deadlinePassed: error.deadlinePassed }) : error;
+  });
   if (!record(value) || value.version !== 1 || !isWriteRequestId(value.brain_id)
     || !Array.isArray(value.operations) || !value.operations.every(isPersistenceIpcOperation)
     || value.administration !== undefined && (!Array.isArray(value.administration) || !value.administration.every(isPersistenceAdminOperation))
@@ -644,13 +660,16 @@ export async function requestPersistenceProjectionStatus(socketPath: string, tim
     ...(typeof value.as_of === 'string' ? { as_of: value.as_of } : {}) };
 }
 
-export async function requestPersistenceOperation(socketPath: string, request: PersistenceIpcRequest, timeoutMs = 30_000): Promise<unknown> {
+/** How long an operation or administration request waits for its answer unless the caller says otherwise. */
+export const PERSISTENCE_IPC_TIMEOUT_MS = 30_000;
+
+export async function requestPersistenceOperation(socketPath: string, request: PersistenceIpcRequest, timeoutMs = PERSISTENCE_IPC_TIMEOUT_MS): Promise<unknown> {
   if (!operationRequest(request)) throw clientBug('Invalid persistence request envelope.');
   return exchangeWhenAdmitted(socketPath, request, timeoutMs,
     typeof request.params.request_id === 'string' ? request.params.request_id : undefined);
 }
 
-export async function requestPersistenceAdministration(socketPath: string, request: PersistenceIpcAdminRequest, timeoutMs = 30_000): Promise<unknown> {
+export async function requestPersistenceAdministration(socketPath: string, request: PersistenceIpcAdminRequest, timeoutMs = PERSISTENCE_IPC_TIMEOUT_MS): Promise<unknown> {
   if (!administrationRequest(request)) throw clientBug('Invalid local administration envelope.');
   return exchangeWhenAdmitted(socketPath, request, timeoutMs,
     typeof request.params.request_id === 'string' ? request.params.request_id : undefined);

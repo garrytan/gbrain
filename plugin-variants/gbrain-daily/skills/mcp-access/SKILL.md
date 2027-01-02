@@ -12,12 +12,16 @@ triggers:
   - "revoke an MCP client"
   - "delete an MCP client"
   - "edit MCP access levels"
+  - "who has access to my brain"
+  - "who has a key to my brain"
 tools:
   - exec
 mutating: true
 brain_first: exempt
 when_to_use: "Use when the user asks: \"GBrain admin login link\", \"open the MCP admin panel\", \"manage MCP clients\", \"register an MCP client\", \"set up MCP OAuth\"."
 ---
+
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
 
 # MCP access and administration
 

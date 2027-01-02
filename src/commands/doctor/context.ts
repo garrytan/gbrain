@@ -56,6 +56,10 @@ export interface DoctorEntry {
    * running, and the ops report stays complete.
    */
   opsPglite?: 'not_applicable';
+  /** The entry's checks are never stored as a last known result: they describe this machine only. */
+  unrecorded?: true;
+  /** Only the owner of this machine ever gets it, so a remote caller is never told that it exists. */
+  ownerOnly?: true;
   /** When false, the entry produces no checks for this run; normal traversal still invokes run(ctx) (which returns []), while expired-budget, ops-skip, --only unrun, and last-known bookkeeping omit it. */
   appliesTo?(ctx: DoctorContext): boolean;
   run(ctx: DoctorContext): Promise<Check[] | typeof STOP_DOCTOR>;
@@ -96,12 +100,25 @@ export interface DoctorContext {
   remote?: boolean;
   /** #6803 C3: the running entry's absolute deadline (scans stop at it and report what they read); undefined: unbounded. */
   entryDeadlineAt?: number;
+  /** #14701: takes each check the running entry finished within its deadline (`entryChecks`); set by the registry per entry. */
+  keepFinished?: (checks: readonly Check[]) => void;
   /** #7142: a brain-wide local CLI run (or the background refresh) that reads and records last known results (./last-known.ts). */
   lastKnown?: 'cli' | 'refresh';
   /** #7142: the per-entry budget of the background refresh, instead of `doctor.entry_budget_ms`. */
   entryBudgetOverrideMs?: number;
   /** #6696 B1: one `getHealth()` per run, shared by every entry that reads it (`doctorHealth`). */
   healthMemo?: Promise<BrainHealth>;
+}
+
+/**
+ * #14701: the list an entry with several checks pushes its results to. Each pushed check also goes to the registry at once,
+ * so an entry that runs out of time loses only the checks it had not finished.
+ */
+export function entryChecks(ctx: DoctorContext): Check[] {
+  const checks: Check[] = [];
+  const keep = ctx.keepFinished;
+  if (keep) checks.push = (...done) => { keep(done); return Array.prototype.push.apply(checks, done); };
+  return checks;
 }
 
 /** #6696 B2: the source scope of a source-aware section: the remote caller's sources, else `--source`, else brain-wide. */

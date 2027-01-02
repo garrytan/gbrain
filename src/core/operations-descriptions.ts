@@ -26,8 +26,8 @@ export const FIND_ANOMALIES_DESCRIPTION =
 
 export const FIND_EXPERTS_DESCRIPTION =
   "Answers 'who in my brain knows about <topic>'. Returns ranked person/company " +
-  "pages by expertise depth (sub-linear match score), relationship recency " +
-  "(exp decay with 6-month half-life), and salience. Use this for questions " +
+  "pages by expertise depth, relationship recency and salience. Rows with " +
+  "match: weak mean nobody clearly matches: say so, then offer them as possibilities. Use this for questions " +
   "like 'who should I talk to about X', 'who knows about Y', 'find me someone " +
   "who's worked on Z', or any expertise-routing intent. Filters at SQL to " +
   "person + company pages — does NOT return notes or articles. Pair with " +
@@ -46,7 +46,7 @@ export const GET_RECENT_TRANSCRIPTS_DESCRIPTION =
 // ──────────────────────────────────────────────────────────────────────────────
 
 export const LIST_PAGES_DESCRIPTION =
-  "List pages by type, slug_prefix, frontmatter where; what did I touch this week: sort=updated_desc. Default 50; truncated: continue with updated_after + updated_after_slug from the last row.";
+  "List pages by type, slug_prefix, frontmatter where; what did I touch this week: sort=updated_desc. Default 50; truncated: offset, or updated_asc + updated_after + updated_after_slug.";
 
 export type CallableToolPredicate = (name: string) => boolean;
 
@@ -251,7 +251,7 @@ const DYNAMIC_TOOL_DESCRIPTIONS: Readonly<Record<string, (c: CallableToolPredica
       ? ' Edit: include_content:true, `content` to put_page, or edit_page.'
       : c('put_page') ? ' Edit: include_content:true, `content` to put_page.'
       : c('edit_page') ? ' Edit: edit_page.' : '';
-    return 'Read a page; `section`/`grep` reads one part. Window selector order: cursor, around_chunk_id, lines, bytes (context only with grep).' + edit + ' >256 KB: outline+window, then `next`.';
+    return 'Read a page, or many in one call; `section`/`grep` reads one part of each. Window selector order: cursor, around_chunk_id, lines, bytes (context only with grep).' + edit + ' >256 KB: outline+window, then `next`.';
   },
   put_page: c => {
     const head = c('get_page')
@@ -264,7 +264,7 @@ const DYNAMIC_TOOL_DESCRIPTIONS: Readonly<Record<string, (c: CallableToolPredica
     return head + ' Keep a request_id UUID; retry with identical arguments. Remote callers: existing-page [[links]] become mentions; typed links are skipped (stdio `gbrain serve` sweeps later, `gbrain serve --http` does not self-sweep).' + (peers.length ? ' ' + peers.join('; ') + '.' : '');
   },
   edit_page: c =>
-    `${c('put_page') ? 'Partial edit: prefer this over put_page for small changes.' : 'Partial edit for small changes.'} Pass edits (each old_text matches exactly once, all or none) or section.${c('get_page') ? ' expected_revision: from get_page.' : ''} Stale: revision_conflict.`,
+    `Small changes${c('put_page') ? ': prefer this over put_page' : ''}. Pass edits (each old_text matches exactly once, all or none) or section. Section append/prepend needs no expected_revision, just request_id. Stale: revision_conflict.`,
   fetch: c =>
     "Fetch the full text of one search result by its opaque, source-qualified `id` (OpenAI deep-research contract: the search/fetch pair). Pass the id unchanged; it does not grant access. Legacy slug ids work only when unambiguous within your current read scope. Returns { id, title, text, url, metadata } — `text` is the page's canonical markdown; a page over 256 KB returns the window around the searched chunk instead, with metadata.total_bytes and metadata.next_id (fetch it to read on)." +
     (c('get_page') ? ' For fuzzy slugs, soft-delete recovery, or lossless edit round-trips, use get_page.' : ''),
@@ -281,7 +281,7 @@ const DYNAMIC_TOOL_DESCRIPTIONS: Readonly<Record<string, (c: CallableToolPredica
     const tail: string[] = [];
     if (c('entity')) tail.push('Card: entity');
     if (c('synthesize')) tail.push(tail.length ? 'reasoning: synthesize' : 'Reasoning: synthesize');
-    return 'Facts by entity, since or session_id' + (c('query') ? '; `query` also searches pages' : '') + '. Remote: world facts only.' + (tail.length ? ' ' + tail.join('; ') + '.' : '');
+    return 'Facts by entity, since or session_id' + (c('query') ? '; `query` also searches pages; for a period: since + until' : '') + '. Remote: world facts only.' + (tail.length ? ' ' + tail.join('; ') + '.' : '');
   },
   remember: c =>
     'Save {fact, provenance (required), `entity` (subject' + (c('recall') ? '; recall needs it' : '') + ')} or items[]. Branch on `status`' + (c('get_write_request') ? '; write_pending: poll get_write_request' : '') + '.',

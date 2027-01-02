@@ -7,32 +7,35 @@ const declared = new WeakSet<object>();
 /** An engine that can declare the protocol (BrainEngine declarePersistence; engine-sql/persistence-declaration.ts holds the text). */
 export type DeclaringEngine = Pick<BrainEngine, 'declarePersistence'>;
 /**
- * Global persistence lock order: the `persistence_brain` row, then worktree
- * rows (id order), then source rows (id order), then counters, requests and
- * page keys. The request and effect protocol triggers read the brain row
- * FOR SHARE, and worktree claims and topology changes lock it FOR UPDATE
- * before their worktrees, sources and counters. A transaction that locked a
- * source or counter row before its first request or effect write would wait
- * for the brain row while holding what the topology change waits for, so
- * every protocol declaration takes the brain row FOR SHARE first, in the same
- * statement as its settings (a missing row still declares). Declare before
- * any other row lock. A transaction needing the exclusive brain lock takes it
- * first and declares after it.
+ * The persistence lock order. Every transaction takes these in this order and may skip any:
+ *
+ *   1. the `persistence_brain` row
+ *   2. worktree rows (id order)
+ *   3. source rows (id order)
+ *   4. the request rows it publishes
+ *   5. page keys, then the page's own rows (facts, takes, chunks)
+ *   6. counters: `brain` first, then principals and worktrees (`lockPersistenceCounters`)
+ *   7. effects, and the completion of the requests of step 4
+ *
+ * Every save in the brain needs the `brain` counter, so whoever does work that grows with a page does it before step 6
+ * (#11880: a page of a few hundred facts once held that row for a second). What follows it is a few statements.
+ *
+ * A transaction that locks the counters and then a request row it did not lock in step 4 must not wait for one a
+ * publication may hold: it skips a held row (`cancelWriteRequest`, a sync cursor's `supersede`), or only touches rows no
+ * publication holds: finished ones, its own claim, or those of a source or worktree it locked exclusively. Releases before
+ * this order cancel by waiting, and a purge, which locks its source exclusively, takes the counters before the page keys it
+ * reaches in other sources; Postgres ends such a cycle (40P01), and one side starts again with nothing written.
+ *
+ * The brain row comes first because the request and effect protocol triggers read it FOR SHARE, and worktree claims and
+ * topology changes lock it FOR UPDATE before their worktrees, sources and counters: a transaction that locked a source or
+ * counter row before its first request or effect write would wait for the brain row while holding what the topology change
+ * waits for. So every protocol declaration takes it FOR SHARE in the same statement as its settings (a missing row still
+ * declares). Declare before any other row lock. A transaction needing the exclusive brain lock takes it first and
+ * declares after it.
  */
 const BRAIN_SHARE = '(SELECT brain_id::text FROM persistence_brain WHERE singleton=1 FOR SHARE) AS brain';
 /**
- * Global persistence lock order: the `persistence_brain` row, then worktree
- * rows (id order), then source rows (id order), then counters, requests and
- * page keys. The request and effect protocol triggers read the brain row
- * FOR SHARE, and worktree claims and topology changes lock it FOR UPDATE
- * before their worktrees, sources and counters. A transaction that locked a
- * source or counter row before its first request or effect write would wait
- * for the brain row while holding what the topology change waits for, so
- * every protocol declaration takes the brain row FOR SHARE first, in the same
- * statement as its settings (a missing row still declares). Declare before
- * any other row lock. A transaction needing the exclusive brain lock takes it
- * first and declares after it.
- *
+ * Declares the protocol and takes the brain row, the first lock of the order above `BRAIN_SHARE`.
  * Transaction-local; #5984: a transaction engine declares it once (a savepoint is its own engine object).
  */
 export async function declarePersistenceProtocol(tx: DeclaringEngine): Promise<void> {
@@ -49,12 +52,14 @@ export async function declarePersistenceProtocol(tx: DeclaringEngine): Promise<v
  * same transaction engine are free.
  */
 /**
- * Returns the brain id read under that lock (null when the row is missing). `idleInTransaction` also sets a
- * transaction-local idle bound in the same statement, first (a publication's, publication-deadline.ts).
+ * Returns the brain id read under that lock (null when the row is missing). JIT is off: Postgres prices the
+ * checks a write makes high enough to compile them, which on a large brain took seconds of the five a statement has, for no row. `idleInTransaction` also sets a
+ * transaction-local idle bound in the same statement, first (a publication's, publication-deadline.ts), and marks it as
+ * the transaction's own, so the counter lock does not shorten it (`ENSURE_COUNTERS_BOUNDED_SQL`).
  */
 export async function declareDurablePersistence(tx: SqlEngine, lockTimeout = '1s', statementTimeout = '5s', idleInTransaction?: string): Promise<string | null> {
-  const idle = idleInTransaction === undefined ? '' : "set_config('idle_in_transaction_session_timeout',$3,true),";
-  const [row] = await tx.executeRaw<{ brain: string | null }>(`SELECT ${idle}set_config('gbrain.persistence_protocol','2',true),set_config('synchronous_commit','on',true),
+  const idle = idleInTransaction === undefined ? '' : "set_config('idle_in_transaction_session_timeout',$3,true),set_config('gbrain.idle_bound','own',true),";
+  const [row] = await tx.executeRaw<{ brain: string | null }>(`SELECT ${idle}set_config('gbrain.persistence_protocol','2',true),set_config('synchronous_commit','on',true),set_config('jit','off',true),
     set_config('lock_timeout',$1,true),set_config('statement_timeout',$2,true),${BRAIN_SHARE}`,
     idleInTransaction === undefined ? [lockTimeout, statementTimeout] : [lockTimeout, statementTimeout, idleInTransaction]);
   if ((tx as { _pageTransaction?: boolean })._pageTransaction === true) declared.add(tx);

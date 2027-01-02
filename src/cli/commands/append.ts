@@ -53,7 +53,7 @@ export interface PageWriteCaller {
   thin: boolean;
   call: UploadToolCall;
   transient(error: unknown): boolean;
-  /** Puts the last call's notices on the receipt this command prints (withCommandNotices); a thin client's stay as its host sent them. */
+  /** Puts the last call's notices on the receipt this command prints (withCommandNotices). */
   withNotices(tool: string, doc: unknown, json: boolean): { result: unknown; stderr?: string };
   close(): Promise<void>;
 }
@@ -74,7 +74,7 @@ export function pageWriteCaller(connect: () => Promise<BrainEngine>, source: str
   if (isThinClient(cfg)) {
     return {
       thin: true,
-      withNotices: (_tool, doc) => ({ result: doc }),
+      withNotices: (tool, doc, json) => withCommandNotices(tool, doc, json),
       call: async (tool, args) => {
         const raw = await callRemoteTool(cfg!, tool, { ...args, ...(source ? { source_id: source } : {}) }, { timeoutMs: cli.timeoutMs ?? 120_000, writeWaitMs });
         return unpackToolResult<Record<string, unknown>>(raw);
@@ -139,6 +139,10 @@ function assertTextHead(head: Buffer, label: string): void {
   const format = detectBinarySignature(head);
   const nul = detectBinaryNullByte(head);
   if (format === null && nul === -1) return;
+  if (format === 'RTF') {
+    throw opError('invalid_params', `${label} is an RTF document, not plain text.`,
+      'RTF stores its text as codes, so nothing was written. Save it as plain text (on a Mac: textutil -convert txt FILE), then write that.');
+  }
   throw opError('invalid_params', `${label} is binary${format ? ` (${format})` : `: a NUL byte at offset ${nul}`}, not text.`,
     'Pages store text, so nothing was written. Extract the text first (for a PDF: pdftotext FILE -), then write that.');
 }
@@ -523,7 +527,9 @@ async function streamLocalPage(connect: () => Promise<BrainEngine>, path: string
     { engine, config: tryLoadConfig(), remote: false, ...(localSourceImplicit && !enforced ? { localSourceImplicit: true } : {}), ...(localSourceFromCheckout && !enforced ? { localSourceFromCheckout: true } : {}) } as import('../../core/ops/contract.ts').OperationContext,
     sourceId, { ...params, slug }, { operation: 'put_page' },
   );
-  assertPageRevision(await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true }), engineMutationPrecondition(parseMutationPrecondition(params)));
+  const snapshot = await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
+  assertPageRevision(snapshot, engineMutationPrecondition(parseMutationPrecondition(params)));
+  await (await import('../../core/persistence/secret-placeholders.ts')).assertFileKeepsSecrets(engine, slug, snapshot, () => createReadStream(resolve(path)));
   const result = await importStreamedMarkdownFile(engine, resolve(path), relativePath, { sourceId, inferFrontmatter: false, content }, stat, policy);
   if (result.status === 'skipped' && result.error) {
     if (result.refusal?.code === 'readers_noncanonical') throw (await import('../../core/persistence/readers-request.ts')).readersNoncanonicalRefusal({ slug, source_id: sourceId }, []);

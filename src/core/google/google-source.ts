@@ -1,6 +1,6 @@
 import { withConnectorSync, rethrowConnectorWriteError, pendingConnectorResult, type ManagedConnectorSync } from '../persistence/connector-sync.ts';
 import { resolveGoogleAccount } from '../persistence/connector-account.ts';
-import { keepDeletedPages } from '../persistence/sync-delete-tombstones.ts';
+import { hideGonePages } from '../persistence/sync-delete-tombstones.ts';
 import { googleApiProblem, googleUserinfo } from './api-access.ts';
 import { ConnectorHoldSession, connectorHoldsResult } from '../connectors/connector-hold-session.ts';
 import { carryLegacyFailCounts } from '../connectors/item-holds.ts';
@@ -42,6 +42,10 @@ import { credentialId, openVault, type CredentialEntry, type CredentialVault } f
 import { createProgress, startHeartbeat } from '../progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../cli-options.ts';
 import { planPageFileRemovals } from '../connectors/page-file-removal.ts';
+import { pagesNamingItem, withStoredLabels } from '../connectors/owner-labels.ts';
+import { slugifyPath } from '../sync.ts';
+import { canHandOver, keptApart, storedConnectorPage } from '../connectors/fence-carry.ts';
+import { serializePageToMarkdown } from '../markdown.ts';
 import { emptyGoogleState as emptyState, googleStateFile, importRendered, isUsageLimit, loadPrivateSenders, markPartial, myAddressSet, readGoogleState, writeGoogleState, type ActivePack, type GoogleSyncDeps, type GoogleSyncSummary } from './sweep-shared.ts';
 import { ownerAddressSet } from './loops-owner-addresses.ts';
 import { sourceSpeakerOwnerStamp } from '../identity/speaker-owner.ts';
@@ -59,8 +63,7 @@ import {
 } from './google-clients.ts';
 import { GbrainioGmailReader } from './gbrainio-gmail.ts';
 import { applyTierFrontmatter, classifyThreadTier, entryHash, isPrivateThread, type IngestTier, type PrivateSenders } from './ingest-tiers.ts';
-import { renderThreadPage, threadRelPath, withPrivateVisibility } from './google-render.ts';
-import { isPrivatePage } from '../search/private-visibility.ts';
+import { renderThreadPage, threadRelPath } from './google-render.ts';
 import { gmailRedactionOn, redactThreadBodies } from './gmail-redact.ts';
 import {
   ALL_GOOGLE_SERVICES,
@@ -74,7 +77,7 @@ import {
 import { LOOPS_EXTRACT_WINDOW_DAYS, loopExtractionEligibility } from './loops-extract.ts';
 import { dropExcludedThreadLoops, repointThreadLoopPageSlugs } from '../loops/loops-store.ts';
 import { clearMuteRecheckCacheEntry, hasMuteRecheckThread, markExcludedLlmCacheEntry } from './loop-detect.ts';
-import { recordGraceVerdict, recordWithheldVerdict, runLoopsCatchup, seedGraceBackfill, seedLoopRechecks, settleDueGraceHolds, type LoopsEnqueueReport } from './loop-catchup.ts';
+import { LOOPS_UNREAD, recordGraceVerdict, recordSweepVerdicts, recordWithheldVerdict, runLoopsCatchup, seedGraceBackfill, seedLoopRechecks, settleDueGraceHolds, type LoopsEnqueueReport } from './loop-catchup.ts';
 
 export type { GoogleSourceConfig } from './types.ts';
 export { runGoogleAttachmentBackfill } from './attachment-backfill.ts';
@@ -112,6 +115,7 @@ async function deriveThreadLoops(
     const elig = loopExtractionEligibility(thread, myAddressSet(deps.entry), deps.exclusion);
     summary.extractEligibility[elig.reason] = (summary.extractEligibility[elig.reason] ?? 0) + 1;
     if (elig.eligible) deps.extractCandidates.push({ slug, threadId: thread.threadId, newestMs });
+    (deps.loopVerdicts ??= new Map()).set(slug, { rev: newestMs, outcome: elig.eligible ? LOOPS_UNREAD : `skipped:ineligible_${elig.reason}` });
   }
 }
 
@@ -171,6 +175,7 @@ function bindPendingLoopFlush(deps: GoogleSyncDeps): () => void {
     const target = stageState as GoogleSourceState;
     const propagate: GoogleSourceState[] = [...(deps.loopState && deps.loopState !== target ? [deps.loopState] : []), ...(laterStates as GoogleSourceState[])];
     await flushPendingLoopDerivations(deps, target, propagate);
+    await saveLoopVerdicts(deps);
     if (tailDone && deps.extractCandidates.length > 0 && !deps.opts.signal?.aborted) {
       await enqueueLoopsExtraction(deps);
       deps.extractCandidates.length = 0;
@@ -179,10 +184,23 @@ function bindPendingLoopFlush(deps: GoogleSyncDeps): () => void {
   return () => { deps.extractCandidates.length = 0; tailDone = true; };
 }
 
+/** #13281: Gmail names a thread again only when it changes, so what the sweep saw is recorded before its cursor moves past it. It only feeds a count, so a failure never stops the sync. */
+async function saveLoopVerdicts(deps: GoogleSyncDeps): Promise<void> {
+  if (!deps.loopVerdicts?.size) return;
+  try {
+    await recordSweepVerdicts(deps.engine, deps.sourceId, deps.loopVerdicts);
+    deps.loopVerdicts.clear();
+  } catch (e) {
+    deps.log(`[google] could not record which mail is unread (tried again at the next save): ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
 async function saveGoogleState(deps: GoogleSyncDeps, state: GoogleSourceState, fresh = false, newestContentAt?: string): Promise<void> {
+  await saveLoopVerdicts(deps);
   if (deps.managed) {
     await deps.managed.saveState(state, fresh, newestContentAt);
     await flushPendingLoopDerivations(deps, state);
+    await saveLoopVerdicts(deps);
   } else {
     writeGoogleState(deps.cfg.dir, state);
   }
@@ -221,16 +239,12 @@ async function forgetRefusedPurgedThreads(deps: GoogleSyncDeps, managed: Managed
 
 const BACKFILL_BATCH_THREADS = 25;
 
+/** The live pages the sweep made for a thread. Somebody's own page that names the thread is none of them. */
 async function querySourceEmailPages(
   deps: GoogleSyncDeps,
   threadId: string,
 ): Promise<Array<{ slug: string; source_path: string | null; type: string; frontmatter: unknown }>> {
-  return deps.engine.executeRaw<{ slug: string; source_path: string | null; type: string; frontmatter: unknown }>(
-    `SELECT slug, source_path, type, frontmatter FROM pages
-      WHERE source_id = $1 AND type = 'email' AND deleted_at IS NULL
-        AND frontmatter @> jsonb_build_object('thread_id', $2::text)`,
-    [deps.sourceId, threadId],
-  );
+  return (await pagesNamingItem(deps.engine, deps.sourceId, 'thread_id', threadId)).filter(page => page.own && page.live && page.type === 'email');
 }
 
 async function processThread(
@@ -306,7 +320,7 @@ async function processThread(
     markdown = applyTierFrontmatter(markdown, tier);
   }
   const priorPages = existingPages ?? await querySourceEmailPages(deps, thread.threadId);
-  if (priorPages.some((p) => isPrivatePage(p))) markdown = withPrivateVisibility(markdown);
+  markdown = await withStoredLabels(deps.engine, deps.sourceId, markdown, slugifyPath(rendered.relPath));
   const importOut: { pendingWriteId?: string } = {};
   const slug = await importRendered(deps, rendered.relPath, markdown, activePack, summary, countedSlugs,
     { thread_id: thread.threadId, message_ids: thread.messages.map((m) => m.id) }, undefined, importOut);
@@ -326,7 +340,7 @@ async function processThread(
       const outcome = deps.managed.writeOutcome(importOut.pendingWriteId);
       if (outcome === 'committed') {
         await repointThreadLoopPageSlugs(deps.engine, deps.sourceId, movedPages.map((p) => p.slug), slug);
-        summary.deleted += await deleteEmailPages(deps, movedPages);
+        summary.deleted += await deleteEmailPages(deps, movedPages, slug);
         seen.deletedSlugs = new Set(movedPages.map((p) => p.slug));
       } else {
         seen.movedPending = true;
@@ -339,7 +353,7 @@ async function processThread(
       }
     } else {
       await repointThreadLoopPageSlugs(deps.engine, deps.sourceId, movedPages.map((p) => p.slug), slug);
-      summary.deleted += await deleteEmailPages(deps, movedPages);
+      summary.deleted += await deleteEmailPages(deps, movedPages, slug);
       seen.deletedSlugs = new Set(movedPages.map((p) => p.slug));
     }
   }
@@ -397,6 +411,12 @@ export const GMAIL_PENDING_MAX_BYTES = 64 * 1024;
 export const gmailPendingCap = { ids: GMAIL_PENDING_MAX_IDS, bytes: GMAIL_PENDING_MAX_BYTES };
 const fitsPendingCap = (ids: readonly string[]) => ids.length <= gmailPendingCap.ids && Buffer.byteLength(JSON.stringify(ids)) <= gmailPendingCap.bytes;
 
+/** Records the messages of a thread that were cut to fit its page (#13269). */
+function countTruncated(summary: GoogleSyncSummary, thread: GmailThreadData | null | undefined, slug: string | null | undefined): void {
+  if (!slug) return;
+  for (const m of thread?.messages ?? []) if (m.bodyTruncated) (summary.truncatedMessages ??= new Set()).add(m.id);
+}
+
 type WalkOutcome = 'done' | 'failed' | 'aborted' | 'more';
 
 interface GmailSweep {
@@ -432,9 +452,10 @@ async function attemptThread(g: GmailSweep, tid: string, version: string | null,
     g.deps.tick(`thread ${tid} unchanged`);
     return { kind: 'landed', newestMs: known.ms };
   }
-  const seen: { thread?: GmailThreadData } = {};
+  const seen: { thread?: GmailThreadData; slug?: string | null } = {};
   try {
     const thread = await processThread(g.deps, g.gmail, tid, g.activePack, g.summary, g.countedSlugs, seen, cutoffMs);
+    countTruncated(g.summary, thread, seen.slug);
     g.holds.succeed(tid);
     const last = thread?.messages[thread.messages.length - 1];
     const newestMs = last?.internalDateMs ?? 0;
@@ -801,8 +822,26 @@ async function retierPrivatePages(g: GmailSweep): Promise<'aborted' | void> {
   let failure: string | null = null;
   let rewritten = 0;
   let unsettled = 0;
-  for (const [tid, threadPages] of [...byThread].slice(0, RETIER_MAX_THREADS)) {
+  for (const [tid, naming] of [...byThread].slice(0, RETIER_MAX_THREADS)) {
     if (deps.opts.signal?.aborted) return 'aborted';
+    const own = new Set((await querySourceEmailPages(deps, tid)).map((p) => p.slug));
+    const threadPages = naming.filter((p) => own.has(p.slug));
+    // A page of somebody's own has the sender's words too. It keeps its text and becomes private.
+    for (const { slug, source_path } of naming.filter((p) => !own.has(p.slug))) try {
+      const page = await storedConnectorPage(deps.engine, deps.sourceId, slug, 'private re-tier');
+      if (!page) continue;
+      const text = applyTierFrontmatter(serializePageToMarkdown(page, await deps.engine.getTags(slug, { sourceId: deps.sourceId })), 'private');
+      if (await importRendered(deps, source_path ?? `${slug}.md`, text, g.activePack, g.summary, g.countedSlugs) === null) {
+        unsettled++;
+        deps.log(`[google] ${slug} could not be made private, so it is retried next sweep`);
+      } else rewritten++;
+    } catch (e) {
+      if (deps.managed) rethrowConnectorWriteError(e);
+      failed++;
+      failure = e instanceof Error ? e.message : String(e);
+      deps.log(`[google] making ${slug} private failed (retried next sweep): ${failure}`);
+    }
+    if (!threadPages.length) continue;
     const seen: { thread?: GmailThreadData; tier?: IngestTier; slug?: string | null; excludedSettled?: boolean; deletedSlugs?: Set<string>; movedPending?: boolean; pendingWriteId?: string } = {};
     try {
       await processThread(deps, g.gmail, tid, g.activePack, g.summary, g.countedSlugs, seen);
@@ -819,6 +858,7 @@ async function retierPrivatePages(g: GmailSweep): Promise<'aborted' | void> {
       failure = e instanceof Error ? e.message : String(e);
       continue;
     }
+    countTruncated(g.summary, seen.thread, seen.slug);
     if (typeof seen.slug !== 'string') {
       if (seen.excludedSettled) {
         deps.log(`[google] thread ${tid} no longer renders after excluding draft/trash/spam; removed stale page(s) while re-tiering as private`);
@@ -836,7 +876,7 @@ async function retierPrivatePages(g: GmailSweep): Promise<'aborted' | void> {
     rewritten++;
     if (moved.length > 0) {
       await repointThreadLoopPageSlugs(deps.engine, deps.sourceId, moved.map((p) => p.slug), seen.slug);
-      g.summary.deleted += await deleteEmailPages(deps, moved);
+      g.summary.deleted += await deleteEmailPages(deps, moved, seen.slug);
     }
   }
   if (rewritten > 0) {
@@ -877,7 +917,9 @@ async function settleGraceHolds(g: GmailSweep, cutoffMs: number): Promise<'abort
   const settled = await settleDueGraceHolds({ engine: deps.engine, sourceId: deps.sourceId, state, log: deps.log, signal: deps.opts.signal,
     exclusion: deps.exclusion, processed: deps.processedThreads, refetch: async (tid) => {
       try {
-        const thread = await processThread(deps, g.gmail, tid, g.activePack, g.summary, g.countedSlugs);
+        const seen: { slug?: string | null } = {};
+        const thread = await processThread(deps, g.gmail, tid, g.activePack, g.summary, g.countedSlugs, seen);
+        countTruncated(g.summary, thread, seen.slug);
         if (thread && thread.messages.length === 0 && (thread.excludedMessageCount ?? 0) === 0) return 'failed';
         return 'ok';
       } catch (e) {
@@ -1002,21 +1044,13 @@ async function reconcileGmailDeletes(
     ...(deps.opts.signal ? { signal: deps.opts.signal } : {}),
   });
   const liveThreads = new Set(ids.map((m) => m.threadId));
-  const rows = await deps.engine.executeRaw<{ slug: string; source_path: string | null; frontmatter: unknown }>(
-    `SELECT slug, source_path, frontmatter FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND slug LIKE 'emails/%'`,
-    [deps.sourceId],
-  );
+  const rows = (await pagesNamingItem(deps.engine, deps.sourceId, 'thread_id')).filter(page => page.own && page.live && page.slug.startsWith('emails/'));
   const stale: Array<{ slug: string; source_path: string | null }> = [];
   for (const r of rows) {
-    const fm =
-      typeof r.frontmatter === 'string'
-        ? (JSON.parse(r.frontmatter) as Record<string, unknown>)
-        : ((r.frontmatter ?? {}) as Record<string, unknown>);
-    const tid = typeof fm.thread_id === 'string' ? fm.thread_id : null;
-    const firstIso = typeof fm.first_message_date === 'string' ? fm.first_message_date : null;
+    const firstIso = typeof r.frontmatter.first_message_date === 'string' ? r.frontmatter.first_message_date : null;
     // Pages older than the window are out of enumeration scope — keep them.
     if (firstIso && Date.parse(firstIso) / 1000 < cutoffSec) continue;
-    if (tid && !liveThreads.has(tid)) stale.push({ slug: r.slug, source_path: r.source_path });
+    if (!liveThreads.has(r.item)) stale.push({ slug: r.slug, source_path: r.source_path });
   }
   if (stale.length === 0) return;
   const { massReconcileAllowed } = await import('../../commands/sync.ts');
@@ -1027,16 +1061,22 @@ async function reconcileGmailDeletes(
   summary.deleted += await deleteEmailPages(deps, stale);
 }
 
-async function deleteEmailPages(deps: GoogleSyncDeps, pages: Array<{ slug: string; source_path: string | null }>): Promise<number> {
+/** `movedTo`: the page the thread has now, when these are the pages it had before. */
+async function deleteEmailPages(deps: GoogleSyncDeps, pages: Array<{ slug: string; source_path: string | null }>, movedTo?: string): Promise<number> {
+  if (movedTo) {
+    // One at a time: the first page's records count when the next one hands its own over.
+    if (pages.length > 1) { let deleted = 0; for (const page of pages) deleted += await deleteEmailPages(deps, [page], movedTo); return deleted; }
+    if (pages[0] && !await canHandOver(deps.engine, deps.sourceId, pages[0].slug, movedTo)) { deps.log(keptApart('google', pages[0].slug, movedTo)); return 0; }
+  }
   if (deps.managed) {
     let deleted = 0;
-    for (const page of pages) if (await deps.managed.delete(page.slug, page.source_path)) deleted++;
+    for (const page of pages) if (await deps.managed.delete(page.slug, page.source_path, movedTo)) deleted++;
     return deleted;
   }
   const slugs = pages.map((p) => p.slug);
   const removeFiles = await planPageFileRemovals({ engine: deps.engine, sourceId: deps.sourceId, dir: deps.cfg.dir, tag: 'google', log: deps.log },
     pages.flatMap((p) => p.source_path ? [{ relPath: p.source_path, slugs: [p.slug] }] : []));
-  if (!await keepDeletedPages(deps.engine, deps.sourceId, slugs)) await deps.engine.deletePages(slugs, { sourceId: deps.sourceId });
+  await hideGonePages(deps.engine, deps.sourceId, slugs, movedTo);
   removeFiles();
   return pages.length;
 }
@@ -1386,7 +1426,7 @@ async function runGoogleSyncInner(engine: BrainEngine, sourceId: string, cfg: Go
       if (summary.status !== 'partial' && gmailSweepOk) await saveGoogleState(deps, state, true, new Date(state.gmail_newest_ms ?? Date.now()).toISOString());
       // A partial run keeps the cursor its mid-run checkpoints committed and publishes changed holds plus the loop recovery state (#5867/#5868).
       else if (!opts.signal?.aborted) await managed.publishHolds(emptyState() as unknown as Record<string, unknown>, state.item_holds, async () => { await flushPendingLoopDerivations(deps, state); return loopRecoveryState(state); });
-    } else writeGoogleState(cfg.dir, state);
+    } else await saveGoogleState(deps, state);
     await holds.complete();
     // An aborted run (wall-clock budget, serve-delegation timeout) skips the
     // extract/embed/extraction tails — the deferred backfill machinery picks
@@ -1394,6 +1434,7 @@ async function runGoogleSyncInner(engine: BrainEngine, sourceId: string, cfg: Go
     let loopsEnqueue: LoopsEnqueueReport | undefined;
     if (!opts.signal?.aborted) {
       await runExtractAndEmbed(deps, summary);
+      await saveLoopVerdicts(deps);
       const enqueued = await enqueueLoopsExtraction(deps);
       markExtractionTailDone();
       loopsEnqueue = catchup ? { enqueued: enqueued.enqueued + catchup.enqueued, deferred: enqueued.deferred + catchup.deferred,
@@ -1432,6 +1473,8 @@ async function runGoogleSyncInner(engine: BrainEngine, sourceId: string, cfg: Go
     if (activeServices.includes('gmail')) {
       log(`[google] attachment inspection (this sweep only): ${Object.entries(summary.attachmentInspection).map(([state, count]) => `${state}=${count}`).join(' ') || 'no messages inspected'}; historical completeness is not established by incremental sync.`);
     }
+    const truncated = summary.truncatedMessages?.size ?? 0;
+    if (truncated > 0) log(`[google] ${truncated} message(s) were too long for their thread page and were cut to fit; each ends with [truncated] and its page has thread_incomplete: true`);
     return {
       status:
         summary.status === 'partial'
@@ -1453,6 +1496,7 @@ async function runGoogleSyncInner(engine: BrainEngine, sourceId: string, cfg: Go
       ...(summary.failedFiles > 0 ? { failedFiles: summary.failedFiles } : {}),
       ...(stoppedOnUsageLimit && !holds.summary().held ? { stopped_on: 'usage_limit' as const } : {}),
       ...(summary.status === 'partial' && summary.partialCauses?.length ? { partial_causes: summary.partialCauses } : {}),
+      ...(truncated > 0 ? { messages_truncated: truncated } : {}),
       ...(loopsEnqueue ? { loops_enqueue: loopsEnqueue } : {}),
       ...connectorHoldsResult(sourceId, holds.summary()),
     };

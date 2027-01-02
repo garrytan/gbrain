@@ -7,13 +7,12 @@
  *
  *   1. reflex pointers   — extractCandidatesFromWindow → resolveEntitiesToPointers
  *                          (slug-only suppression, the windowed contract;
- *                          private pages excluded like remote search, N8-2)
+ *                          pages excluded like remote search, N8-2)
  *   2. volunteered pages — volunteerContext (confidence-gated, ≤3, deduped
  *                          against section 1 via excludeSlugs)
  *   3. hot facts         — getBrainHotMemoryMeta's cache + shape [ENG-11], with
- *                          a remote:true OperationContext so visibility is
- *                          ['world'] ALWAYS [S3#1] — the IPC path must never
- *                          widen what MCP would return.
+ *                          a remote:true OperationContext [S3#1]: the IPC
+ *                          path never returns more than MCP would
  *
  * The output text is wrapped in the subordinate provenance envelope
  * [CX-P1.2] and budgeted to ≤ maxBytes (default 8KB — the Claude Code hook
@@ -25,12 +24,14 @@
  */
 
 import { appendRelationshipNotes } from '../link-relationship-notes.ts';
+import { appendOwnRelationshipNotes, markPrivate, namesInWindow, namesOfEntities, OpenNotes, PRIVATE_NOTES_MARK_BYTES, unfitPrivateFact } from './own-notes.ts';
+import { callerIsOwner } from '../search/private-visibility.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../operations.ts';
 import type { GBrainConfig } from '../config.ts';
 import { extractCandidatesFromWindow, type WindowTurn } from './entity-salience.ts';
 import {
-  renderPointerLine,
+  renderPointerLine, versionNote,
   GET_PAGE_REACH,
   resolveEntitiesToPointers,
   DEFAULT_MAX_POINTERS,
@@ -47,15 +48,16 @@ import { filterRuleMetaCardFacts, isRuleMetaFact, shouldSuppressRuleMetaInHotMem
 import { mergeDraftOnlyCorrectionsIntoTurnText, reserveDraftOnlyCorrectionBytes, resolveDraftOnlyCorrectionLines, type OwnerTurnSessionContext } from '../memory-moment/draft-only-citation.ts';
 import { collapseHotFacts } from '../facts/capture-dedup.ts';
 import { toMicroIso, type ArmStatus, type RawFactRef } from './delta-cursor.ts';
-import { buildEntityCard, RECENT_FACTS_CAP, type EntityCard, type EntityOpenThread } from '../verbs/entity-card.ts';
-import { isEngineCapabilityRefusal, rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { packReads } from './pack-read-ahead.ts';
+import { buildEntityCard, RECENT_FACTS_CAP, type EntityCard, type EntityOpenThread, type OmitPage } from '../verbs/entity-card.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { PINNED_QUESTION_MARKER, QUESTION_PAGE_TYPE } from '../questions/identity.ts';
 import { isQuarantined } from '../quarantine.ts';
 import { resolveHardExcludes } from '../search/source-boost.ts';
 import { sanitizeLiteralWebsearchQuery } from '../search/query-operators.ts';
 import { getTaggedRecordVisibility, isBoundedMemoryEnabled, tagRecordVisibility } from '../memory-moment/contract.ts';
 import type { FactRow } from '../engine.ts';
-import { isNewerMentionsEnabled, readNewerMentions, renderNewerMentionRow, NEWER_MENTIONS_HEADER, NEWER_MENTIONS_PACK_CHARS, type NewerMentions } from '../mentions/newer-mentions.ts';
+import { isNewerMentionsEnabled, readPackMentions, renderNewerMentionRow, NEWER_MENTIONS_HEADER, type NewerMentions } from '../mentions/newer-mentions.ts';
 import { estimateTokens } from '../search/token-budget.ts';
 import type { DecideSlotMeta } from '../search/decide-stage.ts';
 import { admitsTrust, type TrustTier } from '../trust/tier.ts';
@@ -63,16 +65,18 @@ import { resolveReadEligibility, type ReadEligibility } from '../eligibility/pol
 import { proactiveEligibility } from '../eligibility/registry.ts';
 import { pageActivationVerdicts, pageKey, suppressionSummary, type SuppressionSummary } from '../eligibility/activation.ts';
 import { renderTrustedInline, trustFields, type TrustFields } from '../eligibility/labels.ts';
-import { PROACTIVE_CONTEXT_VERIFICATION_CUE, TURN_CONTEXT_ENVELOPE } from './turn-context-envelope.ts';
+import { OWN_SESSION_CUE, PROACTIVE_CONTEXT_VERIFICATION_CUE, TURN_CONTEXT_ENVELOPE } from './turn-context-envelope.ts';
 import {
   CHECKPOINTS_FOOTER,
   CHECKPOINTS_HEADER,
   ENTITY_FACTS_HEADER,
   PACK_HEADERS,
 } from './pack-headings.ts';
+import { packGapLine, type PackGaps } from './pack-gaps.ts';
+import { raceDeadline } from './race-deadline.ts';
 import { neutralizeForPrompt } from '../think/sanitize.ts';
 import { quoteFacts, quotesTier, unquoteFactText } from '../search/transcript-quote.ts';
-import type { DegradedStageEntry } from '../types.ts';
+import type { DegradedStageEntry, SearchResult } from '../types.ts';
 import type {
   BoundedMemoryBudgetsInput,
   BoundedMemoryCoverageFailure,
@@ -84,23 +88,23 @@ import type {
   PreActionCheckInput,
 } from '../memory-moment/contract.ts';
 import { mapErrorToCoverageFailure } from '../memory-moment/bounded-response.ts';
-import { attachPackBoundedMemory, attachTurnBoundedMemory, copyRecordVisibility, shortCircuitUnauthorizedTurn, withStrictWorldAccess } from './context-pack-bounded.ts';
+import { attachPackBoundedMemory, attachTurnBoundedMemory, copyRecordVisibility, shortCircuitUnauthorizedTurn, strictWorldReader, type StrictWorldReader } from './context-pack-bounded.ts';
 
 /**
  * v0.45.7 ambient recall (issue #1). The per-turn assembler is extended into the
  * shared core for the two new frozen verbs (`context_pack`, `delta`) AND the
  * boundary hook runtime, via `mode`:
- *   - 'turn'  — the existing per-turn push path (UNCHANGED; window-driven,
- *               world-only always).
+ *   - 'turn'  — the existing per-turn push path (window-driven).
  *   - 'pack'  — session-start / post-compaction bundle: entity cards +
  *               open-threads + hot facts for a set of standing entities.
  *   - 'delta' — heartbeat "what changed since T": pages updated after `since`
  *               + facts newer than `since` + open-thread events after `since`.
  *
- * Visibility is WORLD-ONLY by default on every arm (a pack is injected into an
- * agent context window that may be logged or synced to a cloud model). The
- * `includePrivate` opt widens ALL arms in lockstep (never a partial widen);
- * the push hook path NEVER sets it. See D2=A in the plan.
+ * Every arm is WORLD-ONLY unless the caller says whose session it is: a pack
+ * can reach other people (another member's agent, a group chat). `includePrivate`
+ * (a trusted local caller) widens all arms; `ownSession` (the owner's own Claude Code
+ * or Codex hook, own-session.ts) reads as the owner's credential does. The OpenClaw
+ * lane sets neither: other people can read along in its chats.
  */
 export type ContextMode = 'turn' | 'pack' | 'delta';
 
@@ -206,6 +210,10 @@ export interface TurnContextResult {
   firstSession?: { due: boolean; reason?: string };
   /** Onboarding PR 2, bankOnly requests carrying `sectionAck`: what the serve recorded. */
   sectionAck?: { recorded: 'new' | 'already' | 'refused'; reason?: string };
+  /** Session-start requests: the line that says private notes were left out because GBrain can't tell whose session it is (own-session.ts). */
+  ownSessionNote?: string;
+  /** Session-start requests of the owner's own session: something in this answer isn't open to every reader (own-notes.ts), so the hook marks what it shows. */
+  privateNotes?: boolean;
   /** Reflex pointers that survived suppression + budget. */
   pointers: ReflexPointer[];
   /**
@@ -219,6 +227,8 @@ export interface TurnContextResult {
   /** Hot facts included after budget trimming. */
   factsCount: number;
   degradedReason?: string;
+  /** pack mode — the line in `text` naming what was not read and the calls that get it (`packGapLine`). */
+  gapLine?: string;
   /** pack mode — entity cards assembled for the standing entities. */
   cards?: EntityCard[];
   /** pack/delta mode — open-thread events (post-`since` in delta mode). */
@@ -303,6 +313,8 @@ export interface TurnContextBoundedMemoryOpts {
 
 export interface AssembleTurnContextOpts {
   sourceId: string;
+  /** Turn mode: every source the pages may come from, `sourceId` first. Absent: `sourceId` alone. */
+  pageSourceIds?: string[];
   /** Recent turns, oldest → newest. Optional for pack/delta (may run cold). */
   window?: WindowTurn[];
   /** Already-surfaced context — drives slug-only suppression + volunteer dedupe. */
@@ -354,9 +366,15 @@ export interface AssembleTurnContextOpts {
   /**
    * Widen ALL arms to include private facts. Default false = world-only
    * (the safe injected-context posture). Fail-closed: only an explicit `true`
-   * widens; anything else is world. The push hook path never sets this.
+   * widens; anything else is world. The push hook path sets `ownSession` instead.
    */
   includePrivate?: boolean;
+  /**
+   * turn/pack push: the brain owner's own session (own-session.ts withHookSession sets the owner's access record it needs).
+   */
+  ownSession?: boolean;
+  /** turn push: with `ownSession`, the harness's own connection is bound to nobody, so its tools can't open private pages. */
+  toolsReadWorldOnly?: boolean;
   /**
    * pack/delta (GST-687): the verb's caller is untrusted (MCP, `ctx.remote !== false`): hot and entity facts below the
    * owner's tier come back quoted, in the structured facts and the rendered text alike. The push pack sets it too
@@ -365,6 +383,8 @@ export interface AssembleTurnContextOpts {
   untrusted?: boolean;
   /** pack — cap on entity-card fan-out (default 8; push path passes smaller). */
   maxEntities?: number;
+  /** pack mode — the caller could not read which entities the session holds, so the pack may miss some (#13257). */
+  entitiesUnread?: boolean;
   /**
    * #6723 pack — the sources an unqualified entity name resolves in, home
    * first (verbs/entity-source.ts). Absent: `sourceId` alone.
@@ -434,11 +454,16 @@ export async function assembleTurnContext(
   const policy: ReadEligibility = opts.eligibility ?? await proactiveEligibility({ engine }, 'hook.user_prompt').catch(() => ({ suppressFlagged: true }));
   // Pages withheld by both the pointer and the volunteer arm count once.
   const withheldPages = new Set<string>();
+  const own = opts.ownSession === true && callerIsOwner();
+  const readPush: StrictWorldReader = own ? async (fn) => fn() : strictWorldReader(engine);
+  const tagPush = <T extends object>(record: T): T => (own ? record : tagRecordVisibility(record, 'world'));
+  const open = own ? new OpenNotes(engine) : null;
   let withheldFacts = 0;
   const armFailures: BoundedMemoryCoverageFailure[] = [];
   const onWithheld = (keys: string[]) => { for (const k of keys) withheldPages.add(k); };
   const s6Module = import('./recall-needed.ts');
-  const recall = s6Module.then((m) => m.startRecallNeeded(engine, { sourceId: opts.sourceId, window, sessionId: opts.sessionId, startedAt }));
+  // S6's search reads by its own rules, so a turn with a trust floor goes without it.
+  const recall = policy.floor ? Promise.resolve(null) : s6Module.then((m) => m.startRecallNeeded(engine, { sourceId: opts.sourceId, window, sessionId: opts.sessionId, startedAt }));
   recall.catch(() => {});
 
   // Sections 1+2 form a dependent chain (volunteer dedupes against the
@@ -461,17 +486,19 @@ export async function assembleTurnContext(
     try {
       candidates = extractCandidatesFromWindow(window);
       if (candidates.length) {
-        block = await withStrictWorldAccess(() => resolveEntitiesToPointers(engine, opts.sourceId, candidates, {
+        block = await readPush(() => resolveEntitiesToPointers(engine, opts.sourceId, candidates, {
+          ...(opts.pageSourceIds ? { sourceIds: opts.pageSourceIds } : {}),
           priorContextText: opts.priorContextText,
           suppression: 'slug-only',
           maxPointers: Math.max(DEFAULT_MAX_POINTERS, VOLUNTEER_MAX_PAGES_CAP * 2),
           lexicalArms: opts.lexicalArms,
           excludePrivate: true,
+          forCaller: own,
           eligibility: policy,
           onWithheld,
           onDegraded: (stage, err) => armFailures.push(mapErrorToCoverageFailure(err, stage)),
         }));
-        pointers = (block?.pointers.slice(0, DEFAULT_MAX_POINTERS) ?? []).map((p) => tagRecordVisibility(p, 'world'));
+        pointers = (block?.pointers.slice(0, DEFAULT_MAX_POINTERS) ?? []).map(tagPush);
       }
     } catch (err) { // silent-read-ok: reflex pointer failure degrades arm without aborting turn assembly
       armFailures.push(mapErrorToCoverageFailure(err, 'reflex_pointers'));
@@ -487,20 +514,19 @@ export async function assembleTurnContext(
           maxPages: MAX_VOLUNTEERED_PAGES,
           excludeSlugs,
           windowSize: window.length,
-        }).map((v) => tagRecordVisibility(v, 'world'));
+        }).map(tagPush);
       }
     } catch (err) { // silent-read-ok: volunteer gate failure degrades arm without aborting turn assembly
       armFailures.push(mapErrorToCoverageFailure(err, 'volunteer_gate'));
       volunteered = [];
     }
-    await withStrictWorldAccess(() => appendRelationshipNotes(engine, [...pointers, ...volunteered]));
+    await (open ? appendOwnRelationshipNotes(engine, open, [...pointers, ...volunteered]) : readPush(() => appendRelationshipNotes(engine, [...pointers, ...volunteered])));
     return { pointers, volunteered };
   })();
 
   // Arm B: hot facts through the meta-hook's cache + payload shape [ENG-11].
-  //    remote: true is the load-bearing bit [S3#1]: it pins the meta-hook's
-  //    visibility tier to ['world'] so a private fact can NEVER cross the IPC
-  //    boundary, exactly matching what a remote MCP caller would see.
+  //    remote: true [S3#1] gives the block what a remote MCP caller would see:
+  //    world facts only, or the owner's own facts when this is the owner's session.
   const factsArm = (async (): Promise<TurnContextFact[]> => {
     try {
       const metaCtx: OperationContext = {
@@ -508,7 +534,7 @@ export async function assembleTurnContext(
         config: {} as GBrainConfig,
         logger: noopLogger,
         dryRun: false,
-        remote: true, // S3#1 — never widen past the remote/world posture
+        remote: true, // S3#1
         sourceId: opts.sourceId,
         sessionId: opts.sessionId,
         takesHoldersAllowList: ['world'],
@@ -522,21 +548,23 @@ export async function assembleTurnContext(
       const prior = opts.priorContextText;
       const matchesPrior = prior ? (f: TurnContextFact) => factDedupeKeys(f).some((k) => prior.includes(k)) : undefined;
       const suppressRuleMeta = await shouldSuppressRuleMetaInHotMemory(engine);
-      const isExcluded = matchesPrior || suppressRuleMeta
-        ? (f: TurnContextFact) => Boolean(matchesPrior?.(f)) || (suppressRuleMeta && isRuleMetaFact(f as { context?: string | null }))
+      const unfit = open ? unfitPrivateFact(namesInWindow(window), open) : undefined;
+      const isExcluded = matchesPrior || suppressRuleMeta || unfit
+        ? (f: TurnContextFact) => Boolean(matchesPrior?.(f)) || Boolean(unfit?.(f)) || (suppressRuleMeta && isRuleMetaFact(f as { context?: string | null }))
         : undefined;
-      const meta = await withStrictWorldAccess(() => getBrainHotMemoryMeta('turn_context', metaCtx, {
+      const meta = await readPush(() => getBrainHotMemoryMeta('turn_context', metaCtx, {
         sessionOnly: opts.sessionOnly,
         untrusted: true,
         allowWidenedFallback: true,
-        forceExcludePrivate: true,
+        forceExcludePrivate: !own,
         ...(isExcluded ? { excludeFact: (f) => isExcluded(f as TurnContextFact) } : {}),
       }));
       const hot = meta?.brain_hot_memory as { facts?: TurnContextFact[]; suppressed?: SuppressionSummary } | undefined;
       withheldFacts += hot?.suppressed?.withheld ?? 0;
       const all = Array.isArray(hot?.facts) ? [...hot.facts] : [];
+      await open?.check([], all);
       return isExcluded ? all.filter((f) => !isExcluded(f)) : all;
-    } catch (err) { // silent-read-ok: hot facts failure degrades arm without aborting turn assembly (including Rust engine hot-memory refusal)
+    } catch (err) { // silent-read-ok: hot facts failure degrades arm without aborting turn assembly
       armFailures.push(mapErrorToCoverageFailure(err, 'hot_facts'));
       return [];
     }
@@ -547,37 +575,49 @@ export async function assembleTurnContext(
   let rawFacts: TurnContextFact[] = [];
   const lastTurn = window.at(-1);
   let correctionLines: string[] = [];
-  const correctionsArm = opts.ownerSession && lastTurn?.role === 'user' && lastTurn.text?.trim() && (turnDeadlineAt === undefined || turnDeadlineAt - Date.now() > 25)
-    ? resolveDraftOnlyCorrectionLines(engine, { ...opts, ...(turnDeadlineAt !== undefined ? { deadlineAt: turnDeadlineAt } : {}) }, lastTurn.text).catch((err) => { armFailures.push(mapErrorToCoverageFailure(err, 'draft_only_corrections')); return [] as string[]; }) // silent-read-ok: capability refusal degrades arm without dropping pointers
+  let armsTimedOut = false;
+  const correctionsDue = Boolean(opts.ownerSession && lastTurn?.role === 'user' && lastTurn.text?.trim());
+  const correctionsCut = correctionsDue && turnDeadlineAt !== undefined && turnDeadlineAt - Date.now() <= 25;
+  let correctionsTimedOut = false;
+  const correctionsArm = correctionsDue && !correctionsCut
+    ? resolveDraftOnlyCorrectionLines(engine, { ...opts, ...(turnDeadlineAt !== undefined ? { deadlineAt: turnDeadlineAt } : {}) }, lastTurn!.text)
+      .then((r) => { correctionsTimedOut = r.timedOut; return r.lines; })
+      .catch((err) => { armFailures.push(mapErrorToCoverageFailure(err, 'draft_only_corrections')); return [] as string[]; }) // silent-read-ok: capability refusal degrades arm without dropping pointers
     : Promise.resolve([] as string[]);
   if (turnDeadlineAt !== undefined) {
     const timed = await raceDeadline(Promise.all([pointersVolunteerArm.then((r) => { reflex = r; }), factsArm.then((f) => { rawFacts = f; }), correctionsArm.then((c) => { correctionLines = c; })]).then(() => {}), Math.max(1, turnDeadlineAt - Date.now()));
-    if (timed === 'deadline') armFailures.push({ code: 'deadline_exceeded', stage: 'turn_context_arms', reason: 'timeout', observable: true, affects_completeness: true });
+    if (timed === 'deadline') {
+      armsTimedOut = true;
+      armFailures.push({ code: 'deadline_exceeded', stage: 'turn_context_arms', reason: 'timeout', observable: true, affects_completeness: true });
+    }
   } else {
     [reflex, rawFacts, correctionLines] = await Promise.all([pointersVolunteerArm, factsArm, correctionsArm]);
   }
   const snappedCorrections = [...correctionLines];
-  const contentBudget = Math.max(0, maxBytes - reserveDraftOnlyCorrectionBytes(snappedCorrections, maxBytes));
-  let budget = renderWithinBudget(reflex.pointers, reflex.volunteered, rawFacts, contentBudget);
+  const textBytes = own ? Math.max(0, maxBytes - PRIVATE_NOTES_MARK_BYTES) : maxBytes;
+  const contentBudget = Math.max(0, textBytes - reserveDraftOnlyCorrectionBytes(snappedCorrections, textBytes));
+  let budget = renderWithinBudget(reflex.pointers, reflex.volunteered, rawFacts, contentBudget, own && opts.toolsReadWorldOnly === true);
 
   const s6 = turnDeadlineAt !== undefined && Date.now() >= turnDeadlineAt
     ? null
-    : await s6Module.then((m) => withStrictWorldAccess(() => m.applyRecallNeeded(engine, recall, {
+    : await s6Module.then((m) => readPush(() => m.applyRecallNeeded(engine, recall, {
       startedAt, prompt: lastTurn?.text ?? '', priorContextText: opts.priorContextText, pointers: budget.pointers, volunteered: budget.volunteered,
-    }))).catch(() => null);
+    }))).catch(() => null); // silent-read-ok: without the recall arm the turn keeps its first block
   if (s6?.window) {
+    await open?.check([...s6.window.pointers, ...s6.window.volunteered]);
     budget = renderWithinBudget(
-      s6.window.pointers.map((p) => tagRecordVisibility(p, 'world')),
-      s6.window.volunteered.map((v) => tagRecordVisibility(v, 'world')),
+      s6.window.pointers.map(tagPush),
+      s6.window.volunteered.map(tagPush),
       rawFacts,
       contentBudget,
+      own && opts.toolsReadWorldOnly === true,
     );
   }
-  const mergedCorrections = mergeDraftOnlyCorrectionsIntoTurnText(snappedCorrections, budget.text, maxBytes);
-  const degradedReason = budget.degradedReason ?? (mergedCorrections.truncated ? 'budget_trimmed' : undefined);
+  const mergedCorrections = mergeDraftOnlyCorrectionsIntoTurnText(snappedCorrections, budget.text, textBytes);
+  const degradedReason = budget.degradedReason ?? (armsTimedOut || correctionsCut || correctionsTimedOut ? 'server_budget' : mergedCorrections.truncated ? 'budget_trimmed' : undefined);
 
   const baseResult: TurnContextResult = {
-    text: mergedCorrections.text,
+    text: !open || (!snappedCorrections.length && open.allOpen([...budget.pointers, ...budget.volunteered], budget.facts)) ? mergedCorrections.text : markPrivate(mergedCorrections.text, maxBytes),
     pointers: budget.pointers,
     // Post-trim survivors: exactly the set present in `text` — never the
     // pre-budget pool (logging a trimmed-out page would corrupt precision stats).
@@ -610,6 +650,7 @@ function renderWithinBudget(
   volunteered: readonly VolunteeredPage[],
   facts: readonly TurnContextFact[],
   maxBytes: number,
+  worldTools = false,
 ): {
   text: string;
   pointers: ReflexPointer[];
@@ -621,14 +662,14 @@ function renderWithinBudget(
   const keptVolunteered = [...volunteered];
   const keptFacts = [...facts];
   let includeCue = true;
-  let text = render(keptPointers, keptVolunteered, keptFacts, includeCue);
+  let text = render(keptPointers, keptVolunteered, keptFacts, includeCue, worldTools);
   if (byteLen(text) <= maxBytes) {
     return { text, pointers: keptPointers, volunteered: keptVolunteered, facts: keptFacts };
   }
   // Drop the static verification cue first so recalled facts and volunteered
   // pages are never evicted just to retain boilerplate under tight budgets.
   includeCue = false;
-  text = render(keptPointers, keptVolunteered, keptFacts, includeCue);
+  text = render(keptPointers, keptVolunteered, keptFacts, includeCue, worldTools);
   if (byteLen(text) <= maxBytes) {
     return { text, pointers: keptPointers, volunteered: keptVolunteered, facts: keptFacts };
   }
@@ -637,24 +678,24 @@ function renderWithinBudget(
     // Drop any single fact that cannot fit inside maxBytes alongside the current
     // pointers and volunteered pages before evicting shorter facts that do fit.
     for (let i = keptFacts.length - 1; i >= 0; i--) {
-      if (byteLen(render(keptPointers, keptVolunteered, [keptFacts[i]!], includeCue)) > maxBytes) {
+      if (byteLen(render(keptPointers, keptVolunteered, [keptFacts[i]!], includeCue, worldTools)) > maxBytes) {
         keptFacts.splice(i, 1);
       }
     }
-    text = render(keptPointers, keptVolunteered, keptFacts, includeCue);
+    text = render(keptPointers, keptVolunteered, keptFacts, includeCue, worldTools);
   }
   while (byteLen(text) > maxBytes && keptFacts.length) {
     if (rankedMode) dropRankedFact(keptFacts);
     else dropLowestConfidence(keptFacts);
-    text = render(keptPointers, keptVolunteered, keptFacts, includeCue);
+    text = render(keptPointers, keptVolunteered, keptFacts, includeCue, worldTools);
   }
   while (byteLen(text) > maxBytes && keptVolunteered.length) {
     dropLowestConfidence(keptVolunteered);
-    text = render(keptPointers, keptVolunteered, keptFacts, includeCue);
+    text = render(keptPointers, keptVolunteered, keptFacts, includeCue, worldTools);
   }
   while (byteLen(text) > maxBytes && keptPointers.length) {
     dropLowestConfidence(keptPointers);
-    text = render(keptPointers, keptVolunteered, keptFacts, includeCue);
+    text = render(keptPointers, keptVolunteered, keptFacts, includeCue, worldTools);
   }
   // Even the bare envelope exceeds an absurdly small budget → inject nothing.
   if (byteLen(text) > maxBytes) text = '';
@@ -691,22 +732,23 @@ function render(
   volunteered: VolunteeredPage[],
   facts: TurnContextFact[],
   includeCue = true,
+  worldTools = false,
 ): string {
   if (!pointers.length && !volunteered.length && !facts.length) return '';
-  const lines: string[] = [TURN_CONTEXT_ENVELOPE];
+  const lines: string[] = worldTools ? [OWN_SESSION_CUE, '', TURN_CONTEXT_ENVELOPE] : [TURN_CONTEXT_ENVELOPE];
   if (pointers.length) {
-    lines.push('', '## Brain pages mentioned this turn', GET_PAGE_REACH);
-    for (const p of pointers) lines.push(renderPointerLine(p));
+    lines.push('', '## Brain pages mentioned this turn', ...(worldTools ? [] : [GET_PAGE_REACH]));
+    for (const p of pointers) lines.push(renderPointerLine(p, !worldTools));
   }
   if (volunteered.length) {
     lines.push('', '## Brain pages the brain volunteers');
     for (const v of volunteered) {
       const syn = v.trust_tier ? ` — ${renderTrustedInline(v.synopsis, labelOf(v))}` : v.synopsis ? ` — ${v.synopsis}` : '';
-      lines.push(`- **${v.display}** → \`${v.slug}\` (${v.confidence.toFixed(2)}, ${v.rationale})${syn}`);
+      lines.push(`- **${v.display}** → \`${v.slug}\` (${v.confidence.toFixed(2)}, ${v.rationale})${syn}${versionNote(v)}`);
     }
   }
   if (facts.length) lines.push('', '## Hot memory (recent facts)', ...facts.map(renderFactLine));
-  if (includeCue) lines.push('', PROACTIVE_CONTEXT_VERIFICATION_CUE);
+  if (includeCue && !worldTools) lines.push('', PROACTIVE_CONTEXT_VERIFICATION_CUE);
   return lines.join('\n');
 }
 
@@ -733,41 +775,11 @@ export function isAfter(value: string | null | undefined, since: string): boolea
 }
 
 /**
- * Race `work` against a wall-clock budget. Returns 'deadline' if the timer
- * fired first (the caller then renders whatever its accumulator collected — a
- * PARTIAL pack), or undefined if the work finished in time. This is the
- * substrate the push path's 400ms budget needs; assembleTurnContext has no
- * built-in abort, so arms must mutate a shared accumulator as they resolve.
+ * An open thread is new after the cursor when its event is, or when it was saved after the cursor: a timeline entry is
+ * dated by its day (midnight UTC), which is before any cursor taken later the same day.
  */
-async function raceDeadline(work: Promise<void>, ms?: number): Promise<string | undefined> {
-  if (!ms || ms <= 0) {
-    await work.catch((err) => { // silent-read-ok: pack assembly arms are fail-soft unless an engine capability refusal fires
-      rethrowCapabilityRefusal(err);
-    });
-    return undefined;
-  }
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<'deadline'>((resolve) => {
-    timer = setTimeout(() => resolve('deadline'), ms);
-  });
-  let timedOut = false;
-  const done = work.then(
-    () => undefined,
-    (err) => { // silent-read-ok: pack assembly arms are fail-soft unless an engine capability refusal fires before the deadline
-      if (!timedOut && isEngineCapabilityRefusal(err)) throw err;
-      return undefined;
-    },
-  );
-  try {
-    const result = await Promise.race([done, timeout]);
-    if (result === 'deadline') {
-      timedOut = true;
-      return 'deadline';
-    }
-    return undefined;
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
+export function isThreadAfter(thread: Pick<EntityOpenThread, 'date' | 'recorded_at'>, since: string): boolean {
+  return isAfter(thread.date, since) || isAfter(thread.recorded_at, since);
 }
 
 /**
@@ -779,9 +791,10 @@ async function fetchHotFacts(
   opts: AssembleTurnContextOpts,
   remote: boolean,
   floor?: TrustTier,
-  strictPush = false,
+  strictWorld?: StrictWorldReader,
   suppressRuleMetaOverride?: boolean,
-): Promise<{ facts: TurnContextFact[]; withheld: number; failure?: BoundedMemoryCoverageFailure }> {
+): Promise<{ facts: TurnContextFact[]; withheld: number; incomplete?: boolean; failure?: BoundedMemoryCoverageFailure }> {
+  let incomplete = false;
   try {
     const metaCtx: OperationContext = {
       engine,
@@ -796,28 +809,106 @@ async function fetchHotFacts(
       ...(floor ? { auth: { minTrust: floor } as OperationContext['auth'] } : {}),
     };
     const suppressRuleMeta = suppressRuleMetaOverride ?? await shouldSuppressRuleMetaInHotMemory(engine);
-    const excludeRuleMeta = (f: { context?: string | null }) => suppressRuleMeta && isRuleMetaFact(f);
+    const open = opts.ownSession === true && callerIsOwner() ? new OpenNotes(engine) : undefined;
+    const unfit = open ? unfitPrivateFact(namesOfEntities(opts.entities ?? []), open) : undefined;
+    const excludeRuleMeta = (f: Pick<TurnContextFact, 'id' | 'fact' | 'entity_slug' | 'context'>) => (suppressRuleMeta && isRuleMetaFact(f)) || Boolean(unfit?.(f));
     const runHot = () => getBrainHotMemoryMeta('turn_context', metaCtx, {
       sessionOnly: opts.sessionOnly,
       untrusted: opts.untrusted === true,
       allowWidenedFallback: true,
-      ...(strictPush ? { forceExcludePrivate: true } : {}),
-      ...(suppressRuleMeta ? { excludeFact: excludeRuleMeta } : {}),
+      onIncomplete: () => { incomplete = true; },
+      ...(strictWorld ? { forceExcludePrivate: true } : {}),
+      ...(suppressRuleMeta || unfit ? { excludeFact: excludeRuleMeta } : {}),
     });
-    const meta = strictPush ? await withStrictWorldAccess(runHot) : await runHot();
+    const meta = strictWorld ? await strictWorld(runHot) : await runHot();
     const hot = meta?.brain_hot_memory as { facts?: TurnContextFact[]; suppressed?: SuppressionSummary } | undefined;
+    if (Array.isArray(hot?.facts)) await open?.check([], hot.facts);
     const facts = Array.isArray(hot?.facts) ? hot.facts.filter(f => (!floor || admitsTrust(f.trust_tier ?? 'unknown', floor)) && !excludeRuleMeta(f)) : [];
-    return { facts, withheld: hot?.suppressed?.withheld ?? 0 };
-  } catch (err) { // silent-read-ok: pack hot-facts error (including Rust engine without raw_sql) empties arm and surfaces coverage failure
+    return { facts, withheld: hot?.suppressed?.withheld ?? 0, incomplete };
+  } catch (err) { // silent-read-ok: pack hot-facts error empties arm and surfaces coverage failure
     return { facts: [], withheld: 0, failure: mapErrorToCoverageFailure(err, 'hot_facts') };
   }
+}
+
+/** Whether an entity name names this source, for the keyword fallback. */
+function matchesSourceName(sourceId: string, name: string, slugify: (s: string) => string): boolean {
+  const srcLc = sourceId.toLowerCase();
+  const nameLc = name.trim().toLowerCase();
+  if (!nameLc) return false;
+  if (srcLc === nameLc) return true;
+  const slug = slugify(nameLc);
+  if (slug.length < 2) return false;
+  return srcLc === slug || srcLc.startsWith(`${slug}-`) || srcLc.endsWith(`-${slug}`) || srcLc.includes(`-${slug}-`);
+}
+
+/** The pages a name without a card could stand for, each once with its best rank and score; `shown` already has a card. */
+function fallbackCandidates(shown: ReadonlySet<string>) {
+  const candidates: Array<{ source_id: string; slug: string; rank: number; score: number }> = [];
+  const byKey = new Map<string, (typeof candidates)[number]>();
+  const pushCand = (source_id: string, slug: string, rank: number, score: number) => {
+    const k = pageKey({ source_id, slug });
+    if (shown.has(k)) return;
+    const prev = byKey.get(k);
+    if (!prev) {
+      const entry = { source_id, slug, rank, score };
+      byKey.set(k, entry);
+      candidates.push(entry);
+    } else if (rank < prev.rank || (rank === prev.rank && score > prev.score)) {
+      prev.rank = rank;
+      prev.score = score;
+    }
+  };
+  return { candidates, pushCand };
+}
+
+type FallbackCandidates = ReturnType<typeof fallbackCandidates>;
+const byRank = (a: FallbackCandidates['candidates'][number], b: FallbackCandidates['candidates'][number]) => a.rank - b.rank || b.score - a.score;
+
+/** The strict hits of one search arm, as candidates of its rank. */
+function pushHits(hits: SearchResult[] | undefined, rank: number, nameSources: readonly string[], pushCand: FallbackCandidates['pushCand']): void {
+  for (const h of hits ?? []) if (!h.keyword_relaxed) pushCand(h.source_id ?? nameSources[0]!, h.slug, rank, Number(h.score ?? 0));
+}
+
+/** A read's value or its error, for one whose failure is told where its answer is used. */
+async function settled<T>(read: () => Promise<T>): Promise<{ value?: T; failed?: { error: unknown } }> {
+  try { return { value: await read() }; } catch (error) { return { failed: { error } }; } // silent-read-ok: the caller tells the failure
+}
+
+/** The asked names, each once: the same name in the same sources is one lookup, one card and one count. */
+function distinctNames<T extends { name: string; sources: readonly string[] }>(names: T[]): T[] {
+  const seen = new Set<string>();
+  return names.filter((n) => {
+    const key = JSON.stringify([n.name.trim().toLowerCase(), n.sources]);
+    return !seen.has(key) && seen.add(key);
+  });
+}
+
+/**
+ * Leaves a page below the trust floor, or one agent activation suppresses, out while its name is looked up. Every name
+ * then costs the same reads whether its page is missing or kept from this caller, so what the pack says of a lookup
+ * that failed or ran out of time does not tell the two apart (#13257). Undefined when the policy leaves nothing out.
+ */
+function pageOmitter(engine: BrainEngine, policy: ReadEligibility, onSuppressed: () => void): OmitPage | undefined {
+  if (!policy.floor && !policy.suppressFlagged) return undefined;
+  return async (pages) => {
+    const verdicts = await pageActivationVerdicts(engine, pages, policy, { guestMarks: false });
+    return (page) => {
+      const verdict = verdicts.get(pageKey(page));
+      if (verdict?.suppressed) onSuppressed();
+      return verdict !== undefined && (verdict.suppressed || verdict.belowFloor);
+    };
+  };
 }
 
 /**
  * pack mode — session-start / post-compaction bundle for a set of standing
  * entities: entity cards + open-threads + hot facts. World-only by default;
- * include_private widens the card + facts arms in lockstep. Sequential card
- * builds (PGLite is single-connection) so a deadline keeps the cards already built.
+ * include_private widens the card + facts arms in lockstep. The saved facts are
+ * read beside the cards on Postgres and before them on a single connection
+ * (PGLite), so slow cards never use up the facts' time (#13257). Cards are taken
+ * in sequence, so a deadline keeps the ones already built; off a single
+ * connection the next ones are read meanwhile (`packReads`). What was not read
+ * is named in the pack's text (`packGapLine`).
  */
 async function assemblePack(
   engine: BrainEngine,
@@ -829,16 +920,18 @@ async function assemblePack(
   const remote = opts.includePrivate !== true; // fail-closed: only explicit true widens
   const maxEntities = clampPositive(opts.maxEntities, PACK_DEFAULT_MAX_ENTITIES);
   const sources = opts.sources?.length ? opts.sources : [opts.sourceId];
-  const entities = [
+  const requested = distinctNames([
     ...(opts.entities ?? []).filter((e) => typeof e === 'string' && e.trim()).map((name) => ({ name, sources, isRef: false })),
     ...(opts.entityRefs ?? []).map((ref) => ({ name: ref.name, sources: [ref.sourceId], isRef: true })),
-  ].slice(0, maxEntities);
+  ]);
+  const entities = requested.slice(0, maxEntities);
 
   // Cards and their newer mentions are keyed by (source_id, slug): two pages sharing a slug in two sources are two entities.
   const packStartedAt = Date.now();
   const packBmFlagPromise = opts.boundedMemory?.enabled !== undefined ? undefined : isBoundedMemoryEnabled(engine);
   packBmFlagPromise?.catch(() => {});
-  const isStrictPushPack = remote && opts.boundedMemory?.surface !== 'context_pack_pull' && opts.boundedMemory?.enabled !== false;
+  const own = opts.ownSession === true && callerIsOwner();
+  const isStrictPushPack = remote && !own && opts.boundedMemory?.surface !== 'context_pack_pull' && opts.boundedMemory?.enabled !== false;
   const packArmFailures: BoundedMemoryCoverageFailure[] = [];
   const packDegradedStages: DegradedStageEntry[] = [];
   const acc: { cards: EntityCard[]; facts: TurnContextFact[]; entityFacts: EntityFact[]; withheld: number; mentions: Map<string, NewerMentions> } = { cards: [], facts: [], entityFacts: [], withheld: 0, mentions: new Map() };
@@ -851,11 +944,30 @@ async function assemblePack(
   // #5575 (CEO-20): context_pack is a proactive surface.
   const policy: ReadEligibility = opts.eligibility ?? await proactiveEligibility({ engine }, 'context_pack').catch(() => ({ suppressFlagged: true }));
   let packSuppressRuleMeta = false;
-  const admitCard = async (res: Awaited<ReturnType<typeof buildEntityCard>>): Promise<boolean> => {
-    if (!res.found || !res.card || acc.cards.some((c) => keyOf(c) === keyOf(res.card!))) return false;
+  let factsRead = 'pending' as 'pending' | 'ok' | 'incomplete';
+  let mentionsDone = false;
+  const unreadCards = new Set(requested);
+  const readFacts = async () => {
+    const hot = await fetchHotFacts(engine, opts, remote, policy.floor, strictWorld, packSuppressRuleMeta);
+    acc.facts = hot.facts;
+    acc.withheld += hot.withheld;
+    if (hot.failure) packArmFailures.push(hot.failure);
+    factsRead = hot.failure || hot.incomplete ? 'incomplete' : 'ok';
+  };
+  const readCard = async (name: string, nameSources: readonly string[]) => {
+    let withheld = 0;
+    const build = () => buildEntityCard(engine, nameSources[0]!, name, { remote, readerRemote: opts.untrusted === true, eligibility: policy, omitQuarantined: opts.includeQuarantined !== true, sources: nameSources, suggest: false,
+      omitPage: pageOmitter(engine, policy, () => { withheld++; }), ...(isStrictPushPack ? { forceExcludePrivate: true } : {}) });
+    const res = strictWorld ? await strictWorld(build) : await build();
+    if (!res.found || !res.card) return { res, withheld };
     // The card's OWN source decides activation: a same-slug page in another source never gates or admits it.
     const ref = { source_id: res.card.entity.source_id, slug: res.card.entity.slug };
-    const verdict = (await pageActivationVerdicts(engine, [ref], policy)).get(pageKey(ref));
+    const verdicts = await settled(() => pageActivationVerdicts(engine, [ref], policy));
+    return { res, withheld, verdict: verdicts.value?.get(pageKey(ref)), failed: verdicts.failed };
+  };
+  const admitCard = ({ res, verdict, failed }: Awaited<ReturnType<typeof readCard>>): boolean => {
+    if (!res.found || !res.card || acc.cards.some((c) => keyOf(c) === keyOf(res.card!))) return false;
+    if (failed) throw failed.error;
     if (verdict?.suppressed) { acc.withheld++; return false; }
     // Under trust.agent_activation=allow (the default) a flagged entity page stays, labeled unconfirmed.
     if (verdict && !verdict.belowFloor) {
@@ -870,21 +982,30 @@ async function assemblePack(
   // the build, and on PGLite's single connection orphaned card queries would
   // queue AHEAD of the caller's next work. Check between iterations so no new
   // query is issued after the deadline fires.
+  const strictWorld = isStrictPushPack ? strictWorldReader(engine) : undefined;
+  const pastDeadline = () => deadlineAt !== null && Date.now() >= deadlineAt;
+  const reads = packReads(engine, pastDeadline);
   const build = (async () => {
     const modeMs = deadlineAt !== null ? Math.max(10, Math.min(500, deadlineAt - Date.now())) : 500;
     packSuppressRuleMeta = await shouldSuppressRuleMetaInHotMemory(engine, { timeoutMs: modeMs });
-    const missed: Array<{ name: string; sources: readonly string[] }> = [];
-    for (const { name, sources: nameSources, isRef } of entities) {
+    if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }
+    const mentionsEnabled = isNewerMentionsEnabled(engine).then((on) => { mentionsDone = !on; return on; });
+    const facts = readFacts();
+    if (engine.capabilities?.has('single_owner')) await facts;
+    const missed: typeof entities = [];
+    const nameCard = ({ name, sources: nameSources }: (typeof entities)[number]) => [`name:${JSON.stringify([name, nameSources])}`, () => readCard(name, nameSources)] as const;
+    for (const entity of entities) reads.ahead(...nameCard(entity));
+    for (const entity of entities) {
+      const { isRef } = entity;
       if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }
       try {
-        const readCard = () => buildEntityCard(engine, nameSources[0]!, name, { remote, readerRemote: opts.untrusted === true, eligibility: policy, omitQuarantined: opts.includeQuarantined !== true, sources: nameSources, ...(isStrictPushPack ? { forceExcludePrivate: true } : {}) });
-        const res = isStrictPushPack ? await withStrictWorldAccess(readCard) : await readCard();
+        const read = await reads.get(...nameCard(entity));
+        const { res } = read;
+        acc.withheld += read.withheld;
         if (res.degraded?.length) packDegradedStages.push(...res.degraded);
-        if (res.found && res.card) {
-          await admitCard(res);
-        } else if (!isRef && !res.withheld && !res.degraded?.length && opts.fallbackToKeyword === true) {
-          missed.push({ name, sources: nameSources });
-        }
+        const admitted = admitCard(read);
+        if (!res.found && !isRef && !res.withheld && !res.degraded?.length && opts.fallbackToKeyword === true) missed.push(entity);
+        if (!(admitted && res.incomplete) && !res.degraded?.length) unreadCards.delete(entity);
       } catch (err) { // silent-read-ok: skip a single failing entity lookup unless an engine capability refusal fires
         rethrowCapabilityRefusal(err);
         packArmFailures.push(mapErrorToCoverageFailure(err, 'entity_card_lookup'));
@@ -908,81 +1029,56 @@ async function assemblePack(
         rethrowCapabilityRefusal(err);
       }
       if (excludePrivate !== undefined && slugifyFn) {
-      const slugify = slugifyFn;
       const FALLBACK_SEARCH_LIMIT = 6;
-      const matchesSourceName = (sourceId: string, name: string): boolean => {
-        const srcLc = sourceId.toLowerCase();
-        const nameLc = name.trim().toLowerCase();
-        if (!nameLc) return false;
-        if (srcLc === nameLc) return true;
-        const slug = slugify(nameLc);
-        if (slug.length < 2) return false;
-        return srcLc === slug || srcLc.startsWith(`${slug}-`) || srcLc.endsWith(`-${slug}`) || srcLc.includes(`-${slug}-`);
-      };
-      for (let i = 0; i < missed.length && acc.cards.length < maxEntities; i++) {
-        if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }
-        const { name, sources: nameSources } = missed[i]!;
+      const capFor = (i: number) => {
         const remainingSlots = maxEntities - acc.cards.length;
-        const remainingMissed = missed.length - i;
-        const perEntityCap = missed.length === 1
+        return missed.length === 1
           ? Math.min(3, remainingSlots)
-          : Math.min(2, Math.max(1, Math.ceil(remainingSlots / remainingMissed)));
-        const searchLimit = Math.max(FALLBACK_SEARCH_LIMIT, perEntityCap * 3);
+          : Math.min(2, Math.max(1, Math.ceil(remainingSlots / (missed.length - i))));
+      };
+      const pageCard = (c: { source_id: string; slug: string }) => [`page:${pageKey(c)}`, () => readCard(c.slug, [c.source_id])] as const;
+      /** The title and keyword hits of one missed name; the cards they lead to are started right away. */
+      const searchName = async (i: number) => {
+        const { name, sources: nameSources } = missed[i]!;
+        const lexicalQuery = sanitizeLiteralWebsearchQuery(name);
+        if (!lexicalQuery) return undefined;
         const searchScope = {
-          limit: searchLimit,
+          limit: Math.max(FALLBACK_SEARCH_LIMIT, capFor(i) * 3),
           sourceIds: [...nameSources],
           excludePrivate,
           requireSafeChunks: opts.untrusted === true || remote,
           ...(policy.floor ? { minTrust: policy.floor } : {}),
           ...(policy.suppressFlagged ? { suppressFlagged: true } : {}),
         };
-        const lexicalQuery = sanitizeLiteralWebsearchQuery(name);
-        const candidates: Array<{ source_id: string; slug: string; rank: number; score: number }> = [];
-        const candByKey = new Map<string, { source_id: string; slug: string; rank: number; score: number }>();
-        const existingCardKeys = new Set(acc.cards.map(keyOf));
-        const pushCand = (source_id: string, slug: string, rank: number, score: number) => {
-          const k = pageKey({ source_id, slug });
-          if (existingCardKeys.has(k)) return;
-          const prev = candByKey.get(k);
-          if (prev) {
-            if (rank < prev.rank || (rank === prev.rank && score > prev.score)) {
-              prev.rank = rank;
-              prev.score = score;
-            }
-            return;
+        const byTitle = settled(() => engine.searchTitles(lexicalQuery, searchScope));
+        if (!reads.early) await byTitle;
+        const byKeyword = pastDeadline() ? undefined : settled(() => engine.searchKeyword(lexicalQuery, searchScope));
+        const hits = [await byTitle, await byKeyword] as const;
+        const { candidates, pushCand } = fallbackCandidates(new Set(acc.cards.map(keyOf)));
+        hits.forEach((arm, rank) => pushHits(arm?.value, rank, nameSources, pushCand));
+        for (const cand of candidates.sort(byRank).slice(0, capFor(i))) reads.ahead(...pageCard(cand));
+        return hits;
+      };
+      const nameSearch = (i: number) => [`search:${i}`, () => searchName(i)] as const;
+      missed.forEach((_, i) => reads.ahead(...nameSearch(i)));
+      for (let i = 0; i < missed.length && acc.cards.length < maxEntities; i++) {
+        if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }
+        const { name, sources: nameSources } = missed[i]!;
+        const perEntityCap = capFor(i);
+        const { candidates, pushCand } = fallbackCandidates(new Set(acc.cards.map(keyOf)));
+        for (const [rank, arm] of (await reads.get(...nameSearch(i)) ?? []).entries()) {
+          if (arm?.failed) {
+            rethrowCapabilityRefusal(arm.failed.error);
+            packArmFailures.push(mapErrorToCoverageFailure(arm.failed.error, rank === 0 ? 'title_arm_failed' : 'keyword_arm_failed'));
           }
-          const entry = { source_id, slug, rank, score };
-          candByKey.set(k, entry);
-          candidates.push(entry);
-        };
-        if (lexicalQuery) {
-          try {
-            const titleHits = await engine.searchTitles(lexicalQuery, searchScope);
-            for (const h of titleHits) {
-              if (h.keyword_relaxed) continue;
-              pushCand(h.source_id ?? nameSources[0]!, h.slug, 0, Number(h.score ?? 0));
-            }
-          } catch (err) { // silent-read-ok: best-effort context_pack title fallback skips a failing search arm
-            rethrowCapabilityRefusal(err);
-            packArmFailures.push(mapErrorToCoverageFailure(err, 'title_arm_failed'));
-          }
-          if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }
-          try {
-            const kwHits = await engine.searchKeyword(lexicalQuery, searchScope);
-            for (const h of kwHits) {
-              if (h.keyword_relaxed) continue;
-              pushCand(h.source_id ?? nameSources[0]!, h.slug, 1, Number(h.score ?? 0));
-            }
-          } catch (err) { // silent-read-ok: best-effort context_pack keyword fallback skips a failing search arm
-            rethrowCapabilityRefusal(err);
-            packArmFailures.push(mapErrorToCoverageFailure(err, 'keyword_arm_failed'));
-          }
+          pushHits(arm?.value, rank, nameSources, pushCand);
+          if (rank === 0 && pastDeadline()) { cooperativeCutoff = true; return; }
         }
         if (!candidates.some((c) => c.rank < 2)) {
           const listLimit = Math.max(perEntityCap * 4, 16);
           const excludeSlugPrefixes = resolveHardExcludes();
           for (const src of nameSources) {
-            if (!matchesSourceName(src, name)) continue;
+            if (!matchesSourceName(src, name, slugifyFn)) continue;
             if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }
             try {
               const pages = await engine.listPages({
@@ -1003,20 +1099,21 @@ async function assemblePack(
             }
           }
         }
-        candidates.sort((a, b) => a.rank - b.rank || b.score - a.score);
+        candidates.sort(byRank);
+        for (const cand of candidates.slice(0, perEntityCap)) reads.ahead(...pageCard(cand));
         let added = 0;
         for (const cand of candidates) {
           if (added >= perEntityCap || acc.cards.length >= maxEntities) break;
           if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }
           try {
-            const readFbCard = () => buildEntityCard(engine, cand.source_id, cand.slug, {
-              remote, readerRemote: opts.untrusted === true, eligibility: policy,
-              omitQuarantined: opts.includeQuarantined !== true, sources: [cand.source_id],
-              ...(isStrictPushPack ? { forceExcludePrivate: true } : {}),
-            });
-            const res = isStrictPushPack ? await withStrictWorldAccess(readFbCard) : await readFbCard();
+            const read = await reads.get(...pageCard(cand));
+            const { res } = read;
+            acc.withheld += read.withheld;
             if (res.degraded?.length) packDegradedStages.push(...res.degraded);
-            if (await admitCard(res)) added++;
+            if (admitCard(read)) {
+              added++;
+              if (res.incomplete) unreadCards.add(missed[i]!);
+            }
           } catch (err) { // silent-read-ok: best-effort context_pack fallback skips one unreadable candidate card
             rethrowCapabilityRefusal(err);
             packArmFailures.push(mapErrorToCoverageFailure(err, 'fallback_entity_card'));
@@ -1025,26 +1122,19 @@ async function assemblePack(
       }
       }
     }
+    await facts;
     if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }
-    const hot = await fetchHotFacts(engine, opts, remote, policy.floor, isStrictPushPack, packSuppressRuleMeta);
-    acc.facts = hot.facts;
-    acc.withheld += hot.withheld;
-    if (hot.failure) packArmFailures.push(hot.failure);
     // Newer mentions read last: a deadline drops them before a card or a fact.
-    if (!acc.cards.length || !(await isNewerMentionsEnabled(engine))) return;
+    if (!acc.cards.length || !(await mentionsEnabled)) return;
     const { resolveExcludePrivatePages } = await import('../search/private-visibility.ts');
     const excludePrivate = isStrictPushPack ? true : await resolveExcludePrivatePages(engine, remote ? undefined : false);
-    let left = NEWER_MENTIONS_PACK_CHARS;
-    for (const card of acc.cards) {
-      if (left <= 0) return;
-      if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }
-      const readMentions = () => readNewerMentions(engine, card.entity.source_id, card.entity.slug,
-        { excludePrivate, keepVisibility: remote ? ['world'] : ['private', 'world'], charBudget: left, eligibility: policy, includeQuarantined: opts.includeQuarantined === true });
-      const m = isStrictPushPack ? await withStrictWorldAccess(readMentions) : await readMentions();
-      if (!m) continue;
-      acc.mentions.set(keyOf(card), m);
-      left -= renderNewerMentionLines({ ...card, newer_mentions: m }, sources[0], opts.untrusted === true).join('\n').length + 1;
-    }
+    const read = await readPackMentions(engine, acc.cards, acc.mentions, {
+      excludePrivate, keepVisibility: remote ? ['world'] : ['private', 'world'], eligibility: policy, includeQuarantined: opts.includeQuarantined === true, deadlineAt,
+      run: strictWorld ?? ((read) => read()), reads,
+      cost: (card) => renderNewerMentionLines(card, sources[0], opts.untrusted === true).join('\n').length + 1,
+    });
+    if (read === 'deadline') cooperativeCutoff = true;
+    mentionsDone = read === 'complete';
   })();
 
   const remainingMs = deadlineAt !== null ? Math.max(1, deadlineAt - Date.now()) : undefined;
@@ -1057,6 +1147,7 @@ async function assemblePack(
   const mentions = new Map(acc.mentions);
   const cards = acc.cards.map((c) => (mentions.has(keyOf(c)) ? copyRecordVisibility(c, { ...c, newer_mentions: mentions.get(keyOf(c)) }) : c));
   const facts = [...acc.facts];
+  const unread: PackGaps = { facts: factsRead !== 'ok', cards: unreadCards.size, names: requested.length, mentions: cards.length > 0 && !mentionsDone, ...(opts.entitiesUnread ? { someEntities: true } : {}) };
   // GST-687: an entity fact reaches an untrusted reader as hot memory does (quoteFacts); a failed lookup withholds them,
   // counted in `suppressed` as recall counts its own (#8377).
   let unquotable = 0;
@@ -1073,13 +1164,14 @@ async function assemblePack(
       })
     : [...acc.entityFacts];
   const withheld = acc.withheld + unquotable;
+  const gapLine = packGapLine({ ...unread, facts: unread.facts || unquotable > 0 });
   // `since` filter (adversarial review: was documented but dead) — open-thread
   // events are cut to those after the cursor, matching the verb contract.
   const since = typeof opts.since === 'string' && opts.since.trim() ? opts.since : undefined;
   const openThreads = cards
     .flatMap((c) => c.open_threads ?? [])
-    .filter((t) => !since || (t.date !== null && isAfter(t.date, since)));
-  const text = renderPack(cards, openThreads, facts, opts.checkpointLinks, sources[0], entityFacts, opts.untrusted === true);
+    .filter((t) => !since || isThreadAfter(t, since));
+  const text = renderPack(cards, openThreads, facts, opts.checkpointLinks, sources[0], entityFacts, opts.untrusted === true, gapLine);
   const packResult: TurnContextResult = {
     text,
     pointers: [],
@@ -1092,6 +1184,7 @@ async function assemblePack(
     ...(opts.checkpointLinks?.length ? { checkpointLinks: opts.checkpointLinks } : {}),
     ...(degradedReason ? { degradedReason } : {}),
     ...(withheld ? { suppressed: suppressionSummary(withheld) } : {}),
+    ...(gapLine ? { gapLine } : {}),
     ...(packArmFailures.length ? { armFailures: [...packArmFailures] } : {}),
     ...(packDegradedStages.length ? { degradedStages: [...packDegradedStages] } : {}),
   };
@@ -1162,6 +1255,9 @@ async function assembleDelta(
           // this engine-level filter, a default/remote delta exposed private
           // page titles and slugs even though its fact payload was filtered.
           excludePrivate: remote,
+          // The floor belongs in the read too (#13538): hidden after it, a full window of low-trust pages (one mail
+          // sync) held the cursor in front of everything newer, on every wake.
+          ...(policy.floor ? { minTrust: policy.floor } : {}),
           limit: DELTA_PAGE_FETCH_LIMIT + 1,
           sort: 'updated_asc',
         });
@@ -1186,6 +1282,7 @@ async function assembleDelta(
                 : { updated_after: since }),
               sourceIds: sources,
               excludePrivate: remote,
+              ...(policy.floor ? { minTrust: policy.floor } : {}),
               limit: sources.length + 1,
               sort: 'updated_asc',
             });
@@ -1302,7 +1399,7 @@ async function assembleDelta(
     }
 
     // Threads are best-effort: buildEntityCard caps and swallows internally,
-    // and thread events key on event date, not a keyset. A throw still marks
+    // and thread events key on event date or save time, not a keyset. A throw still marks
     // the arm `failed` (degraded_reason `threads`) and holds the time cursor
     // the events follow.
     const entities = (opts.entities ?? [])
@@ -1316,7 +1413,7 @@ async function assembleDelta(
         const res = await buildEntityCard(engine, opts.sourceId, name, { remote, readerRemote: opts.untrusted === true, eligibility: { floor: policy.floor }, omitQuarantined: true, ...(sources ? { sources } : {}) });
         if (res.found && res.card) {
           for (const t of res.card.open_threads ?? []) {
-            if (!since || (t.date && isAfter(t.date, since))) items.push(t);
+            if (!since || isThreadAfter(t, since)) items.push(t);
           }
         }
       } catch {
@@ -1425,7 +1522,7 @@ export const renderNewerMentionLines = (c: EntityCard, home?: string, untrusted 
   const m = c.newer_mentions;
   if (!m?.rows.length) return [];
   return [
-    `- **${cardTitle(c, untrusted)}** (\`${c.entity.slug}\`${sourceNote(c, home)}, page dated ${m.since.slice(0, 10)}):`,
+    `- **${oneLine(cardTitle(c, untrusted))}** (\`${c.entity.slug}\`${sourceNote(c, home)}, page dated ${m.since.slice(0, 10)}):`,
     ...m.rows.map(renderNewerMentionRow),
     ...(m.more ? [`  - more pages dated after ${m.since.slice(0, 10)} mention it: entity("${c.entity.slug}"${sourceNote(c, home) ? `, source_id "${c.entity.source_id}"` : ''}) lists them all`] : []),
   ];
@@ -1453,12 +1550,14 @@ export function renderPack(
   home?: string,
   entityFacts: TurnContextFact[] = [],
   untrusted = false,
+  gapLine = '',
 ): string {
   const links = checkpointLinks ?? [];
   const shown = new Set(entityFacts.map((f) => f.id));
   const hot = facts.filter((f) => !shown.has(f.id));
-  if (!cards.length && !openThreads.length && !hot.length && !entityFacts.length && !links.length) return '';
+  if (!cards.length && !openThreads.length && !hot.length && !entityFacts.length && !links.length && !gapLine) return '';
   const lines: string[] = [TURN_CONTEXT_ENVELOPE];
+  if (gapLine) lines.push('', gapLine);
   if (links.length) {
     lines.push('', CHECKPOINTS_HEADER);
     for (const l of links.slice(0, CHECKPOINT_LINKS_RENDER_CAP)) {

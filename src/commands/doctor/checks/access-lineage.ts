@@ -14,7 +14,7 @@
  */
 import type { Check } from '../../doctor.ts';
 import { checkError, infoCheck } from '../check-fix.ts';
-import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
+import { connectedEngine, entryChecks, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { membersReadLineageOn } from '../../../core/access/lineage.ts';
 
 async function rawOnlyRules(ctx: DoctorContext): Promise<Omit<Check, 'name'>> {
@@ -55,7 +55,7 @@ async function membersReadLineage(ctx: DoctorContext): Promise<Omit<Check, 'name
 }
 
 async function runAccessLineage(ctx: DoctorContext): Promise<Check[]> {
-  const checks: Check[] = [];
+  const checks: Check[] = entryChecks(ctx);
   const { name: _raw, ...raw } = await rawOnlyRules(ctx) as Check;
   checks.push({ name: 'access_raw_only_rules', ...raw });
   const { name: _audience, ...audience } = await audienceMembers(ctx) as Check;

@@ -23,10 +23,13 @@ import { checkPostgresCancellationDriver } from './postgres-cancellation.ts';
 import { checkProjectionReadiness } from './projection-readiness.ts';
 import type { Check } from '../../doctor.ts';
 import type { BrainEngine } from '../../../core/engine.ts';
-import { connectedEngine, type DoctorContext, type DoctorEntry, doctorHealth } from '../context.ts';
+import { connectedEngine, entryChecks, type DoctorContext, type DoctorEntry, doctorHealth } from '../context.ts';
 import { embeddingsDisabled } from '../../../core/embedding-disabled.ts';
+import { readWaitingPassages, waitingPassagesLine } from '../../../core/embedding-waiting.ts';
+import { rethrowCapabilityRefusal } from '../../../core/engine-capability-refusal.ts';
 import { quoteIdentifier, resolveActiveEmbeddingColumnFromEngine } from '../../../core/search/embedding-column.ts';
 import { agentFix, checkError, doctorVerify, infoCheck, keylessEnablementFix } from '../check-fix.ts';
+import { embeddablePageFilter } from '../../../core/page-size-policy.ts';
 import { readMigrationTimeout } from '../../../core/migration-timeout.ts';
 import { migrationTimeoutAdvice } from '../../../core/migration-timeout-advice.ts';
 import type { MissingTable, MissingTablesReport } from '../../../core/schema-missing-tables.ts';
@@ -36,7 +39,7 @@ const MISSING_TABLES_DOCS = 'docs/guides/repair.md#missing-tables';
 async function runPgvector(ctx: DoctorContext): Promise<Check[]> {
   const { progress } = ctx;
   const engine = connectedEngine(ctx);
-  const checks: Check[] = [];
+  const checks: Check[] = entryChecks(ctx);
 
   // 4. pgvector extension
   progress.heartbeat('pgvector');
@@ -205,7 +208,7 @@ async function publicSchemaExposure(sql: ReturnType<typeof db.getConnection>): P
 async function runSchemaVersion(ctx: DoctorContext): Promise<Check[]> {
   const { progress } = ctx;
   const engine = connectedEngine(ctx);
-  const checks: Check[] = [];
+  const checks: Check[] = entryChecks(ctx);
 
   // 6. Schema version — also surfaces the #218 state: if schema_version is
   // 0/missing but the DB connected, migrations never ran. That's the same
@@ -402,8 +405,8 @@ const EMBEDDING_BACKLOG_MIN_SHARE = 0.01;
 interface BacklogAge { oldest_pending_age_s: number; backfilled: boolean }
 
 /**
- * Age of the oldest chunk the health counters call missing (live, not
- * embed_skip, registry-active vector NULL). Null when it cannot be read: the
+ * Age of the oldest chunk the health counters call missing (live, on a page
+ * an embed run may send, registry-active vector NULL). Null when it cannot be read: the
  * column is absent, or a pending chunk carries no pending-since stamp.
  */
 async function readBacklogAge(engine: BrainEngine): Promise<BacklogAge | null> {
@@ -416,7 +419,7 @@ async function readBacklogAge(engine: BrainEngine): Promise<BacklogAge | null> {
                 WHERE key = 'embedding_pending_since_backfilled_at') AS backfilled
          FROM content_chunks cc JOIN pages p ON p.id = cc.page_id
         WHERE cc.${column} IS NULL AND p.deleted_at IS NULL
-          AND NOT jsonb_exists(COALESCE(p.frontmatter, '{}'::jsonb), 'embed_skip')`);
+          AND ${embeddablePageFilter('p')}`);
     if (!row || row.age_s === null || Number(row.unaged) > 0) return null;
     return { oldest_pending_age_s: Math.max(0, Math.round(Number(row.age_s))), backfilled: row.backfilled === true };
   } catch {
@@ -468,8 +471,18 @@ async function runEmbeddings(ctx: DoctorContext): Promise<Check[]> {
       age_threshold_s: EMBEDDING_BACKLOG_MAX_AGE_S,
       ...(age?.backfilled ? { age_source: 'created_at_backfill' } : {}),
     };
+    let waiting: Awaited<ReturnType<typeof readWaitingPassages>> = null, waitingText = '';
+    try {
+      waiting = await readWaitingPassages(engine);
+      if (waiting) waitingText = ` ${waitingPassagesLine(waiting)}`;
+    } catch (err) {
+      rethrowCapabilityRefusal(err);
+      waitingText = ' Passages waiting longer than two days could not be counted.';
+    }
     if (backlog === 0) {
-      checks.push({ name: 'embeddings', status: 'ok', message: `${pct}% coverage, ${backlog} missing${carveOut}`, details: ageDetails });
+      checks.push({ name: 'embeddings', status: waiting?.needs_repair ? 'warn' : 'ok', message: `${pct}% coverage, ${backlog} missing${carveOut}${waitingText ? `.${waitingText}` : ''}`,
+        details: { ...ageDetails, ...(waiting ? { code: 'embedding_waiting', waiting } : {}) },
+        ...(waiting?.needs_repair ? { fix: embedBackfillFix({ backlog: waiting.passages, verifyCheck: 'embeddings' }) } : {}) });
       return checks;
     }
     // The backlog's fix is the catch-up drain: a plain `embed --stale` stops
@@ -490,9 +503,9 @@ async function runEmbeddings(ctx: DoctorContext): Promise<Check[]> {
       ? ` Oldest pending chunk has waited ${formatWait(age.oldest_pending_age_s)}${age.backfilled ? ' (backfilled from its creation time)' : ''}; a large backlog warns after ${formatWait(EMBEDDING_BACKLOG_MAX_AGE_S)}.`
       : '';
     const summary = health.embed_coverage > 0 ? `${pct}% coverage, ${backlog} missing` : 'No embeddings yet';
-    checks.push({ name: 'embeddings', status: stale ? 'warn' : 'ok',
-      message: `${summary}${carveOut}. Backlog: ${backlog} chunk(s) without embeddings.${waited} ${fixText}`,
-      details, fix: embedBackfillFix({ backlog, verifyCheck: 'embeddings' }) });
+    checks.push({ name: 'embeddings', status: stale || waiting?.needs_repair ? 'warn' : 'ok',
+      message: `${summary}${carveOut}. Backlog: ${backlog} chunk(s) without embeddings.${waited}${waitingText} ${fixText}`,
+      details: waiting ? { ...details, waiting } : details, fix: embedBackfillFix({ backlog, verifyCheck: 'embeddings' }) });
   } catch {
     checks.push(checkError('embeddings', 'check embedding health'));
   }

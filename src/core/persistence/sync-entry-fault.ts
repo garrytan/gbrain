@@ -38,7 +38,7 @@ import { readSyncFile, syncGit, syncPartialClone, type SyncEntry } from './sync-
 import { literalPathspecs } from '../git-env.ts';
 import type { GitHoldRecord } from './sync-holds.ts';
 
-type HoldEntry = Pick<SyncEntry, 'path' | 'sourcePath' | 'working' | 'renameFrom' | 'renameHeld' | 'action'>;
+type HoldEntry = Pick<SyncEntry, 'path' | 'sourcePath' | 'working' | 'renameFrom' | 'renameHeld' | 'undoneFrom' | 'action'>;
 type HeldFault = Pick<GitHoldRecord, 'path' | 'source_path' | 'slug' | 'page_id' | 'code' | 'message' | 'upstream_version' | 'meta'>;
 
 /**
@@ -195,7 +195,7 @@ export function freezeFaultHold(run: object, entry: HoldEntry, slug: string, pag
   try { pinned = entry.working ? null : blob(); } catch { pinned = null; }
   const rename = entry.renameFrom ?? entry.renameHeld;
   const meta = { recovery_version: RECOVERY_VERSION, ...(pinned ? { blob_oid: pinned.oid } : {}), ...(entry.working ? { working: true as const } : {}),
-    ...(rename ? { rename_from: rename } : {}), ...(entry.action === 'delete' ? { deleted: true as const } : {}) };
+    ...(rename ? { rename_from: rename } : {}), ...(entry.undoneFrom ? { undone_from: entry.undoneFrom } : {}), ...(entry.action === 'delete' ? { deleted: true as const } : {}) };
   if (missing) return { path: entry.path, source_path: entry.sourcePath, slug, page_id: pageId, code: (error as OperationError).code as 'git_object_missing' | 'path_not_utf8',
     message: `${(error as OperationError).message} ${(error as OperationError).suggestion ?? ''}`.trim(), upstream_version: null, meta };
   const name = pageBody ? (error as OperationError).code : error instanceof Error ? error.name : typeof error;

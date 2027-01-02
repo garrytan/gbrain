@@ -7,9 +7,10 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { lockKey, newVaultKey, sealVault } from '../src/core/creds/vault-seal.ts';
 import { ClaudeHookUdsBridge, sendClaudeHookUdsRequest } from '../src/relay-session/drivers/claude-channel-bridge.ts';
 import { CLAUDE_CLI_BIN_ENV_VAR, CLAUDE_CLI_DRIVER_ID } from '../src/relay-session/drivers/claude-cli.ts';
 import { RelayV2DriverRegistry } from '../src/relay-session/drivers/registry.ts';
@@ -174,6 +175,27 @@ describe("logins in GBrain's own files", () => {
     await Bun.sleep(2_100);
     stream.push('it is renewed_login_22222');
     expect(stream.finish().redacted).toBe(true);
+  });
+
+  test('a saved key and password stay blocked when credentials.json is encrypted, also when its machine key comes back later', async () => {
+    const machineKey = join(home, 'machine.key'), saved = ['made-up-saved-key-000111', 'made-up-saved-password'];
+    writeFileSync(machineKey, 'MADE-UP-MACHINE-KEY\n', { mode: 0o600 });
+    write('credentials.json', sealVault(JSON.stringify({ version: 1, clients: [], credentials: {
+      'exa:default': { kind: 'api_key', secret: { token: saved[0] } }, 'site:default': { kind: 'bearer', secret: { token: saved[1] } },
+    } }), lockKey(newVaultKey(), { id: 'mk_test', path: machineKey })));
+    for (const value of saved) {
+      expect([value, passes(`it is ${value} now`)]).toEqual([value, false]);
+      const stream = new RelayV2StreamSanitizer({ env: { HOME: home } });
+      stream.push(`it is ${value.slice(0, 7)}`);
+      stream.push(`${value.slice(7)} now`);
+      expect(stream.finish().redacted).toBe(true);
+    }
+    const env = { HOME: home, GBRAIN_MOUNTS_PATH: join(home, 'none.json') }; // its own cache entry
+    renameSync(machineKey, `${machineKey}.away`);
+    expect(passes(saved[0]!, env)).toBe(true);
+    renameSync(`${machineKey}.away`, machineKey);
+    await Bun.sleep(2_100);
+    expect(passes(saved[0]!, env)).toBe(false);
   });
 
   test('harmless settings and a plain local password do not block ordinary text', () => {

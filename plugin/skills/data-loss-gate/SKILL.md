@@ -18,6 +18,17 @@ triggers:
   - "bulk forget"
   - "remove the source"
   - "drop the table"
+  - "delete the old"
+  - "remove duplicate copies"
+  - "remove hundreds of notes"
+  - "before deleting anything"
+  - "can I get it back after deleting"
+  - "wipe my old"
+  - "purge every draft"
+  - "permanently remove"
+  - "get rid of all of them"
+  - "erase my old"
+  - "toss the ones we passed on"
 mutating: true
 writes_pages: true
 writes_to:
@@ -28,6 +39,8 @@ writes_to:
 brain_first: true
 when_to_use: "Use when the user asks: \"bulk delete\", \"wipe the\", \"rm -rf\", \"purge the\", \"truncate\"."
 ---
+
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
 
 # Data Loss Gate — Confirmation Before Destructive Operations
 
@@ -81,9 +94,10 @@ Brain / database level (gbrain-specific):
   the facts filed on it. `gbrain restore` cannot undo it. Every purge needs the
   user's explicit go for that purge: a request to "scrub the repo", "clean up
   the files" or "remove it from Git" is not a go to purge database pages. After
-  the go, purge one page at a time (never a parallel `xargs` or a background
+  the go, run `gbrain delete <slug> --purge --dry-run`, then the command it prints (it names the revision
+  that was shown; a purge without it is refused); purge one page at a time (never a parallel `xargs` or a background
   loop), confirm each one is gone (`gbrain get <slug> --include-deleted` reports
-  `page_not_found`; a receipt with `purge_held` was kept soft-deleted to keep its derived pages private) before the next, and stop the batch at the first refusal. A purge batch that was
+  `page_not_found`; exit 19 is the normal end of a purge: tell the user what its message says is left, and follow its `next`; a receipt with `purge_held` was kept soft-deleted to keep its derived pages private) before the next, and stop the batch at the first refusal. A purge batch that was
   stopped (SIGTERM, a write freeze, a timeout) stays stopped: report what
   finished and ask again before relaunching it.
 - **`gbrain pages purge-deleted`** — permanently removes soft-deleted pages

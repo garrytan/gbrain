@@ -21,9 +21,20 @@ if (start.pair) {
     say({ type: 'finishing' });
     queue.db.query("INSERT INTO login VALUES ('creds','',x'00')").run();
     if (process.env.FAKE_HANGS) await new Promise(() => {});
-    turnOn(queue, '…0100');
+    if (start.others.includes(start.pair.phone)) {
+      queue.db.query('DELETE FROM login').run();
+      say({ type: 'ended', problem: { code: 'linked_here', message: 'That phone is linked here already, as another number.' } });
+      process.exit(0);
+    }
+    turnOn(queue, `…${start.pair.phone.slice(-4)}`);
+    queue.set('account', start.pair.phone);
     ok();
     say({ type: 'connected' });
+    if (process.env.FAKE_ENDS) {
+      finishRun(queue, startRun(queue), { ok: false, code: 'logged_out', message: 'WhatsApp ended the link to this server.' }, 86_400_000);
+      queue.db.query('DELETE FROM login').run();
+      process.exit(0);
+    }
   }
 } else setTimeout(ok, 20);
 for await (const line of lines) {

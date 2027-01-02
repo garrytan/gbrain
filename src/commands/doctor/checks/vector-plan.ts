@@ -15,7 +15,7 @@ import type { BrainEngine } from '../../../core/engine.ts';
 import type { PostgresEngine } from '../../../core/postgres-engine.ts';
 import type { ResolvedColumn } from '../../../core/types.ts';
 import type { Check } from '../../doctor.ts';
-import { HALFVEC_CHUNK_INDEX_NAME, hnswIndexExpected, parseHalfvecChunkIndexDef, supportsHalfvec } from '../../../core/vector-index.ts';
+import { BITS_CHUNK_INDEX_NAME, HALFVEC_CHUNK_INDEX_NAME, hnswIndexExpected, parseHalfvecChunkIndexDef, supportsHalfvec } from '../../../core/vector-index.ts';
 import { readPgvectorExtensionVersion } from '../../../core/postgres-engine/session-ddl-connection.ts';
 import { readContentChunksColumnDim } from '../../../core/embedding-dim-check.ts';
 import { loadConfigWithEngine, type GBrainConfig } from '../../../core/config.ts';
@@ -117,10 +117,13 @@ export async function vectorPlanCheck(engine: BrainEngine, opts: VectorPlanOpts 
     const usesColumnHnsw = columnIndexes.some(index => scans.some(scan => scan.endsWith(` using ${index.name}`)));
     const usesHalfvecHnsw = halfvecIndexes.some(index => scans.some(scan => scan.endsWith(` using ${index.name}`)));
     const usesHnsw = usesColumnHnsw || usesHalfvecHnsw;
+    const bits = column.name === 'embedding' ? await bitsIndex(engine) : null;
     const stale = column.name === 'embedding' ? await staleFraction(engine, embedded) : null;
     const staleNote = stale && stale.fraction > STALE_WARN
       ? ` About ${(stale.fraction * 100).toFixed(1)}% of sampled embedded chunks have stale text; run \`gbrain embed --stale\` to re-embed them.` : '';
+    const bitsNote = bits?.note ? ` ${bits.line}` : '';
     const details = { ...base, embedded_chunks_estimate: embedded, plan_scans: scans, hnsw_indexes: indexes, legacy_guard: guard,
+      ...(bits ? { bits_index: bits.details } : {}),
       ...(halfvec.enabled ? { halfvec_index: halfvec, halfvec_indexes: halfvecIndexes } : {}),
       stale_fraction: stale?.fraction ?? null, stale_sampled_chunks: stale?.sampled ?? null };
 
@@ -137,23 +140,23 @@ export async function vectorPlanCheck(engine: BrainEngine, opts: VectorPlanOpts 
         rethrowCapabilityRefusal(err);
       }
       if (usesHalfvecHnsw) {
-        return { name: NAME, status: 'ok', details: { ...details, outcome: 'ok', halfvec_state: halfvecState },
-          message: `Vector search uses its halfvec HNSW index (${scans.join(', ')}) on ${column.name} (Stage-1 halfvec cosine scores ~1e-3; canonical fp32 column preserved).${staleNote}` };
+        return { name: NAME, status: bits?.warn ? 'warn' : 'ok', details: { ...details, outcome: bits?.warn ? 'bits_not_built' : 'ok', halfvec_state: halfvecState },
+          message: `Vector search uses its halfvec HNSW index (${scans.join(', ')}) on ${column.name} (Stage-1 halfvec cosine scores ~1e-3; canonical fp32 column preserved).${bitsNote}${staleNote}` };
       }
       if (halfvecState === 'deferred_disk') {
         return { name: NAME, status: 'warn', details: { ...details, outcome: 'halfvec_deferred_disk', halfvec_state: halfvecState },
           message: `Automatic halfvec HNSW upgrade was deferred because free disk headroom is unknown, above the auto cap, or below the required safety margin; search stays on canonical fp32 (${scans.join(', ') || 'exact scan'}). `
-            + `Fix: verify or free disk space on the Postgres data volume and run \`gbrain maintain --safe\` or \`gbrain embeddings halfvec build --available-disk-mb <N>\`, or opt out with \`gbrain config set ${VECTOR_HALFVEC_INDEX_KEY} false\`. See ${DOCS}.${staleNote}` };
+            + `Fix: verify or free disk space on the Postgres data volume and run \`gbrain maintain --safe\` or \`gbrain embeddings halfvec build --available-disk-mb <N>\`, or opt out with \`gbrain config set ${VECTOR_HALFVEC_INDEX_KEY} false\`. See ${DOCS}.${bitsNote}${staleNote}` };
       }
       if (halfvecState === 'deferred_dsm') {
         return { name: NAME, status: 'warn', details: { ...details, outcome: 'halfvec_deferred_dsm', halfvec_state: halfvecState },
           message: `Automatic halfvec HNSW upgrade was deferred because Postgres maintenance_work_mem meets or exceeds available /dev/shm dynamic shared memory; search stays on canonical fp32 (${scans.join(', ') || 'exact scan'}). `
-            + `Fix: raise /dev/shm above maintenance_work_mem (or lower maintenance_work_mem / set max_parallel_maintenance_workers = 0) and run \`gbrain maintain --safe\` or \`gbrain embeddings halfvec build --shm-mb <N>\`. See ${DOCS}.${staleNote}` };
+            + `Fix: raise /dev/shm above maintenance_work_mem (or lower maintenance_work_mem / set max_parallel_maintenance_workers = 0) and run \`gbrain maintain --safe\` or \`gbrain embeddings halfvec build --shm-mb <N>\`. See ${DOCS}.${bitsNote}${staleNote}` };
       }
       if (halfvecState === 'failed_exhausted') {
         return { name: NAME, status: 'warn', details: { ...details, outcome: 'halfvec_retry_exhausted', halfvec_state: halfvecState },
           message: `Automatic halfvec HNSW upgrade stopped after exhausting bounded retries; search stays on canonical fp32 (${scans.join(', ') || 'exact scan'}). `
-            + `Fix: inspect Postgres logs, run \`gbrain embeddings halfvec status\`, and retry manually with \`gbrain embeddings halfvec build\` or opt out with \`gbrain config set ${VECTOR_HALFVEC_INDEX_KEY} false\`. See ${DOCS}.${staleNote}` };
+            + `Fix: inspect Postgres logs, run \`gbrain embeddings halfvec status\`, and retry manually with \`gbrain embeddings halfvec build\` or opt out with \`gbrain config set ${VECTOR_HALFVEC_INDEX_KEY} false\`. See ${DOCS}.${bitsNote}${staleNote}` };
       }
       const hasInvalidHalfvec = halfvecIndexes.some(idx => !idx.valid);
       if (hasInvalidHalfvec || !hnswIndexExpected(column.type, column.dimensions) || (usesColumnHnsw && halfvec.via !== null)) {
@@ -167,8 +170,12 @@ export async function vectorPlanCheck(engine: BrainEngine, opts: VectorPlanOpts 
               : 'pgvector < 0.7 or the planner preferred the fp32 index';
         return { name: NAME, status: 'warn', details: { ...details, outcome: 'halfvec_fallback', halfvec_state: halfvecState },
           message: `Halfvec vector search is enabled (${via}), but search fell back to canonical fp32 (${scans.join(', ')}): ${hvReason}. `
-            + `Fix: run \`gbrain maintain --safe\` or \`gbrain embeddings halfvec build\` on the brain host, or opt out with \`gbrain config set ${VECTOR_HALFVEC_INDEX_KEY} false\`. See ${DOCS}.${staleNote}` };
+            + `Fix: run \`gbrain maintain --safe\` or \`gbrain embeddings halfvec build\` on the brain host, or opt out with \`gbrain config set ${VECTOR_HALFVEC_INDEX_KEY} false\`. See ${DOCS}.${bitsNote}${staleNote}` };
       }
+    }
+    if (bits?.note && usesHnsw) {
+      return { name: NAME, status: bits.warn ? 'warn' : 'ok', details: { ...details, outcome: bits.warn ? 'bits_not_built' : 'ok' },
+        message: `Vector search uses its HNSW index (${scans.join(', ')}) on ${column.name}.${bitsNote}${staleNote}` };
     }
     if (usesHnsw) {
       return { name: NAME, status: 'ok', details: { ...details, outcome: 'ok' },
@@ -188,6 +195,19 @@ export async function vectorPlanCheck(engine: BrainEngine, opts: VectorPlanOpts 
     return { name: NAME, status: 'warn', message: `Vector plan could not be inspected: ${error instanceof Error ? error.message : String(error)}. Health is unknown.`,
       details: { health: 'unknown', docs: DOCS } };
   }
+}
+
+/** What doctor says about the sign-bit index: nothing on a brain that has none and needs none. */
+async function bitsIndex(engine: BrainEngine): Promise<{ line: string; note: boolean; warn: boolean; details: Record<string, unknown> } | null> {
+  const { advanceBitsIndexBuild, bitsStatusLine, readBitsIndexStatus } = await import('../../../core/postgres-engine/vector-bits-build.ts');
+  const status = await readBitsIndexStatus(engine);
+  if (status.index === 'absent' && !status.enabled) return null;
+  if (status.index === 'ready' || status.index === 'building') return { line: bitsStatusLine(status), note: true, warn: false, details: { ...status } };
+  const next = await advanceBitsIndexBuild(engine, { dryRun: true });
+  if (next.status === 'would_build') return { line: `${bitsStatusLine(status)} GBrain builds it in the background; to build it now: gbrain embeddings bits build.`, note: true, warn: false, details: { ...status } };
+  if (next.reason === 'below_size_threshold' || next.reason === 'cache_capacity_unknown') return null;
+  const why = next.reason === 'transaction_pooler_unsupported' ? 'transaction_pooler_unsupported: a build needs a direct Postgres connection, so set GBRAIN_DIRECT_DATABASE_URL' : next.reason;
+  return { line: `${bitsStatusLine(status)} It isn't being built (${why}).`, note: true, warn: ['retry_exhausted', 'insufficient_disk', 'disk_unknown', 'transaction_pooler_unsupported'].includes(next.reason ?? ''), details: { ...status, blocked: next.reason } };
 }
 
 /** Embedded rows from planner statistics; a never-analyzed table falls back to a count bounded at the threshold. */

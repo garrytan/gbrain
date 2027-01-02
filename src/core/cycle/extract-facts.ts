@@ -51,8 +51,9 @@
  * reconciliation.
  */
 
+import { isEmbedSkippedByOwner } from '../embed-skip.ts';
 import { withUnmanagedBeliefs } from '../belief/projection-point.ts';
-import { sqlEngineKind } from '../sql-engine-kind.ts';
+import { capabilityMissing } from '../engine-capability-errors.ts';
 import { isQuarantined } from '../quarantine.ts';
 import { existsSync, readFileSync } from 'node:fs';
 
@@ -66,10 +67,11 @@ import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { withEngineScope } from '../engine-scope.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
 import { withoutCallerAccess } from '../search/private-visibility.ts';
+import { askToWiden, endedHolds, heldWidenings, holdOfRow, restatedPrivateRows, returnEndedHolds, rowsOpenBefore, type EndedHold } from '../trust/fence-guard.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
-import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { withWriteTrust } from '../persistence/context.ts';
 import { deriveTrust, recordTaintEdges } from '../trust/taint.ts';
+import { claimOriginTrust, stampClaimOrigins } from '../trust/claim-origin-rows.ts';
 import { REDERIVE_READABLE_SQL } from '../eligibility/sql.ts';
 import { applyGateDecision, derivedGateConfig, derivedGateInput, emptyGateTally, mergeGateTally, type GateTally } from '../trust/derived-gate.ts';
 import { decideFactWrite, recordFlaggedRow } from '../write-gate-store.ts';
@@ -98,30 +100,30 @@ import {
 } from './extract-facts-helpers.ts';
 import { writeReceipt } from '../extract/receipt-writer.ts';
 import { fenceUnfencedFacts, isFenceHold, planUnfencedFacts } from '../facts/unfenced-facts.ts';
-import { connectorPages } from '../facts/connector-pages.ts';
 import { heldMoveIncomplete, moveHeldFacts } from '../facts/held-fact-move.ts';
+import { pendingLegacyRows } from '../facts/pending-legacy-rows.ts';
+import { carryRestatements } from '../facts/derivation-inputs.ts';
+import { waitingFactPages } from '../trust/deleted-lines.ts';
+import { placeReturnedReadings } from '../facts/figure-series.ts';
+import { listReusedSlugPages } from '../engine-sql/old-slug-facts.ts';
 import { classifyRunStop, upsertExtractRollup } from '../extract/rollup-writer.ts';
-import { factsFenceView } from '../facts-fence.ts';
+import { factsFenceView, type ParsedFact } from '../facts-fence.ts';
 import { clearFenceHold, fenceOwnerKey, fenceReadOf, listFenceHolds, publishFenceGeneration, readFenceBlocks, FACT_FENCE_KIND, type FenceRead } from '../generations/fence.ts';
 import { factsFenceHeld, moveKeptRows } from '../generations/fence-evidence.ts';
 import type { BodyStorage } from '../page-body/types.ts';
 import { factFenceItems, factPreimages, factRetireItem } from '../generations/adapters/fact-rows.ts';
 import { incrementalFactsFence, segmentedBodyMatchesFile, segmentedFactsFence } from '../page-body/segment-facts.ts';
 import {
-  duplicateActiveFenceRows,
+  repeatedFenceRows,
   extractFactsFromFenceText,
   FACT_DATE_SOURCES,
   type FenceExtractedFact,
 } from '../facts/extract-from-fence.ts';
-import {
-  runPhantomRedirectPass,
-  emptyPhantomPassResult,
-  type PhantomPassResult,
-} from './phantom-redirect.ts';
 import { embed, getEmbeddingDimensions, getEmbeddingModel, isAvailable } from '../ai/gateway.ts';
 import { embeddingSendBlocked } from '../embedding-disabled.ts';
 import { isAborted } from '../abort-check.ts';
 import { parseMarkdown } from '../markdown.ts';
+import { keepStoredFlushStart, trimBody } from '../trim-body.ts';
 import { isWriteThroughDisabled, resolvePageWriteTarget } from '../write-through.ts';
 import { readOnlyCheckout } from '../persistence/mirror-read-only.ts';
 import { acquirePageLock } from '../page-lock.ts';
@@ -216,9 +218,10 @@ async function canonicalCacheState(
   if (!target.ok || !existsSync(target.filePath)) return 'unavailable';
   try {
     if (isSegmentedPage(cached)) return await segmentedBodyMatchesFile(engine, cached, target.filePath);
-    const canonical = parseMarkdown(readFileSync(target.filePath, 'utf-8'), target.filePath);
-    return canonical.compiled_truth === (cached.compiled_truth ?? '').trim()
-      && canonical.timeline === (cached.timeline ?? '').trim()
+    const body = { compiled_truth: trimBody(cached.compiled_truth ?? ''), timeline: trimBody(cached.timeline ?? '') };
+    const canonical = keepStoredFlushStart(parseMarkdown(readFileSync(target.filePath, 'utf-8'), target.filePath), body);
+    return canonical.compiled_truth === body.compiled_truth
+      && canonical.timeline === body.timeline
       ? 'fresh'
       : 'stale';
   } catch {
@@ -247,19 +250,26 @@ async function refuseDestructiveReconcileOnStaleCache(
  * tier capped at operator_curated (the caller's write scope) and pass the
  * write gate at it (an owner page never runs it). Held rows go to
  * write_gate_holds, rejected rows are skipped; inserted rows get input edges
- * and flag receipts.
+ * and flag receipts. A row that restates a more trusted private fact is saved
+ * private and the owner is asked, as on a page write (trust/fence-guard.ts),
+ * unless its fact was open before it ended.
  */
-type ReconcileRow = Parameters<BrainEngine['insertFacts']>[0][number];
+type ReconcileRow = Parameters<BrainEngine['insertFacts']>[0][number] & Pick<FenceExtractedFact, 'claim_origin'>;
 async function insertReconciledFacts<F extends ReconcileRow>(
   tx: BrainEngine, sourceId: string, slug: string, inserts: F[], derivation: Awaited<ReturnType<typeof deriveTrust>>, tally: GateTally,
 ): Promise<{ inserted: { inserted: number; ids: number[] }; allowed: F[] }> {
   const cfg = inserts.length ? await derivedGateConfig(tx) : null;
-  const decisions = inserts.map(f => decideFactWrite(f, { sourceId, slug, payload: { ...(f as ReconcileRow), embedding: null }, input: derivedGateInput(derivation.trust), cfg: cfg! }));
+  const decisions = inserts.map(f => decideFactWrite(f, { sourceId, slug, payload: { ...(f as ReconcileRow), embedding: null }, input: derivedGateInput(claimOriginTrust(derivation.trust, f.claim_origin)), cfg: cfg! }));
   for (const d of decisions) if (d.action !== 'insert') await applyGateDecision(tx, d, { table: 'facts', sourceId }, async () => null, tally);
   const allowed = inserts.filter((_, i) => decisions[i].action === 'insert');
   const flags = decisions.filter(d => d.action === 'insert');
+  const restated = await restatedPrivateRows(tx, sourceId, slug, allowed);
+  for (const row of await rowsOpenBefore(tx, sourceId, slug, allowed.filter(f => restated.has(f.row_num)))) restated.delete(row);
   const inserted = allowed.length === 0 ? { inserted: 0, ids: [] as number[] }
-    : await tx.insertFacts(allowed.map(f => ({ ...f, superseded_by_row: undefined })), { source_id: sourceId }); // gbrain-allow-direct-insert: extract_facts cycle phase reconciles fence → DB
+    : await tx.insertFacts(allowed.map(f => ({ ...f, ...(restated.has(f.row_num) ? { visibility: restated.get(f.row_num)!.from as ReconcileRow['visibility'] } : {}), superseded_by_row: undefined })), { source_id: sourceId }); // gbrain-allow-direct-insert: extract_facts cycle phase reconciles fence → DB
+  await stampClaimOrigins(tx, inserted.ids, allowed, () => derivation.trust);
+  await askToWiden(tx, sourceId, slug, restated);
+  await placeReturnedReadings(tx, sourceId, slug, inserted.ids);
   for (const [i, id] of inserted.ids.entries()) {
     await recordTaintEdges(tx, { table: 'facts', id, sourceId }, derivation.inputs);
     if (inserted.ids.length === allowed.length && await recordFlaggedRow(tx, flags[i], { table: 'facts', id, sourceId }) !== null) tally.flagged++;
@@ -322,7 +332,7 @@ async function listExistingFactsForPage(
   return withoutCallerAccess(() => withEngineScope(engine, () => engine.executeRaw<ExistingPageFact>(
     `SELECT id, fact, source, row_num, superseded_by, expired_at, kind, visibility, notability, context,
             valid_from, valid_until, confidence, claim_metric, claim_value, claim_unit, claim_period,
-            embedding IS NOT NULL AS has_embedding,
+            trust_tier, embedding IS NOT NULL AS has_embedding,
             (NOT ${REDERIVE_READABLE_SQL} OR EXISTS (SELECT 1 FROM needs_rederive nr WHERE nr.derived_table = 'facts' AND nr.derived_id = facts.id::text AND nr.reason <> 'input_lowered')) AS needs_rederive
        FROM facts
       WHERE source_id = $1
@@ -398,7 +408,7 @@ async function filterRederiveHiddenInserts(
   rows: readonly FenceExtractedFact[],
 ): Promise<FenceExtractedFact[]> {
   if (!rows.length) return [];
-  if (db.capabilities?.has('raw_sql') === false) sqlEngineKind('rust', 'extract_facts');
+  if (db.capabilities?.has('raw_sql') === false) throw capabilityMissing('raw_sql', 'extract_facts');
   const payload = rows.map(r => ({
     row_num: r.row_num,
     claim: r.fact,
@@ -475,9 +485,15 @@ interface FenceReconcilePlan {
   stale: ExistingPageFact[];
   updates: FenceExtractedFact[];
   toInsert: FenceExtractedFact[];
+  /** Rows whose held fact ended as a repeat and comes back as it was saved (fence-guard.ts endedHolds). */
+  returning: FenceExtractedFact[];
+  /** Open facts that were saved in place of such a held fact; they end when it comes back. */
+  replaced: ExistingPageFact[];
   /** #8819: stored rows with a row number no fence of the page ever held: never retired, moved when a new fence row claims their number. */
   kept: number[];
   chain: SupersessionChain;
+  /** Stored rows that end as a copy of another row of the fence, by fact id, with the number of that row. */
+  copies: Array<{ id: number; of: number }>;
   /** Nothing to write: every row matches and every supersession pointer is in place. */
   inSync: boolean;
 }
@@ -490,7 +506,8 @@ interface FenceReconcilePlan {
  * row no fence of the page ever held is not drift to wipe but a fact nobody withdrew; an unmanaged brain's reconcile
  * keeps treating rows its fence lacks as drift.
  */
-async function planFenceReconcile(db: BrainEngine, page: PageFenceInput, slug: string, sourceId: string, warnings: string[], managed: boolean): Promise<FenceReconcilePlan | null> {
+async function planFenceReconcile(db: BrainEngine, page: PageFenceInput, slug: string, sourceId: string, warnings: string[], managed: boolean,
+  ended?: readonly EndedHold[]): Promise<FenceReconcilePlan | null> {
   // A segmented page's view and fence text come from its fences rows: only runs changed since their row was written are read.
   const segmented = isSegmentedPage(page) ? await incrementalFactsFence(db, page) : null;
   const view = segmented?.view ?? factsFenceView({ ...page, slug });
@@ -538,7 +555,9 @@ async function planFenceReconcile(db: BrainEngine, page: PageFenceInput, slug: s
   // page states; a creation or fallback date is when the page was made or imported.
   const pageEffectiveDate = page.effective_date && FACT_DATE_SOURCES.has(page.effective_date_source ?? '') ? new Date(page.effective_date) : null;
   // #1781: duplicate ACTIVE rows (same claim and source) index once.
-  const duplicates = duplicateActiveFenceRows(parsed.facts);
+  const existing = await listExistingFactsForPage(db, slug, sourceId);
+  const holds = ended ?? await endedHolds(db, sourceId, slug);
+  const duplicates = await repeatsWithoutOwnFact(db, sourceId, slug, parsed.facts, existing, holds);
   const extracted = await filterPurgedExtractedFacts(
     db,
     sourceId,
@@ -550,7 +569,6 @@ async function planFenceReconcile(db: BrainEngine, page: PageFenceInput, slug: s
   // (row_num, claim) is still in the fence keeps its id and has its other
   // cells updated in place; a row whose number disappeared or whose claim
   // was rewritten is expired and detached (row_num NULL), never deleted.
-  const existing = await listExistingFactsForPage(db, slug, sourceId);
   const desiredByRow = new Map(extracted.map(f => [f.row_num, f]));
   const matched = new Map<number, ExistingPageFact>();
   const stale: ExistingPageFact[] = [];
@@ -559,16 +577,21 @@ async function planFenceReconcile(db: BrainEngine, page: PageFenceInput, slug: s
     if (desired && desired.fact === fact.fact) matched.set(desired.row_num, fact);
     else stale.push(fact);
   }
+  const replaced: ExistingPageFact[] = [];
+  for (const f of holds.length ? extracted : []) {
+    const fact = matched.get(f.row_num);
+    if (!fact || fact.needs_rederive === true || holdOfRow(holds, f)?.opened !== Number(fact.id)) continue;
+    matched.delete(f.row_num);
+    replaced.push(fact);
+  }
   // GST-2511: a contested row whose widening the owner has not accepted keeps its visibility; the fence's world cell is
-  // the lower-tier writer's request, which only the owner's accept applies (trust/fence-guard.ts).
+  // the lower-tier writer's request, which only the owner's accept applies (trust/fence-guard.ts). A private row that came
+  // from a page no longer there to be checked stays private too.
   const widening = extracted.flatMap(f => {
     const fact = matched.get(f.row_num);
     return fact && fact.visibility !== 'world' && (f.visibility ?? 'private') === 'world' ? [Number(fact.id)] : [];
   });
-  const heldWidening = new Set(widening.length ? (await db.executeRaw<{ id: number }>(
-    `SELECT related_id AS id FROM trust_proposals WHERE source_id = $1 AND action IN ('supersede_fact', 'confirm') AND related_table = 'facts'
-      AND related_id = ANY($2::bigint[]) AND status IN ('pending', 'rejected', 'undone') AND before_state->'visibility' IS NOT NULL`,
-    [sourceId, widening])).map(r => Number(r.id)) : []);
+  const heldWidening = await heldWidenings(db, sourceId, widening);
   const updates = extracted.map((f): FenceExtractedFact => {
     const fact = matched.get(f.row_num);
     return fact && heldWidening.has(Number(fact.id)) ? { ...f, visibility: fact.visibility as FenceExtractedFact['visibility'] } : f;
@@ -578,12 +601,14 @@ async function planFenceReconcile(db: BrainEngine, page: PageFenceInput, slug: s
     if (fact?.needs_rederive === true) return false;
     return fact !== undefined && factCellsDiffer(fact, f);
   });
-  const toInsert = await filterRederiveHiddenInserts(
+  const unmatched = await filterRederiveHiddenInserts(
     db,
     sourceId,
     slug,
     extracted.filter(f => !matched.has(f.row_num)),
   );
+  const returning = unmatched.filter(f => holdOfRow(holds, f));
+  const toInsert = unmatched.filter(f => !returning.includes(f));
   // #8819: on a managed brain, a stale row whose number and claim no fence of the page ever held was never in the fence,
   // so no edit of it withdrew the row: it stays active, and a new fence row claiming its number takes that position. A
   // row whose claim the fence states, at any number or visibility, still retires, so no wider copy of it stays active.
@@ -595,14 +620,36 @@ async function planFenceReconcile(db: BrainEngine, page: PageFenceInput, slug: s
   const retired = stale.filter(fact => !kept.includes(Number(fact.id)));
   const chain = supersessionChainOf(extracted, slug);
   let inSync = false;
-  if (retired.length === 0 && updates.length === 0 && toInsert.length === 0) {
+  if (retired.length === 0 && updates.length === 0 && toInsert.length === 0 && returning.length === 0 && replaced.length === 0) {
     const byRow = new Map([...matched].map(([row, fact]) => [row, { id: Number(fact.id), struck: fact.expired_at != null }]));
     const storedOf = (row: number) => { const raw = matched.get(row)?.superseded_by; return raw == null ? null : Number(raw); };
     const links = withCrossPageLinks(chain, extracted, storedOf);
     inSync = extracted.every(f => resolveSupersession(f, byRow, links, slug, storedOf(f.row_num)).superseded_by === storedOf(f.row_num));
   }
   const read: FenceRead = segmented ? fenceReadOf(segmented.blocks) : readFenceBlocks(page, 'facts');
-  return { fenceRows: parsed.facts.length, read, extracted, matched, stale: retired, updates, toInsert, kept, chain, inSync };
+  const copies = retired.flatMap(f => f.row_num == null || !duplicates.has(Number(f.row_num)) ? [] : [{ id: Number(f.id), of: duplicates.get(Number(f.row_num))! }]);
+  return { fenceRows: parsed.facts.length, copies, read, extracted, matched, stale: retired, updates, toInsert, returning, replaced, kept, chain, inSync };
+}
+
+/**
+ * The rows of a facts table that repeat another (`repeatedFenceRows`) and have no fact of their own to keep. Two kinds of row stay:
+ * one the owner confirmed for everyone, and one whose fact stands below a row that says `world` while its fact is held narrower,
+ * because what somebody told for everyone is no repeat of what nobody else can read. So does such a row whose open fact an older version ended.
+ */
+async function repeatsWithoutOwnFact(db: BrainEngine, sourceId: string, slug: string, rows: ParsedFact[], existing: readonly ExistingPageFact[], holds: readonly EndedHold[]): Promise<Map<number, number>> {
+  const repeats = repeatedFenceRows(rows);
+  if (!repeats.size) return repeats;
+  const involved = new Map(rows.filter(r => repeats.has(r.rowNum) || [...repeats.values()].includes(r.rowNum)).map(r => [r.rowNum, r]));
+  const live = new Map(existing.filter(f => f.expired_at == null && involved.get(Number(f.row_num))?.claim === f.fact).map(f => [Number(f.row_num), f]));
+  const ended = new Set([...involved.values()].filter(r => holdOfRow(holds, { row_num: r.rowNum, fact: r.claim, visibility: r.visibility })).map(r => r.rowNum));
+  const narrower = [...live].filter(([row, f]) => f.visibility !== 'world' && involved.get(row)!.visibility === 'world');
+  const held = await heldWidenings(db, sourceId, narrower.map(([, f]) => Number(f.id)));
+  const waiting = new Set([...ended, ...narrower.filter(([, f]) => held.has(Number(f.id))).map(([row]) => row)]);
+  const among = waiting.size ? repeatedFenceRows(rows.filter(r => !waiting.has(r.rowNum))) : repeats;
+  const gone = [...repeats.keys()].filter(row => !among.has(row) && !live.has(row) && !ended.has(row) && involved.get(row)!.visibility === 'world');
+  const standing = new Set([...live.keys(), ...ended, ...await rowsOpenBefore(db, sourceId, slug, gone.map(row => ({ row_num: row, fact: involved.get(row)!.claim })))]);
+  const confirmed = (f?: ExistingPageFact) => f?.visibility === 'world' && f.trust_tier === 'user_confirmed';
+  return new Map([...repeats].filter(([row, of]) => (!confirmed(live.get(row)) || confirmed(live.get(of))) && (among.has(row) || !standing.has(row))).map(([row, of]) => [row, among.get(row) ?? of]));
 }
 
 /**
@@ -617,7 +664,7 @@ function reconcileWrites(plan: FenceReconcilePlan, embeddingDeferred = false) {
   const activeClaims = new Set(plan.extracted.filter(f => f.expired_at == null).map(f => `${f.fact}\u0000${f.source}`));
   return {
     deferInserts,
-    detach: deferInserts ? [] : plan.stale,
+    detach: [...(deferInserts ? [] : plan.stale), ...plan.replaced],
     expireInPlace: deferInserts ? plan.stale.filter(f => f.expired_at == null && !activeClaims.has(`${f.fact}\u0000${f.source}`)) : [],
     inserts: deferInserts ? [] : plan.toInsert,
   };
@@ -629,6 +676,16 @@ function reconcileWrites(plan: FenceReconcilePlan, embeddingDeferred = false) {
  */
 async function answerFenceHold(db: BrainEngine, sourceId: string, slug: string, plan: FenceReconcilePlan): Promise<void> {
   if (plan.read.state === 'parsed') await clearFenceHold(db, { kind: FACT_FENCE_KIND, sourceId, ownerKey: fenceOwnerKey(slug) });
+}
+
+/** #13291: two notes that state one fact can each have put a row in the fence. One row is indexed, and it stays while either note does. */
+async function carryFenceCopies(tx: BrainEngine, sourceId: string, slug: string, copies: FenceReconcilePlan['copies'], detached: readonly ExistingPageFact[]): Promise<void> {
+  const ended = new Set(detached.map(f => Number(f.id)));
+  const going = copies.filter(copy => ended.has(copy.id));
+  if (!going.length) return;
+  const rows = await tx.executeRaw<{ id: number | string; row_num: number | string }>('SELECT id, row_num FROM facts WHERE source_id=$1 AND source_markdown_slug=$2 AND row_num=ANY($3::int[])', [sourceId, slug, going.map(copy => copy.of)]);
+  const byRow = new Map(rows.map(row => [Number(row.row_num), Number(row.id)]));
+  await carryRestatements(tx, sourceId, going.flatMap(copy => byRow.has(copy.of) ? [{ from: copy.id, to: byRow.get(copy.of)! }] : []));
 }
 
 /** One page's reconcile writes, inside a transaction that holds the page key. */
@@ -650,8 +707,9 @@ async function writeFenceReconcile(tx: BrainEngine, sourceId: string, slug: stri
   // #12022: re-check updates and inserts under the page lock BEFORE detaching stale rows so a concurrent purge
   // cannot be undone and a renumbered live non-hidden duplicate copy is preserved.
   const blockedUpdateIds = new Set<number>();
+  let heldPrivate = new Set<number>();
   if (plan.updates.length && tx.capabilities?.has('raw_sql') === false) {
-    sqlEngineKind('rust', 'extract_facts');
+    throw capabilityMissing('raw_sql', 'extract_facts');
   } else if (plan.updates.length) {
     const updateChecks = plan.updates.map(f => ({
       id: Number(plan.matched.get(f.row_num)!.id),
@@ -683,6 +741,10 @@ async function writeFenceReconcile(tx: BrainEngine, sourceId: string, slug: stri
       [sourceId, JSON.stringify(updateChecks), slug],
     );
     for (const row of blocked) blockedUpdateIds.add(Number(row.id));
+    // A delete of a page a fact came from may have made it private since the plan: lock the rows, then ask again.
+    const world = updateChecks.filter(u => u.visibility === 'world').map(u => u.id);
+    if (world.length) await tx.executeRaw('SELECT id FROM facts WHERE source_id = $1 AND id = ANY($2::bigint[]) ORDER BY id FOR UPDATE', [sourceId, world]);
+    heldPrivate = await heldWidenings(tx, sourceId, world);
   }
   const safeInserts = writes.inserts.length
     ? await filterRederiveHiddenInserts(tx, sourceId, slug, await filterPurgedExtractedFacts(tx, sourceId, slug, writes.inserts))
@@ -693,12 +755,13 @@ async function writeFenceReconcile(tx: BrainEngine, sourceId: string, slug: stri
   for (const fact of writes.detach) {
     await tx.expireAndDetachFact(sourceId, fact.id);
   }
+  const returned = await returnEndedHolds(tx, sourceId, slug, plan.returning);
   const appliedUpdates: FenceExtractedFact[] = [];
   for (const f of plan.updates) {
     const matched = plan.matched.get(f.row_num)!;
     if (blockedUpdateIds.has(Number(matched.id))) continue;
     await tx.updateFenceFactCells(sourceId, matched.id, {
-      kind: f.kind ?? 'fact', visibility: f.visibility ?? 'private', notability: f.notability ?? 'medium',
+      kind: f.kind ?? 'fact', visibility: heldPrivate.has(Number(matched.id)) ? 'private' : f.visibility ?? 'private', notability: f.notability ?? 'medium',
       context: reconciledContext(matched, f), validFrom: f.valid_from?.toISOString() ?? null,
       setValidUntil: f.expired_at == null, validUntil: f.valid_until?.toISOString() ?? null,
       expiredAt: f.expired_at?.toISOString() ?? null, source: f.source, confidence: f.confidence ?? 1.0,
@@ -710,9 +773,10 @@ async function writeFenceReconcile(tx: BrainEngine, sourceId: string, slug: stri
   await moveKeptRows(tx, sourceId, slug, plan.kept, safeInserts.map(f => f.row_num));
   const { inserted, allowed } = await insertReconciledFacts(tx, sourceId, slug, safeInserts, derivation, tally);
   const insertedRows = new Set(allowed.map(f => f.row_num));
+  await carryFenceCopies(tx, sourceId, slug, plan.copies, writes.detach);
   const linked = await syncSupersession(tx, sourceId, slug, plan.extracted, plan.chain, insertedRows);
   signal?.throwIfAborted();
-  const updated = new Set([...appliedUpdates.map(f => f.row_num), ...linked.changed.filter(row => !insertedRows.has(row))]);
+  const updated = new Set([...returned, ...appliedUpdates.map(f => f.row_num), ...linked.changed.filter(row => !insertedRows.has(row))]);
   return { inserted: inserted.inserted, updated: updated.size, deleted: retiring.length, warnings: linked.warnings, ...(mergeGateTally(tally, undefined) ? { write_gate: tally } : {}) };
   });
 }
@@ -733,12 +797,13 @@ function maintenanceRequestIdFor(parts: unknown[]): string {
  * changed or the request is still pending (the next run retries).
  */
 async function publishFenceReconcile(engine: BrainEngine, authority: MaintenanceAuthority, page: { id: number; knowledge_revision?: string | null },
-  slug: string, toInsert: FenceExtractedFact[], deferEmbedding = false, signal?: AbortSignal): Promise<{ inserted: number; updated: number; deleted: number; deferred: boolean; warnings: string[]; write_gate?: GateTally } | null> {
+  slug: string, { toInsert, returning }: Pick<FenceReconcilePlan, 'toInsert' | 'returning'>, deferEmbedding = false, signal?: AbortSignal): Promise<{ inserted: number; updated: number; deleted: number; deferred: boolean; warnings: string[]; write_gate?: GateTally } | null> {
   const sourceId = authority.writer.sourceId;
   const revision = page.knowledge_revision ?? REVISION_BACKFILL_PENDING;
   const embeddings = toInsert.filter(f => f.embedding).map(f => ({ row_num: f.row_num, fact: f.fact, model: f.embedding_model ?? null, vector: Array.from(f.embedding!) }));
   for (let attempt = 0; ; attempt++) {
-    const requestId = maintenanceRequestIdFor(['extract-facts-fence-v1', authority.writer.sourceIncarnation, sourceId, slug, revision, digest(embeddings), attempt, ...(deferEmbedding ? ['defer-embedding'] : [])]);
+    const requestId = maintenanceRequestIdFor(['extract-facts-fence-v1', authority.writer.sourceIncarnation, sourceId, slug, revision, digest(embeddings), attempt, ...(deferEmbedding ? ['defer-embedding'] : []),
+      ...(returning.length ? [`returning=${returning.map(f => f.row_num).join(',')}`] : [])]);
     const prior = await getWriteRequest(engine, authority.writer.principal, requestId);
     if (prior && isTerminal(prior) && prior.state !== 'committed') continue;
     try {
@@ -882,18 +947,8 @@ export interface ExtractFactsOpts {
   /** Optional source_id override for multi-source brains. Default 'default'. */
   sourceId?: string;
   /**
-   * v0.35.5 (codex #10): brain directory for the phantom-redirect pre-pass.
-   * The phantom handler needs disk access to append migrated fence rows
-   * to canonical pages and to unlink phantom `.md` files. When omitted,
-   * the phantom-redirect pass is skipped (callers like `gbrain dream`
-   * that don't have a brainDir, e.g. headless eval runs, still get the
-   * standard fence-reconcile loop).
-   */
-  brainDir?: string;
-  /**
-   * #1972: cooperative-abort signal. Checked at the top of the per-page loop,
-   * threaded into the phantom-redirect pass's lock-retry + phantom loop, and
-   * forwarded to the per-page batch embed — so a long extract_facts bails well
+   * #1972: cooperative-abort signal. Checked at the top of the per-page loop
+   * and forwarded to the per-page batch embed — so a long extract_facts bails well
    * under the worker's 30s force-evict instead of running to completion.
    */
   signal?: AbortSignal;
@@ -933,58 +988,6 @@ export interface ExtractFactsResult {
   warnings: string[];
   /** #5575 B3: new fence rows the write gate flagged, held or rejected; present only when it did any. */
   writeGate?: GateTally;
-  /** v0.35.5: phantom-redirect pre-pass counts. */
-  phantomsScanned: number;
-  phantomsRedirected: number;
-  phantomsAmbiguous: number;
-  phantomsSkippedDrift: number;
-  /** #6650: phantoms held because they own legacy (unfenced) fact rows. */
-  phantomsHeldLegacyRows: number;
-  phantomsLockBusy: boolean;
-  phantomsMorePending: boolean;
-}
-
-/**
- * Empty-fence guard (Codex R2-#7; #2484; #2646; per page, #6278): the active
- * unfenced rows the fence step left on live pages of this source, per page.
- * A row counts only when `row_num IS NULL`, its `entity_slug` resolves to a
- * LIVE page in THIS run's source (#3526 source isolation), it is not
- * soft-expired (#2646: `forget_fact` drains rows by soft-expiring them), the
- * source has a `local_path` (#2763), and it is not an ontology observation
- * (`dimension IS NULL`, #6264: those are never fenced, so they must not gate
- * either). Rows without a page or checkout (#2484: the inline writer's
- * slugify-floor / stub-guard-blocked slugs) are structurally unfenceable and
- * never gate.
- */
-async function pendingLegacyRows(engine: BrainEngine, sourceId: string): Promise<Map<string, number>> {
-  if (schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
-  const managed = await managedPersistenceEnabled(engine);
-  const legacy = await withoutCallerAccess(() => withEngineScope(engine, () => engine.executeRaw<{ entity_slug: string; n: string; on_page: boolean }>(
-    `SELECT f.entity_slug, COUNT(*) AS n, bool_or(f.source_markdown_slug IS NOT NULL) AS on_page
-       FROM facts f
-       JOIN pages p
-         ON p.source_id = f.source_id
-        AND p.slug = f.entity_slug
-        AND p.deleted_at IS NULL
-      WHERE f.source_id = $1
-        AND f.row_num IS NULL
-        AND f.dimension IS NULL
-        AND f.entity_slug IS NOT NULL
-        AND f.expired_at IS NULL
-        AND ${projectionEligibleSql('facts', 'f', undefined, managed ? { includeWithdrawn: true } : undefined)}
-        AND ${factOriginAllowedOnTargetSql('f', 'p')}
-        AND EXISTS (
-          SELECT 1 FROM sources s
-           WHERE s.id = f.source_id
-             AND s.local_path IS NOT NULL
-        )
-      GROUP BY f.entity_slug`,
-    [sourceId],
-  )));
-  // A fact about a page a connector writes stays unfenced for good. A row with no page coordinate is out of the
-  // reconciler's reach, so those pages reconcile like any other.
-  const connector = await connectorPages(engine, sourceId, legacy.filter(row => !row.on_page).map(row => row.entity_slug));
-  return new Map(legacy.filter(row => !connector.has(row.entity_slug)).map(row => [row.entity_slug, parseInt(row.n ?? '0', 10)]));
 }
 
 /** Pages between macrotask yields in the reconcile walk (about 10 ms of work on PGLite). */
@@ -1010,13 +1013,6 @@ function emptyExtractFactsResult(): ExtractFactsResult {
     pagesFailed: 0,
     guardTriggered: false,
     warnings: [],
-    phantomsScanned: 0,
-    phantomsRedirected: 0,
-    phantomsAmbiguous: 0,
-    phantomsSkippedDrift: 0,
-    phantomsHeldLegacyRows: 0,
-    phantomsLockBusy: false,
-    phantomsMorePending: false,
   };
 }
 
@@ -1076,9 +1072,12 @@ export async function runExtractFacts(
   // #6610: rows the unbound-source policy keeps unfenced on database-only pages stay held out of reconciliation
   // but never gate the run; doctor fence_integrity names the opt-in that fences them.
   // #6946, #7098: so do the database-only rows of a clone gbrain owns or a read-only mirror, which is never fenced.
-  const pending = await pendingLegacyRows(engine, sourceId);
-  const legacySlugs = new Set(pending.keys());
-  const gating = await readOnlyCheckout(engine, sourceId) ? [] : [...pending].filter(([slug]) => !unboundRefused.has(slug));
+  const reused = await listReusedSlugPages(engine, [sourceId]);
+  const pending = await pendingLegacyRows(engine, sourceId, reused.flatMap(page => page.ids));
+  // Facts the owner deleted in a page's file and hasn't decided on keep that page out of reconciliation too, without a warning.
+  const waiting = await waitingFactPages(engine, sourceId);
+  const legacySlugs = new Set([...pending.keys(), ...waiting.keys()]);
+  const gating = await readOnlyCheckout(engine, sourceId) ? [] : [...pending].map(([slug, n]) => [slug, n - (waiting.get(slug) ?? 0)] as const).filter(([slug, n]) => n > 0 && !unboundRefused.has(slug));
   const legacyCount = gating.reduce((sum, [, n]) => sum + n, 0);
   result.legacyRowsPending = legacyCount;
   result.legacyPages = gating.map(([slug]) => slug).sort();
@@ -1091,59 +1090,10 @@ export async function runExtractFacts(
         : 'could not be fenced this run, so those pages keep their fact index and skip reconciliation while the other pages reconcile. ' +
           'The FACTS_FENCE_FAILED warnings name each page and why; ' +
           'a page whose recorded canonical file does not exist on this host is fenced by the cycle on the host that holds the file; ' +
-          'a row the fence codec cannot render stays active and searchable (doctor fence_integrity lists it); the phantom-redirect pass holds only the phantoms that own such rows. ' +
+          'a row the fence codec cannot render stays active and searchable (doctor fence_integrity lists it). ' +
           'Individual rows can instead be drained via `forget_fact`.'),
     );
   }
-
-  // ── v0.35.5: phantom-redirect pre-pass ──────────────────────────
-  //
-  // Runs BEFORE the main reconcile loop so canonical pages are consistent
-  // (compiled_truth + DB facts + content_hash) by the time the loop visits
-  // them. Skipped when brainDir is undefined — the redirect handler needs
-  // disk access to write canonical fences and unlink phantom `.md` files.
-  // Idempotency-by-construction: phantom predicate filters out `deleted_at
-  // IS NOT NULL` so a half-redirected page (soft-deleted, .md still on
-  // disk) won't be re-redirected.
-  // #6278: the pass moves rows by their fence position and would strand a
-  // legacy row (no position) on a deleted phantom. #6650: only the phantoms
-  // that own legacy rows are held, so one unadoptable row no longer stops
-  // the pass for the whole source. A phantom that is the provenance page of
-  // an ontology observation is held too: the move would rewrite the
-  // observation's subject and expire it.
-  let phantomResult: PhantomPassResult = emptyPhantomPassResult();
-  if (opts.brainDir) {
-    const holdSlugs = new Set([...legacySlugs, ...(await engine.executeRaw<{ slug: string }>(
-      `SELECT DISTINCT source_markdown_slug AS slug FROM facts
-        WHERE source_id = $1 AND dimension IS NOT NULL AND expired_at IS NULL AND source_markdown_slug NOT LIKE '%/%'`,
-      [sourceId])).map(row => row.slug)]);
-    try {
-      phantomResult = await runPhantomRedirectPass(
-        engine,
-        opts.brainDir,
-        sourceId,
-        opts.dryRun ?? false,
-        opts.signal,
-        holdSlugs,
-      );
-    } catch (e) {
-      // The pass owns its own per-phantom try/catch; reaching this catch
-      // means the lock acquisition or the over-arching SQL query failed.
-      // Surface as a warning, leave counters zero — main reconcile continues.
-      const msg = e instanceof Error ? e.message : String(e);
-      result.warnings.push(`phantom_redirect_pass_failed: ${msg.slice(0, 200)}`);
-    }
-  }
-  result.phantomsScanned = phantomResult.scanned;
-  result.phantomsRedirected = phantomResult.redirected;
-  result.phantomsAmbiguous = phantomResult.ambiguous;
-  result.phantomsSkippedDrift = phantomResult.skipped_drift;
-  result.phantomsHeldLegacyRows = phantomResult.held_legacy_rows;
-  result.phantomsLockBusy = phantomResult.lock_busy;
-  result.phantomsMorePending = phantomResult.more_pending;
-  for (const held of phantomResult.held) result.warnings.push(`phantom_redirect_held: ${held}`);
-  for (const f of phantomResult.failures) result.warnings.push(`phantom_redirect_failed: ${f.key} (${f.code}); retry: ${(f.fix.argv ?? []).join(' ')}`);
-  if (phantomResult.stopped) result.warnings.push(`phantom_redirect_stopped: ${phantomResult.stopped.message.slice(0, 300)}`);
 
   // ── Facts of soft-deleted pages ────────────────────────────────
   // Deleting a page removes the fence that is the facts' system of record,
@@ -1184,14 +1134,9 @@ export async function runExtractFacts(
     const allSlugs = await engine.getAllSlugs({ sourceId });
     slugs = Array.from(allSlugs);
   }
-  // v0.35.5: union the canonicals touched by the phantom-redirect pass
-  // so their DB facts get reconciled from the just-merged disk fence.
-  // Without this, an incremental-mode cycle with phantom-but-not-canonical
-  // in opts.slugs would leave canonical's DB facts stale until next full
-  // walk (codex A1 — the round-14 risk specialized to scenario B).
-  if (phantomResult.touched_canonicals.length > 0 || fencedSlugs.length > 0) {
-    slugs = Array.from(new Set([...slugs, ...phantomResult.touched_canonicals, ...fencedSlugs]));
-  }
+  if (fencedSlugs.length > 0) slugs = Array.from(new Set([...slugs, ...fencedSlugs]));
+  const ended = await endedHolds(engine, sourceId);
+  slugs = Array.from(new Set([...slugs, ...ended.filter(hold => hold.opened !== null).map(hold => hold.slug)]));
   const watermark = !managed && !opts.dryRun;
   const explicit = new Set(slugs);
   if (watermark && opts.drain && opts.slugs !== undefined) {
@@ -1221,7 +1166,7 @@ export async function runExtractFacts(
     revision = page.knowledge_revision ?? null;
     // #6259: a quarantined page projects no fence facts; its existing index is left as it is.
     if (isQuarantined(page.frontmatter as Record<string, unknown> | null)) return 'skipped';
-    const plan = await planFenceReconcile(engine, page, slug, sourceId, result.warnings, managed);
+    const plan = await planFenceReconcile(engine, page, slug, sourceId, result.warnings, managed, ended.filter(hold => hold.slug === slug));
     if (!plan) return 'invalid';
     if (plan.fenceRows > 0) result.pagesWithFacts += 1;
     if (opts.dryRun) return 'skipped';
@@ -1237,10 +1182,11 @@ export async function runExtractFacts(
     const { toInsert } = plan;
 
     // v0.35.4 (D-CDX-3) — batch-embed new rows before insert so
-    // consolidate's cosine clustering and find_trajectory's drift_score see
-    // them. Rows updated in place keep their vectors: the claim text is
+    // vector recall and find_trajectory's drift_score see them. Rows updated in place keep their vectors: the claim text is
     // unchanged. Falls open without an embedding provider, with a warning.
-    if (toInsert.length > 0 && !opts.deferEmbedding) {
+    // #13533: the facts of a page the owner marked `embed_skip` never get a vector, so nothing waits for one.
+    const vectorless = opts.deferEmbedding === true || isEmbedSkippedByOwner(page.frontmatter);
+    if (toInsert.length > 0 && !vectorless) {
       if (isAvailable('embedding') && !await embeddingSendBlocked(engine)) {
         try {
           const texts = toInsert.map(e => e.fact);
@@ -1267,7 +1213,7 @@ export async function runExtractFacts(
       } else {
         // #2821: same fail-open contract, never silently.
         result.warnings.push(
-          `${slug}: embedding gateway unavailable — ${toInsert.length} fact(s) need embeddings (NULL embeddings won't cluster in consolidate until re-embedded)`,
+          `${slug}: embedding gateway unavailable — ${toInsert.length} fact(s) need embeddings (NULL embeddings: vector recall misses them until re-embedded)`,
         );
       }
     }
@@ -1277,7 +1223,7 @@ export async function runExtractFacts(
       return 'stop';
     }
 
-    const writes = reconcileWrites(plan, opts.deferEmbedding === true);
+    const writes = reconcileWrites(plan, vectorless);
     const { detach, expireInPlace, deferInserts } = writes;
     if (deferInserts) {
       result.warnings.push(`${slug}: destructive fact reconciliation deferred; existing vectors preserved until embedding succeeds`);
@@ -1286,7 +1232,7 @@ export async function runExtractFacts(
     type Written = { inserted: number; updated: number; warnings: string[]; deleted?: number; deferred?: boolean; write_gate?: GateTally };
     const apply = async (): Promise<Written | null> => {
       const authority = await managedAuthority();
-      if (authority) return publishFenceReconcile(engine, authority, page, slug, toInsert, opts.deferEmbedding === true, opts.signal);
+      if (authority) return publishFenceReconcile(engine, authority, page, slug, plan, vectorless, opts.signal);
       try {
         return await withUnmanagedBeliefs(engine, sourceId, [slug], 'extract_facts', run => maintenanceTransaction(engine, tx => run(tx, async () => {
           opts.signal?.throwIfAborted();

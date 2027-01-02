@@ -25,7 +25,8 @@ printf '%s' "$KEY" | gbrain connectors auth fireflies --token -
 
 The key is checked against the provider before it is saved, and saved only
 on this machine at `~/.gbrain/connectors/fireflies.json` (mode 0600, the
-directory 0700). It is never written to `sources.config`, the database, a
+directory 0700), or [encrypted](credential-vault.md#connector-sign-ins)
+once encryption is on. It is never written to `sources.config`, the database, a
 log or an error message. A key passed as an argument (`--token <key>`) is
 refused, because the command line lands in shell history and the process
 list. A failed check saves nothing unless you add `--force`.
@@ -36,6 +37,11 @@ Two environment variables override the saved key, in this order:
   is read for that source; an unset variable fails instead of falling back);
 - `GBRAIN_CONNECTOR_FIREFLIES_TOKEN`.
 
+For a second Fireflies account, save its key under a name and give the source
+the same name: `gbrain connectors auth fireflies --account team --token -`, then
+`gbrain sources add team-meetings --kind meetings --account team`. Such a source
+reads only that key.
+
 ### 2. Register the source
 
 ```bash
@@ -45,6 +51,7 @@ gbrain sources add meetings --kind meetings --provider fireflies
 | Flag | Default | What it does |
 |---|---|---|
 | `--provider` | `fireflies` | The meeting-notes provider. |
+| `--account` | none | The name of the saved key to read with, when you have several. Not together with `--token-env`. |
 | `--history-days` | 30 | How far back the first sync reaches. |
 | `--lookback-days` | 3 | Recent meetings re-read on every sync, so late summaries, edits and deletions converge. |
 | `--transcript none\|full` | `none` | `full` also imports the sentence transcript. |
@@ -106,7 +113,22 @@ its summary arrives, or after 48 hours without one.
 When a meeting changes upstream, its page is updated and the facts extracted
 from the old version are retired (struck where they are fenced, and expired
 in the database). When a meeting inside the lookback window is deleted
-upstream, its page is deleted and its facts are retired the same way.
+upstream, its page is deleted and its facts are retired the same way. What you
+added to that page is hidden with it and stays in a copy only you can read
+([`gbrain pages kept`](memory-boundaries.md)). A page you wrote yourself stays
+as it is, even if it has the meeting's `meeting_id`.
+Notes you added to the page's timeline stay, and other text you or an agent wrote
+on the page is moved to "Notes added to this page" at the end.
+
+A fact you confirmed with `gbrain trust confirm`, or saved with `remember`, is yours
+and is never retired this way, for meetings and for Slack. That also holds when you
+`remember` something gbrain had already extracted: your fact replaces the extracted
+one, with your provenance. One exception: when a channel or meeting becomes
+private, a public fact you confirmed ends with it, unless you saved it with `remember`.
+Deleting or purging the page a fact came from doesn't remove it either; only
+`gbrain forget`, or purging the page it is filed on, does.
+`gbrain extract-conversation-facts` also keeps the facts you confirmed when it reads
+a page again.
 
 ## Slack channels
 
@@ -155,7 +177,8 @@ printf '%s' "$SLACK_TOKEN" | gbrain connectors auth slack --token -
 ```
 
 It is checked with `auth.test` before it is saved to
-`~/.gbrain/connectors/slack.json` (0600). `--token-env <NAME>` on the
+`~/.gbrain/connectors/slack.json` (0600), or [encrypted](credential-vault.md#connector-sign-ins)
+once encryption is on. `--token-env <NAME>` on the
 source, then `GBRAIN_CONNECTOR_SLACK_TOKEN`, override the saved token, as for
 meetings.
 
@@ -195,8 +218,10 @@ that and waits out Slack's rate limits.
 Each message is a line `**Name** (YYYY-MM-DD H:MM AM): text` with its own UTC
 date and time, the layout the conversation parser reads. Thread replies follow
 their parent, marked `↳`, even when they were posted on a later day; a reply
-also sent to the channel is marked as such. Mentions, channel links and links
-become plain text; edited messages are marked `(edited)`, deactivated users
+also sent to the channel is marked as such. A forwarded message follows the
+message that forwarded it, under its original author's name, marked
+`↪ (forwarded by <name>, written <date and time>)`; link previews and app cards are not read. Mentions, channel links and links
+become plain text; a file is named, with its link on Slack, and never downloaded; edited messages are marked `(edited)`, deactivated users
 `(deactivated)`, bots `(bot)`, and a deleted message that still has replies
 shows as `(message deleted)`. Message text is made inert like meeting
 summaries, so it cannot plant facts tables, citations, timeline rows or speaker
@@ -204,15 +229,23 @@ lines.
 
 A day whose messages changed (an edit, a deletion, a new thread reply inside
 the lookback) is rebuilt whole, and the facts extracted from the old page are
-retired. A day emptied upstream is deleted and its facts are retired. Renaming
+retired. A day emptied upstream is deleted and its facts are retired; what you
+added to its page stays in a copy, as for a deleted meeting. Renaming
 a channel changes the title of pages rebuilt after the rename, never their
 path.
+Notes you added to a page's timeline stay through a rebuild, and so does other text
+you or an agent wrote on the page, under "Notes added to this page" at the end.
 
 Coverage limit: a reply to a thread that started before the lookback window is
 not imported unless it was also sent to the channel. Raise `--lookback-days`
 for channels with long-running threads. Editing an existing thread reply does
 not rebuild its day on its own; the edit lands the next time that day is
 rebuilt for another change.
+
+Days stored before gbrain read forwarded messages gain the forwarded words on
+the first sync after the upgrade, inside the lookback. For older days, and for
+forwards posted as thread replies, run `gbrain sync --source <id> --full`, which
+reads the whole `--history-days` window again.
 
 ### Private channels
 
@@ -221,7 +254,13 @@ source they are kept in the database only. When a channel becomes private, or
 the source is switched to `--visibility private`, every page of it is
 re-stamped private from its stored copy (a day Slack no longer returns is kept),
 its files are removed from the checkout with a commit, and the facts extracted
-from it are retired.
+from it are retired. A file with notes of yours that are neither in the brain
+nor in Git stays where it is, and the sync names it: move the notes to a page
+of your own, then delete the file and commit the deletion.
+
+When the channel is public again, its new days are public, and the pages it
+already has stay private: write `visibility: world` in the header of the ones
+you want to open.
 
 A channel the app can no longer read (it was removed from the channel) is held
 on later syncs while the other channels keep syncing; invite the app back and

@@ -10,7 +10,7 @@ import type { BrainEngine } from '../core/engine.ts';
 import type { Notice } from '../core/agent-output.ts';
 import { assessRoom, readRoomDeclaration, type RoomMeta, type RoomUnknownReason } from '../core/access/room.ts';
 import { currentCallerAccess } from '../core/search/private-visibility.ts';
-import { applyCliOpNotices, captureOpNotice, withRoutedDegradedStamp } from './op-notices.ts';
+import { applyCliOpNotices, captureOpNotice, takeHostNotices, withRenderedNotices, withRoutedDegradedStamp } from './op-notices.ts';
 import { PERSISTENCE_ROOM_MAX_CHARS } from '../core/persistence/ipc.ts';
 
 export interface CliRoomMarked { result: unknown; meta: RoomMeta }
@@ -56,11 +56,11 @@ export function cliRoomResult(marked: CliRoomMarked, json: boolean): unknown {
   return { result: marked.result, _meta: { room: marked.meta } };
 }
 
-/** search and query render their own rows: the rows inside a `--json` room document, and that document's `_meta` put back on what they render. */
+/** search and query render their own rows: the rows inside a `--json` room document, and that document's `_meta` and `notices` put back on what they render. */
 export function splitRoomDocument(result: unknown): { rows: unknown; wrap: (doc: unknown) => unknown } {
   if (!isObj(result) || !Array.isArray(result.results) || !isObj(result._meta) || !('room' in result._meta)) return { rows: result, wrap: doc => doc };
-  const meta = result._meta;
-  return { rows: result.results, wrap: doc => Array.isArray(doc) ? { results: doc, _meta: meta } : isObj(doc) ? { ...doc, _meta: { ...(isObj(doc._meta) ? doc._meta : {}), ...meta } } : doc };
+  const meta = result._meta, notices = Array.isArray(result.notices) ? { notices: result.notices } : {};
+  return { rows: result.results, wrap: doc => Array.isArray(doc) ? { results: doc, ...notices, _meta: meta } : isObj(doc) ? { ...doc, ...notices, _meta: { ...(isObj(doc._meta) ? doc._meta : {}), ...meta } } : doc };
 }
 
 const SHOWN = 20;
@@ -94,7 +94,8 @@ export async function routedWithRoom(op: string, result: unknown, envelopeMeta: 
   const { marked, local } = await routedRoom(op, result, envelopeMeta?.room, room);
   const routed = withRoutedDegradedStamp(op, cliRoomResult(marked, json), envelopeMeta, json);
   const own = local ? applyCliOpNotices(routed.result, json, { op, retrieval: null }) : { result: routed.result };
-  return { result: own.result, stderr: (routed.stderr ?? '') + (own.stderr ?? '') + (json ? '' : roomSummaryLine(marked.meta)) };
+  const shown = withRenderedNotices({ result: own.result, stderr: (routed.stderr ?? '') + (own.stderr ?? '') }, takeHostNotices(), json);
+  return { result: shown.result, stderr: (shown.stderr ?? '') + (json ? '' : roomSummaryLine(marked.meta)) };
 }
 
 /** A command outside the operations cannot mark what it prints; it runs unchanged and says so. */

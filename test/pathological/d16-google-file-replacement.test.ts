@@ -221,8 +221,12 @@ for (const { backend, databaseUrl } of pathologicalArms()) {
     test('segmented pages hold without changing either copy; agreeing inline controls import', async () => {
       await withSource(databaseUrl, async b => {
         const original = await b.body();
+        const [row] = await b.engine.executeRaw('SELECT type, title, frontmatter, write_origin FROM pages WHERE source_id = $1 AND slug = $2', [SOURCE, BAD]);
         const segmented = await segmentPage(b.engine, BAD, { sourceId: SOURCE, generation: 1, bodyBytes: Buffer.byteLength(original),
           occurrences: [{ id: 1, byteStart: 0, genFrom: 1, chunks: [{ text: original }] }] });
+        // The fixture makes a plain note of it. It's the contact's page, also in its segments.
+        await b.engine.executeRaw(`UPDATE pages p SET type = r.type, title = r.title, frontmatter = r.frontmatter, write_origin = r.write_origin
+          FROM jsonb_to_record($2::text::jsonb) AS r(type text, title text, frontmatter jsonb, write_origin jsonb) WHERE p.id = $1`, [segmented.pageId, JSON.stringify(row)]);
         const segments = await materializeSegmentedBody(b.engine, segmented.pageId, SOURCE);
         const file = b.file();
         const body = await b.body();

@@ -133,11 +133,6 @@ export function makeShareable(content: string): string {
   // Remove [Source: ...] citations (all formats)
   clean = clean.split(/\[Source:[^\]]*\]/).map((part, i, parts) => i < parts.length - 1 ? part.trimEnd() : part).join('');
 
-  // Remove confirmation numbers
-  clean = clean.replace(/\*\*Confirmation:\*\*\s*[A-Z0-9]{6,}/gi, '**Confirmation:** on file');
-  clean = clean.replace(/Confirmation[:#]?\s*[A-Z0-9]{6,}/gi, 'Confirmation: on file');
-  clean = clean.replace(/\bconf\s*#?\s*[A-Z0-9]{6,}/gi, 'Confirmation: on file');
-
   // Remove brain cross-links but keep display text
   clean = clean.replace(/\[([^\]]+)\]\(\.[^)]*\/[^)]+\)/g, '$1');
 
@@ -647,11 +642,17 @@ export function refuseOutOverPage(
   if (same) throw opError('invalid_params', `--out ${outPath} is the page itself, so the published copy would replace it; nothing was written.`, 'Pass a different --out path.');
 }
 
-export async function runPublish(args: string[]) {
-  const inputPath = args.find(a => !a.startsWith('--'));
+const READ_BEFORE_SHARING = 'The text of the page is published as it is. Read it before you share it.';
+
+export async function runPublish(argv: string[]) {
+  const args = argv.flatMap(a => { const [, flag, value] = /^(--(?:password|title|out))=(.*)$/s.exec(a) ?? []; return flag ? [flag, value!] : [a]; });
   const outIdx = args.indexOf('--out');
   const titleIdx = args.indexOf('--title');
   const pwIdx = args.indexOf('--password');
+  const words = args.flatMap((a, i) => (a.startsWith('--') || (outIdx >= 0 && i === outIdx + 1) || (titleIdx >= 0 && i === titleIdx + 1) ? [] : [i]));
+  // `--password page.md` names the page and asks for a generated password: the word is a password only with a page beside it.
+  const ownPassword = pwIdx >= 0 && words.length > 1 && words.includes(pwIdx + 1) ? args[pwIdx + 1] : undefined;
+  const inputPath = args[words.find(i => ownPassword === undefined || i !== pwIdx + 1) ?? -1];
   const markdownOnly = args.includes('--markdown');
 
   if (!inputPath) {
@@ -659,6 +660,7 @@ export async function runPublish(args: string[]) {
     console.error('');
     console.error('  Generates a shareable HTML page from brain markdown.');
     console.error('  Strips private data (frontmatter, citations, timeline, brain links).');
+    console.error(`  ${READ_BEFORE_SHARING}`);
     console.error('  Optionally encrypts with AES-256-GCM (client-side, no server needed).');
     console.error('');
     console.error('  --password          Auto-generate a password');
@@ -686,6 +688,7 @@ export async function runPublish(args: string[]) {
       throw e;
     }
     console.log(`Stripped markdown: ${outPath}`);
+    console.log(`  ${READ_BEFORE_SHARING}`);
     return;
   }
   const explicitTitle = titleIdx >= 0 ? args[titleIdx + 1] : null;
@@ -694,12 +697,9 @@ export async function runPublish(args: string[]) {
   // Handle password
   let encrypted: EncryptedContent | null = null;
   if (pwIdx >= 0) {
-    const nextArg = args[pwIdx + 1];
-    const password = (nextArg && !nextArg.startsWith('--')) ? nextArg : generatePassword();
+    const password = ownPassword || generatePassword();
     encrypted = encryptContent(cleaned, password);
-    if (!nextArg || nextArg.startsWith('--')) {
-      console.error(`Password: ${password}`);
-    }
+    if (!ownPassword) console.error(`Password: ${password}`);
   }
 
   const html = generateHtml({ title, markdown: cleaned, encrypted });
@@ -716,4 +716,5 @@ export async function runPublish(args: string[]) {
   } else {
     console.log('  (no password, content in cleartext)');
   }
+  console.log(`  ${READ_BEFORE_SHARING}`);
 }
