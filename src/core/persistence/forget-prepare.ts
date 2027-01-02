@@ -21,7 +21,7 @@ import { verbError } from '../ops/contract.ts';
 import { overlayCanonicalBodies } from '../page-state/snapshot.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
-import { planFactWithdrawal, recordFactWithdrawal, withdrawnLabels, withdrawsOtherFacts } from '../facts/withdrawal.ts';
+import { planFactWithdrawal, type FactWithdrawalPlan, recordFactWithdrawal, withdrawnLabels, withdrawsOtherFacts } from '../facts/withdrawal.ts';
 import { rebuildPendingPageProjections } from '../page-state/projections.ts';
 import { projectionEligibleSql, WITHDRAWALS_READABLE_SQL, withdrawnFactHiddenSql } from '../eligibility/sql.ts';
 import { withEngineScope } from '../engine-scope.ts';
@@ -43,7 +43,7 @@ import { unbackedEntitySql } from '../facts/withdrawal-schema.ts';
 import { storedMemberCallerAccess, storedOwnerSpeaksForItself } from './page-visibility.ts';
 import type { CompanionPage, PageMutationFile, PreparedMutation } from './coordinator.ts';
 import type { WriteAuthority, WriteRequest } from './model.ts';
-import { isHoldingSlug } from '../facts-fence.ts';
+import { isHoldingSlug, parseFactsFenceFor } from '../facts-fence.ts';
 import { prepareFenceRowRetirement } from '../facts/fence-fact-append.ts';
 
 interface ForgetTarget { id: number; entity_slug: string | null; trust_tier?: string | null }
@@ -216,6 +216,21 @@ export async function readForgetTarget(engine: BrainEngine, id: number, sourceId
   return fact ?? null;
 }
 
+/**
+ * The active rows of a holding page that say, of `entity`, what `plan` takes back under the labels it takes it back for: the rows of the facts it ends,
+ * and those whose fact has lost its number. A row can still have a bare name from before its fact was moved to the entity's page (unbackedEntitySql).
+ */
+async function otherHeldRows(engine: BrainEngine, own: PageSnapshot, entity: string, plan: Pick<FactWithdrawalPlan, 'labels' | 'fact_hash'>): Promise<number[]> {
+  const page = await materializedPage(engine, own.page);
+  const rows = [page.compiled_truth, page.timeline ?? ''].flatMap(text => parseFactsFenceFor(text, { slug: page.slug }).facts).filter(f => f.active && f.entity != null);
+  if (!rows.length) return [];
+  const found = await engine.executeRaw<{ row_num: number }>(`SELECT r.row_num FROM jsonb_to_recordset($3::text::jsonb) AS r(row_num integer, claim text, visibility text, entity_slug text)
+    WHERE gbrain_fact_fingerprint(r.claim)=$5 AND (r.entity_slug=$4 OR ${unbackedEntitySql('r', '$1')}) AND (r.visibility=ANY($6::text[]) OR EXISTS (SELECT 1 FROM facts f
+      WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.row_num=r.row_num AND f.fact=r.claim AND f.entity_slug=$4 AND f.visibility=ANY($6::text[])))`,
+  [own.page.source_id, own.page.slug, JSON.stringify(rows.map(f => ({ row_num: f.rowNum, claim: f.claim, visibility: f.visibility, entity_slug: f.entity }))), entity, plan.fact_hash, plan.labels]);
+  return found.map(f => Number(f.row_num));
+}
+
 export async function prepareForgetMutation(engine: BrainEngine, row: WriteRequest, _config: GBrainConfig, signal?: AbortSignal): Promise<PreparedMutation> {
   signal?.throwIfAborted();
   const p = row.intent ?? {};
@@ -273,9 +288,10 @@ export async function prepareForgetMutation(engine: BrainEngine, row: WriteReque
   if ((own?.page.id ?? null) !== row.page_id) throw pageIdentityError(own != null || row.page_id === null, 'The page of the forgotten fact was deleted or recreated.');
   // GST-2492: a fact held on a holding page for an entity with no page is struck at its own row, in the file and the
   // page, so a rebuild from Git does not bring it back; the claim-wide strike would also reach other entities' rows there.
+  // The rows of the other facts that taking back a private one ends about that entity are struck with it.
   const held = isHoldingSlug(row.slug) && fact.source_markdown_slug === row.slug && fact.entity_slug !== null && fact.row_num !== null
     && plan.subject !== '*' && own && !own.page.deleted_at && row.worktree_id
-    ? await prepareFenceRowRetirement(engine, row, _config, row.slug, { rowNum: Number(fact.row_num), note: 'memory withdrawn', validUntil: new Date(withdrawnAt), forgotten: true, multiPageTargets }, signal)
+    ? await prepareFenceRowRetirement(engine, row, _config, row.slug, { rowNum: [Number(fact.row_num), ...(plan.labels.includes('private') ? await otherHeldRows(engine, own, fact.entity_slug, plan) : [])], note: 'memory withdrawn', validUntil: new Date(withdrawnAt), forgotten: true, multiPageTargets }, signal)
     : null;
   const file = held ? held.file : await strike(row.slug, own);
   const companions: CompanionPage[] = [];
@@ -307,9 +323,10 @@ export async function prepareForgetMutation(engine: BrainEngine, row: WriteReque
       await held?.validate?.(tx);
     },
     apply: async (tx, preimage) => {
+      const before = held ? await planFactWithdrawal(tx, id, sourceId, worldOnly, ownPage ? undefined : excludePrivate, ownPage) : null;
       if (held) await held.apply(tx, preimage ?? null);
       // Even an expired-only legacy fact acquires a ledger row (forget_fact then finishes failed), so a stale import cannot reactivate it.
-      const publication = { withdrawnAt, expectedSlugs: plan.slugs };
+      const publication = { withdrawnAt, expectedSlugs: plan.slugs, plan: before };
       const commitMeta: { subject?: string; visibility?: string; expiredIds?: number[] } = {};
       const commit = await recordFactWithdrawal(tx, id, sourceId, worldOnly, ownPage
         ? { requestId: row.id, semanticReview: false, memberPage: ownPage, publication, commitMeta }

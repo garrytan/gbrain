@@ -30,7 +30,9 @@ import { CONNECTOR_PAGE_FACT_NOTE, isConnectorPage } from '../facts/connector-pa
 import { prepareFenceFactAppend, prepareFenceFactCreate, prepareFenceRowRetirement, requestReceiptFix, type FenceFactAppend } from '../facts/fence-fact-append.ts';
 import { resolveExcludePrivatePages, withCallerAccess, withFolderRestricted } from '../search/private-visibility.ts';
 import { tightenToPage } from '../facts/visibility.ts';
-import { isHoldingSlug } from '../facts-fence.ts';
+import { isHoldingSlug, parseFactsFenceFor } from '../facts-fence.ts';
+import { privateRowAbove } from '../trust/fence-guard.ts';
+import { materializedPage, segmentedOverCeiling } from './segmented-apply.ts';
 import { carriedDetails, figureDate, matchCopies, rollingEndMs, sameWording, savedDetails, statedDetails } from '../facts/restatement.ts';
 import { noteBelief } from '../belief/ledger.ts';
 import { attestedShareRefused, MEMBER_PAGE_PREFIX, memberPageFrontmatter, memberPageIsOwn, memberPageNotOwned, onOwnedMemoryPageSql, scopePageFrontmatter, scopePageIsShared, scopePageNotShared } from '../access/member-facts.ts';
@@ -39,7 +41,7 @@ import { parseStoredActor } from '../access/actor-model.ts';
 import { withoutBody } from '../page-body/page-shape.ts';
 import { readFromPageText } from '../facts/owned-facts.ts';
 import { refuseRuleFactTarget } from '../rules/admission.ts';
-import { pageFactDate } from '../facts/extract-from-fence.ts';
+import { extractFactsFromFenceText, pageFactDate } from '../facts/extract-from-fence.ts';
 import { keptOutOfGitSql, privateOriginInput } from '../facts/private-fact-pages.ts';
 import { recordDerivationInputs } from '../facts/derivation-inputs.ts';
 import { PRIVATE_ORIGIN_NOTE } from './database-only-note.ts';
@@ -133,6 +135,13 @@ export async function prepareMemoryMutation(engine: BrainEngine, row: WriteReque
   if (p.scope_page === true && snapshot && !await scopePageIsShared(engine, { ...withoutBody(snapshot.page), source_id: row.source_id, slug: row.slug })) throw scopePageNotShared(row.source_id);
   // A defaulted visibility never lands broader than the target page as it stands at publication.
   if (p.visibility_defaulted === true && snapshot) input.visibility = tightenToPage(input.visibility, await withFolderRestricted(engine, snapshot.page));
+  // `gbrain import` saves a page before its facts table is read: a private row that waits there closes an agent's repetition of it, in the file too.
+  if (input.visibility === 'world' && snapshot && !segmentedOverCeiling(snapshot.page) && p.share !== true && row.authority.remote === true && supersessionGuarded(requestChannelTrust(row)?.tier, 'operator_curated')) {
+    const body = await materializedPage(engine, snapshot.page);
+    const rows = [body.compiled_truth, body.timeline ?? ''].flatMap(text => extractFactsFromFenceText(parseFactsFenceFor(text, { slug: row.slug }).facts, row.slug, row.source_id));
+    const own = privateRowAbove(rows, input.fact, input.entity_slug);
+    if (own && !(await engine.executeRaw('SELECT 1 FROM facts WHERE source_id=$1 AND source_markdown_slug=$2 AND row_num=$3 AND fact=$4 AND expired_at IS NULL', [row.source_id, row.slug, own.row_num, own.fact])).length) input.visibility = 'private';
+  }
   // GST-2243: a shared fact whose page turned restricted after admission is refused, never saved private under a world receipt.
   if (p.share === true && input.visibility !== 'world') {
     throw Object.assign(opError('invalid_params', `remember: share: true cannot share a fact on ${row.slug}, whose facts are now kept private; nothing was saved.`,

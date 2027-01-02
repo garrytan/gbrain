@@ -3319,6 +3319,7 @@ init --sources
 decide --query
 init --retry-failed
 diag --detach
+connectors --source-id
 guests --read-sources
 book-mirror --author
 setup --wakeshift
@@ -6702,7 +6703,6 @@ embed --http
 migrate --non-interactive
 quarantine --brain
 sources --replace
-git --symbolic-full-name
 apple-contacts --brain
 profile --terms-url
 status --prefer

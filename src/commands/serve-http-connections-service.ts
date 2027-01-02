@@ -402,7 +402,7 @@ export class ConnectionsService {
   }
 
   /** Whether the saved secrets of a provider are encrypted, now and from now on. A readable file of a sign-in counts until it is gone. */
-  private async encryptedFor(provider: string): Promise<boolean> {
+  async encryptedFor(provider: string): Promise<boolean> {
     return this.vault instanceof FileVaultBackend && await this.vault.encrypted() && !(isConnectorStoreProvider(provider) && readableCopies(provider, this.gbrainHome).length > 0);
   }
 

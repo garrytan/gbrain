@@ -40,7 +40,7 @@ import { classifyConnectorError } from '../connectors/item-holds.ts';
 import { SlackAging, type SlackPageMessage } from './aging.ts';
 import { CollectorStoppedError, type CollectorStop } from '../connectors/saving.ts';
 import { SlackScopeMissingError, type SlackApi, type SlackHistoryPage } from './client.ts';
-import { forwardedMessages, isSlackPlace, markOf, nextSlackDay, renderSlackDay, skippedMessage, slackAlignToDay, slackDayFingerprint, slackDayKey, slackDayMessages, slackDayStartMs, slackPagePath, slackPlaceOf, slackStandingLines, slackStoredMessages } from './render.ts';
+import { forwardedMessages, markOf, nextSlackDay, renderSlackDay, skippedMessage, slackAlignToDay, slackDayFingerprint, slackDayKey, slackDayMessages, slackDayStartMs, slackPagePath, slackStandingLines, slackStillThere, slackStoredMessages } from './render.ts';
 import { SLACK_CHAT_KINDS, type SlackAccount, type SlackChannelInfo, type SlackChat, type SlackChatKind, type SlackMessage, type SlackSkippable, type SlackUser } from './types.ts';
 
 const HOUR = 3_600_000;
@@ -278,11 +278,8 @@ class PersonRun {
       }
       try {
         for (const chat of chats) {
-          if (this.position.chats[chat.id]?.recent || !this.isDue(chat)) continue;
-          const at = this.chatPosition(chat.id);
-          // Otherwise nobody would look at the page of a day of which Slack shows nothing any more.
-          if (at.read_to === null) for (const day of await this.shelf.days?.(chat.id) ?? []) at.days[day] ??= '';
-          this.begin(at);
+          if (!this.position.chats[chat.id]?.recent && this.isDue(chat)) this.begin(this.chatPosition(chat.id));
+          await this.knowDays(chat.id);
         }
         const isOlderFirst = this.position.older_waits === true;
         this.position.older_waits = !isOlderFirst;
@@ -336,6 +333,20 @@ class PersonRun {
     for (const day of Object.keys(at.days)) {
       const start = this.startOf(day);
       if (start < kept && at.again?.[day] === undefined && !at.older.some(span => start >= span.from && start < span.to)) delete at.days[day];
+    }
+  }
+
+  /**
+   * The days that have a page and are read now. After `--full`, or a run that was killed right after a page, the position
+   * doesn't know them all, and nobody would look at the page of a day of which Slack shows nothing any more.
+   */
+  private async knowDays(id: string): Promise<void> {
+    const at = this.position.chats[id];
+    const spans = at ? [...at.recent ? [at.recent] : [], ...at.older] : [];
+    if (spans.length === 0) return;
+    for (const day of await this.shelf.days?.(id) ?? []) {
+      const start = this.startOf(day);
+      if (spans.some(span => start >= span.from && start < span.to)) at!.days[day] ??= '';
     }
   }
 
@@ -449,13 +460,9 @@ class PersonRun {
     // `stored` is the page as it was made. What the owner took off it since stays off, and what they corrected stays corrected.
     const standing = await this.shelf.page(path, chat, day, true);
     const still = slackStandingLines(standing === null ? '' : parseMarkdown(standing).compiled_truth, stored);
-    const answered = new Set(kept.filter(m => still.has(m.ts)).map(m => m.parent));
-    const out = kept.flatMap(m => {
-      const there = still.get(m.ts), mark = m.mark ?? markOf(m);
-      // An answer is found and aged by the message above it, so that one keeps its place.
-      if (!there || isSlackPlace(m, there)) return answered.has(m.ts) ? [slackPlaceOf(m)] : [];
-      const isCorrected = markOf({ lines: there }) !== mark, since = isCorrected ? undefined : left.get(m.ts)?.lines;
-      return [since ? { ...m, lines: since, mark: undefined } : { ...m, lines: there, mark }];
+    const out = slackStillThere(kept, still).map(m => {
+      const since = m.isPlace || markOf(m) !== m.mark ? undefined : left.get(m.ts)?.lines;
+      return since ? { ...m, lines: since, mark: undefined } : m;
     });
     return out.length || messages.length || still.size ? out : null;
   }
@@ -587,7 +594,10 @@ class PersonRun {
     }, { day });
     if (!isSaved) { (at.again ??= {})[day] = this.runStart + AGAIN_EVERY_MS; return; }
     this.settled(at, day);
-    if (isGone) { if (at.days[day] !== undefined) this.result.removed++; delete at.days[day]; } else at.days[day] = this.print(info, messages, since.length ? this.skippedOn(day) : null);
+    const print = this.print(info, messages, since.length ? this.skippedOn(day) : null);
+    if (isGone && at.days[day] !== undefined && at.days[day] !== print) this.result.removed++;
+    // Also for a day without messages: its page may stay for what the owner wrote on it, and isn't made again each time.
+    at.days[day] = print;
     // At once: a day the position doesn't know would be made again from what Slack shows by then, which can be less.
     await this.shelf.savePosition(this.position, info.id);
   }
