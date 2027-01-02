@@ -7,13 +7,13 @@ permissions:
 env:
   GIT_HTTP_LOW_SPEED_LIMIT: '1000'
   GIT_HTTP_LOW_SPEED_TIME: '40'
-  HARNESS_EVALS_PIN: 05747b311cffbd936ebe92b8e77551fc733ad067
+  HARNESS_EVALS_PIN: e2eb78b3ee15c42fa08fb7fbe3bbb3ef4d4c7aeb
 jobs:
   keyless:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubicloud-standard-8-ubuntu-2404, ubicloud-premium-8-ubuntu-2404, ubicloud-premium-16-ubuntu-2404]
+        runner: [ubicloud-standard-16-ubuntu-2404, ubicloud-premium-8-ubuntu-2404, ubicloud-premium-16-ubuntu-2404]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     steps:
@@ -21,36 +21,32 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.3
-      - name: Fetch harness-evals and the public base images side by side
+      - name: Fetch gbrain, harness-evals and the base images, and build both images
         env:
           TOKEN: ${{ secrets.HARNESS_EVALS_READ_TOKEN }}
           PIN: ${{ env.HARNESS_EVALS_PIN }}
-        run: |
-          set -euo pipefail
-          t() { echo "$(date +%T.%N | cut -c1-12) $*"; }
-          dir="$RUNNER_TEMP/harness-evals"
-          git init -q "$dir"
-          git -C "$dir" remote add origin https://github.com/garrytan/harness-evals
-          git -C "$dir" config "http.https://github.com/.extraheader" "AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
-          git -C "$dir" sparse-checkout set --no-cone '/*' '!/docs/benchmarks/' '!/tasks/repo/'
-          ( docker pull -q oven/bun:1.4.4-debian || true; t bun image ) &
-          ( docker pull -q debian:bookworm-slim || true; t debian image ) &
-          git -C "$dir" fetch -q --depth 1 --filter=blob:none origin "$PIN"; t fetched
-          git -C "$dir" checkout -q --detach FETCH_HEAD; t checked out
-          git -C "$dir" config --unset "http.https://github.com/.extraheader"
-          cd "$dir"; bun install --frozen-lockfile; t installed
-          grep -h '^FROM' gbrain/Dockerfile harnesses/_fake/Dockerfile | sort -u | grep :
-          wait; du -sh "$dir"
-      - name: Build both images side by side
-        working-directory: ${{ runner.temp }}/harness-evals
-        env:
           GBRAIN_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          docker build -q -t harness-eval/fake:dev harnesses/_fake &
-          fake=$!
-          scripts/build-gbrain-image.sh --gbrain "$GBRAIN_SHA" --target keyword-keyless --tag "harness-eval/gbrain:check-${GBRAIN_SHA::12}-keyless" --out /tmp/gbrain-build
-          wait "$fake"
+          t() { echo "$(date +%T.%N | cut -c1-12) $*"; }
+          auth="http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          src="$RUNNER_TEMP/gbrain"; dir="$RUNNER_TEMP/harness-evals"
+          ( git init -q "$src"; git -C "$src" fetch -q --depth 1 https://github.com/garrytan/gbrain "$GBRAIN_SHA"; t gbrain fetched ) & gbrain=$!
+          docker pull -q oven/bun:1.4.4-debian & bun=$!
+          docker pull -q debian:bookworm-slim & debian=$!
+          git init -q "$dir"
+          git -C "$dir" remote add origin https://github.com/garrytan/harness-evals
+          git -C "$dir" sparse-checkout set --no-cone '/*' '!/docs/benchmarks/' '!/tasks/repo/'
+          git -c "$auth" -C "$dir" fetch -q --depth 1 --filter=blob:none origin "$PIN"; t fetched
+          git -c "$auth" -C "$dir" checkout -q --detach FETCH_HEAD; t checked out
+          cd "$dir"
+          wait "$bun" "$debian"; t images
+          bun install --frozen-lockfile & deps=$!
+          docker build -q -t harness-eval/fake:dev harnesses/_fake & fake=$!
+          docker build -q --target tools -f gbrain/Dockerfile . ; t tools
+          wait "$gbrain"
+          scripts/build-gbrain-image.sh --gbrain "$GBRAIN_SHA" --gbrain-git "$src/.git" --target keyword-keyless --tag "harness-eval/gbrain:check-${GBRAIN_SHA::12}-keyless" --out /tmp/gbrain-build; t built
+          wait "$deps"; wait "$fake"
       - name: Build log
         if: always()
         run: grep -E 'DONE|RUN|CACHED|exporting' /tmp/gbrain-build/build.log | cut -c1-170
