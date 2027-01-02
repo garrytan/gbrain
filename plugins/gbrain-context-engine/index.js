@@ -6454,9 +6454,9 @@ function privatePagesFilterFragment(pageAlias, derived = false) {
   return `(${accessAllowedSql(pageAlias, [], [], derived)} AND ${privacyPartSql(pageAlias)})`;
 }
 function privacyPartSql(pageAlias, shadowedPages = false) {
+  const made = shadowedPages ? `(${derivedOriginPrivateSql(pageAlias, true)} OR ${madeFromPrivateInlineSql(pageAlias)})` : (readSchemaVersion() ?? 0) >= PAGE_LINEAGE_SINCE ? madeFromPrivateSql(pageAlias) : `(${derivedOriginPrivateSql(pageAlias, false)} OR ${declaredLineagePrivateSql(pageAlias)})`;
   return `(${privateSnapshotFilterFragment(pageAlias)}
-    AND NOT ${derivedOriginPrivateSql(pageAlias, shadowedPages)}
-    AND NOT ${declaredLineagePrivateSql(pageAlias)})`;
+    AND NOT ${made})`;
 }
 function accessAllowedSql(pageAlias, identity, satisfied = satisfiedFor(identity), derived = false) {
   return accessAllowedForAllSql(pageAlias, [identity], satisfied, derived);
@@ -6612,6 +6612,27 @@ function privateSnapshotFilterFragment(alias) {
   return `(COALESCE(${alias}.frontmatter->>'visibility', CASE WHEN ${derivedPageSql(alias)} THEN 'private' ELSE 'world' END) <> 'private'
     AND NOT COALESCE(${alias}.frontmatter ? 'pinned_question', false)${honorAliases() ? `
     AND NOT (${alias}.frontmatter->>'visibility' IS NULL AND ${privacyAliasSql(alias)})` : ""})`;
+}
+function madeFromPrivateSql(p) {
+  return `(CASE WHEN ${p}.type IN ('atom', 'question', 'concept', 'event') OR ${p}.frontmatter ? 'derived_from' THEN
+    gbrain_made_from_private((${p}.id)::integer, ${p}.source_id, ${p}.slug, ${p}.type, ${p}.frontmatter)
+    OR CASE WHEN ${derivedPageSql(p)} THEN ${p}.type <> 'atom' AND gbrain_concept_inputs_private((${p}.id)::integer)
+      WHEN ${p}.type = 'event' AND ${p}.frontmatter->>'captured_via' LIKE 'life-chronicle:%' THEN ${chronicleOriginNotVisibleSql(p, privateSnapshotFilterFragment, () => "false")}
+      ELSE false END ELSE false END)`;
+}
+function madeFromPrivateInlineSql(p) {
+  const origins = (m) => `SELECT o.id FROM (SELECT ${declaredSlugsSql(m)} || ARRAY[CASE WHEN ${m}.type = 'atom' THEN ${m}.frontmatter->>'source_slug'
+          WHEN ${m}.type = 'event' AND ${m}.frontmatter->>'captured_via' LIKE 'life-chronicle:%' THEN ${m}.frontmatter->'event'->>'depth' END] AS slugs OFFSET 0) named
+        CROSS JOIN LATERAL (SELECT named.slugs || ARRAY(SELECT a.canonical_slug FROM slug_aliases a WHERE a.source_id = ${m}.source_id AND a.alias_slug = ANY(named.slugs)
+          UNION ALL SELECT h.new_slug FROM slug_rename_history h WHERE h.source_id = ${m}.source_id AND h.old_slug = ANY(named.slugs)) AS slugs OFFSET 0) now_named
+        JOIN pages o ON o.source_id = ${m}.source_id AND o.slug = ANY(now_named.slugs)
+      UNION ALL SELECT l.to_page_id FROM links l WHERE l.from_page_id = ${m}.id AND l.link_source = 'concept-provenance' AND l.link_type = 'synthesized_from'
+        AND (${m}.type = 'question' OR (${m}.type = 'concept' AND ${m}.frontmatter->>'synthesized_by' IS NOT NULL))`;
+  return `(CASE WHEN ${p}.type IN ('atom', 'question', 'concept', 'event') OR ${p}.frontmatter ? 'derived_from' THEN EXISTS (
+    WITH RECURSIVE lineage(id) AS (SELECT first.id FROM (${origins(p)}) first
+      UNION SELECT further.id FROM lineage JOIN pages made ON made.id = lineage.id CROSS JOIN LATERAL (${origins("made")}) further
+        WHERE made.type IN ('atom', 'question', 'concept', 'event') OR made.frontmatter ? 'derived_from')
+    SELECT 1 FROM lineage JOIN pages origin ON origin.id = lineage.id WHERE origin.frontmatter->>'visibility' = 'private') ELSE false END)`;
 }
 function readSchemaVersion() {
   const { remotePolicy } = currentCallerAccess();
@@ -6771,7 +6792,7 @@ function remotePolicyFrom(config) {
     paidCallsOff: config[PAID_CALLS_OFF_KEY] ?? null
   };
 }
-var REMOTE_PRIVATE_PAGES_KEY = "search.remote_private_pages", OWNER_MEMBER_KEY = "access.owner_member", OWNER_READS_RESTRICTED_KEY = "access.owner_reads_restricted", MEMBERS_READ_LINEAGE_KEY = "access.members_read_lineage", textArraySql = (values) => values.length ? `ARRAY[${values.map((v) => `'${v}'`).join(", ")}]::text[]` : "ARRAY[]::text[]", callerAccessStore, appliesRemoteReadPolicy = (remote) => remote !== false || callerAccessStore.getStore()?.applyRemoteReadPolicy === true, CONCEPT_INPUTS_PRIVATE_SINCE = 311, PRIVACY_ALIASES, WeakObjectSet, honorAliasEngines, aliasOptOutEngines, degradedRecoveryWatched, embeddedPolicy, cache, exposeEngines, strictEngines, ACCESS_RESTRICTIONS_KEY = "access.restrictions_present", SERVES_KEY = "access.serves", SERVES_DERIVED_KEY = "access.serves_derived", SERVES_SINCE_KEY = "access.serves_since", REQUESTER_SCOPE_ENFORCE_KEY = "access.requester_scope_enforce", SCHEMA_VERSION_KEY = "version";
+var REMOTE_PRIVATE_PAGES_KEY = "search.remote_private_pages", OWNER_MEMBER_KEY = "access.owner_member", OWNER_READS_RESTRICTED_KEY = "access.owner_reads_restricted", MEMBERS_READ_LINEAGE_KEY = "access.members_read_lineage", textArraySql = (values) => values.length ? `ARRAY[${values.map((v) => `'${v}'`).join(", ")}]::text[]` : "ARRAY[]::text[]", callerAccessStore, appliesRemoteReadPolicy = (remote) => remote !== false || callerAccessStore.getStore()?.applyRemoteReadPolicy === true, CONCEPT_INPUTS_PRIVATE_SINCE = 311, PAGE_LINEAGE_SINCE = 371, PRIVACY_ALIASES, WeakObjectSet, honorAliasEngines, aliasOptOutEngines, degradedRecoveryWatched, embeddedPolicy, cache, exposeEngines, strictEngines, ACCESS_RESTRICTIONS_KEY = "access.restrictions_present", SERVES_KEY = "access.serves", SERVES_DERIVED_KEY = "access.serves_derived", SERVES_SINCE_KEY = "access.serves_since", REQUESTER_SCOPE_ENFORCE_KEY = "access.requester_scope_enforce", SCHEMA_VERSION_KEY = "version";
 var init_private_visibility = __esm(() => {
   init_config_switches();
   init_degraded_marker();

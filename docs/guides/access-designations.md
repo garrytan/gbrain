@@ -129,23 +129,26 @@ These rules follow the origin, so nobody writes them by hand:
 - an atom whose origin page is private (also after a rename moved that page), a concept with a private input or an
   input atom whose origin is private, a chronicle event from a private meeting
   (also after a rename moved that page),
-  and any page whose `derived_from` names a private page are private whatever their own field says. An entry of
-  `derived_from` is a page's slug, or one link to it: `[[meetings/call]]`, `[[meetings/call|The call]]` or
-  `[The call](../meetings/call.md)`. A link counts as the path it says, so write the folder too: a file name alone
+  and any page whose `derived_from` names a private page are private whatever their own field says. That goes on over
+  every step: a summary of a summary is private while the first page is, and opens again with it. Pages that name each
+  other don't keep each other private. An entry of `derived_from` is a page's slug, or one link to it:
+  `[[meetings/call]]`, `[[meetings/call|The call]]` or `[The call](../meetings/call.md)`. A link counts as the path it says, so write the folder too: a file name alone
   isn't looked for in other folders. Letters can be written with percent codes, as in `call%20notes.md`. A Markdown link
   that starts with a folder's name, such as `calls/monday.md`, counts from the page's own folder and from the top of the
   source. A date or a number without quotes counts as the page of that name. GBrain reads one link per entry and no words
   around it. An entry that starts with a bracket and ends with a Markdown link counts as that last link. If you rename a
   page to another folder, a link that starts with `../` or has no folder leads somewhere else, so write a slug or
   `[[folder/page]]` there. A slug always counts; a file name with accents or capitals of another script may not;
-- anything derived from a page that names `readable_by` or sits under a folder or page rule is hidden from every
-  remote caller, except a credential bound to the owner: the owner reads a derived page or a fact when it reads every
+- anything derived from a page that names `readable_by` or sits under a folder or page rule, directly or over other
+  pages, is hidden from every remote caller, except a credential bound to the owner: the owner reads a derived page or a fact when it reads every
   origin of it (a folder rule kept to the owner, or readers that list the owner). Three operator settings change this,
   and all are off by default. A raw-only rule does not hide what is derived from its pages, an audience member's own member
   page reads to the owner as if it named the owner, and `access.members_read_lineage` gives every member the owner's
   rule (all below).
 
-`gbrain repair visibility` stamps the explicit value on derived pages (tighten-only). The owner reads them all.
+`gbrain access who-can-read <slug>` names the members who read such a page, and says when it's private because of a page
+it was made from. `gbrain repair visibility` stamps the explicit value on derived pages (tighten-only). The owner reads
+them all.
 
 When you delete a page that keeps others private, gbrain gives each page whose only privacy came from it its own
 `visibility: private` label, so it stays hidden once the deleted page's row is gone (a page that names readers keeps its

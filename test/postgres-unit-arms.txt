@@ -1043,6 +1043,7 @@ test/page-embedding-lease.serial.test.ts
 test/page-facts-embedded-on-save.serial.test.ts
 test/page-history-guards-gbra286.test.ts
 test/page-id-lookups.test.ts
+test/page-lineage.test.ts
 test/page-move-keeps-records.test.ts
 test/page-prepare-shared-origin-6517.test.ts
 test/page-purge-batch-sweep-6884.test.ts

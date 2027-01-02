@@ -1,5 +1,5 @@
 // Generated from full legacy PGLite replays. Regenerate with bun run build:pglite-fresh-schema.
-export const PGLITE_FRESH_SCHEMA_VERSION = 370;
+export const PGLITE_FRESH_SCHEMA_VERSION = 371;
 export const PGLITE_FRESH_SCHEMA_TEMPLATE = `SET LOCAL check_function_bodies = off;
 
 CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
@@ -206,40 +206,14 @@ CREATE OR REPLACE FUNCTION public.gbrain_access_origin_hidden_for(p_id integer, 
  LANGUAGE plpgsql
  STABLE PARALLEL SAFE
  SET search_path TO 'pg_catalog', 'public', 'pg_temp'
+ SET plan_cache_mode TO 'force_generic_plan'
 AS \$function\$
+DECLARE
+  lineage INTEGER[] := gbrain_page_lineage(p_id, p_source_id, (SELECT p.slug FROM pages p WHERE p.id = p_id), p_type, fm);
 BEGIN
-  IF p_type = 'atom' THEN
-    IF EXISTS (SELECT 1 FROM pages o WHERE o.source_id = p_source_id AND o.slug IN (SELECT fm->>'source_slug' UNION SELECT a.canonical_slug FROM slug_aliases a WHERE a.source_id = p_source_id AND a.alias_slug = fm->>'source_slug'
-          UNION SELECT h.new_slug FROM slug_rename_history h WHERE h.source_id = p_source_id AND h.old_slug = fm->>'source_slug')
-        AND gbrain_access_origin_closed_for(o.source_id, o.slug, o.frontmatter, o.page_readers, o.folder_rule_ids, p_identity, p_satisfied, p_open, p_own_page, p_audience_pages)) THEN
-      RETURN true;
-    END IF;
-  ELSIF p_type = 'question' OR (p_type = 'concept' AND fm->>'synthesized_by' IS NOT NULL) THEN
-    IF EXISTS (SELECT 1 FROM links l JOIN pages i ON i.id = l.to_page_id
-        WHERE l.from_page_id = p_id AND l.link_source = 'concept-provenance' AND l.link_type = 'synthesized_from'
-          AND (gbrain_access_origin_closed_for(i.source_id, i.slug, i.frontmatter, i.page_readers, i.folder_rule_ids, p_identity, p_satisfied, p_open, p_own_page, p_audience_pages)
-            OR EXISTS (SELECT 1 FROM pages io WHERE io.source_id = i.source_id
-              AND io.slug IN (SELECT i.frontmatter->>'source_slug' UNION SELECT a.canonical_slug FROM slug_aliases a WHERE a.source_id = i.source_id AND a.alias_slug = i.frontmatter->>'source_slug'
-                UNION SELECT h.new_slug FROM slug_rename_history h WHERE h.source_id = i.source_id AND h.old_slug = i.frontmatter->>'source_slug')
-              AND gbrain_access_origin_closed_for(io.source_id, io.slug, io.frontmatter, io.page_readers, io.folder_rule_ids, p_identity, p_satisfied, p_open, p_own_page, p_audience_pages)))) THEN
-      RETURN true;
-    END IF;
-  ELSIF p_type = 'event' AND fm->>'captured_via' LIKE 'life-chronicle:%' THEN
-    IF EXISTS (SELECT 1 FROM pages c WHERE c.source_id = p_source_id AND c.slug IN (SELECT fm->'event'->>'depth' UNION SELECT a.canonical_slug FROM slug_aliases a WHERE a.source_id = p_source_id AND a.alias_slug = fm->'event'->>'depth'
-          UNION SELECT h.new_slug FROM slug_rename_history h WHERE h.source_id = p_source_id AND h.old_slug = fm->'event'->>'depth')
-        AND gbrain_access_origin_closed_for(c.source_id, c.slug, c.frontmatter, c.page_readers, c.folder_rule_ids, p_identity, p_satisfied, p_open, p_own_page, p_audience_pages)) THEN
-      RETURN true;
-    END IF;
-  END IF;
-  IF jsonb_typeof(fm->'derived_from') IN ('array', 'string') THEN
-    RETURN EXISTS (SELECT 1 FROM pages d WHERE d.source_id = p_source_id
-      AND gbrain_access_origin_closed_for(d.source_id, d.slug, d.frontmatter, d.page_readers, d.folder_rule_ids, p_identity, p_satisfied, p_open, p_own_page, p_audience_pages)
-      AND d.slug = ANY(ARRAY(WITH declared(slug) AS (SELECT regexp_replace(x, '\\.md\$', '') FROM jsonb_array_elements_text(
-        CASE WHEN jsonb_typeof(fm->'derived_from') = 'array' THEN fm->'derived_from' ELSE jsonb_build_array(fm->'derived_from') END) AS x)
-        SELECT slug FROM declared UNION SELECT a.canonical_slug FROM slug_aliases a JOIN declared ON a.alias_slug = declared.slug WHERE a.source_id = p_source_id
-        UNION SELECT h.new_slug FROM slug_rename_history h JOIN declared ON h.old_slug = declared.slug WHERE h.source_id = p_source_id)));
-  END IF;
-  RETURN false;
+  RETURN cardinality(lineage) > 0 AND EXISTS (SELECT 1 FROM pages o WHERE o.id = ANY(lineage)
+    AND (o.frontmatter ? 'readable_by' OR o.page_readers IS NOT NULL OR o.folder_rule_ids IS NOT NULL OR (SELECT EXISTS (SELECT 1 FROM access_pending_coverage)))
+    AND gbrain_access_origin_closed_for(o.source_id, o.slug, o.frontmatter, o.page_readers, o.folder_rule_ids, p_identity, p_satisfied, p_open, p_own_page, p_audience_pages));
 END
 \$function\$;
 
@@ -302,40 +276,14 @@ CREATE OR REPLACE FUNCTION public.gbrain_access_origin_restricted(p_id integer, 
  LANGUAGE plpgsql
  STABLE PARALLEL SAFE
  SET search_path TO 'pg_catalog', 'public', 'pg_temp'
+ SET plan_cache_mode TO 'force_generic_plan'
 AS \$function\$
+DECLARE
+  lineage INTEGER[] := gbrain_page_lineage(p_id, p_source_id, (SELECT p.slug FROM pages p WHERE p.id = p_id), p_type, fm);
 BEGIN
-  IF p_type = 'atom' THEN
-    IF EXISTS (SELECT 1 FROM pages o WHERE o.source_id = p_source_id AND o.slug IN (SELECT fm->>'source_slug' UNION SELECT a.canonical_slug FROM slug_aliases a WHERE a.source_id = p_source_id AND a.alias_slug = fm->>'source_slug'
-          UNION SELECT h.new_slug FROM slug_rename_history h WHERE h.source_id = p_source_id AND h.old_slug = fm->>'source_slug')
-        AND (o.frontmatter ? 'readable_by' OR gbrain_access_lineage_rules(o.source_id, o.folder_rule_ids) IS NOT NULL OR gbrain_access_pending_covers(o.source_id, o.slug))) THEN
-      RETURN true;
-    END IF;
-  ELSIF p_type = 'question' OR (p_type = 'concept' AND fm->>'synthesized_by' IS NOT NULL) THEN
-    IF EXISTS (SELECT 1 FROM links l JOIN pages i ON i.id = l.to_page_id
-        WHERE l.from_page_id = p_id AND l.link_source = 'concept-provenance' AND l.link_type = 'synthesized_from'
-          AND ((i.frontmatter ? 'readable_by' OR gbrain_access_lineage_rules(i.source_id, i.folder_rule_ids) IS NOT NULL OR gbrain_access_pending_covers(i.source_id, i.slug))
-            OR EXISTS (SELECT 1 FROM pages io WHERE io.source_id = i.source_id
-              AND io.slug IN (SELECT i.frontmatter->>'source_slug' UNION SELECT a.canonical_slug FROM slug_aliases a WHERE a.source_id = i.source_id AND a.alias_slug = i.frontmatter->>'source_slug'
-                UNION SELECT h.new_slug FROM slug_rename_history h WHERE h.source_id = i.source_id AND h.old_slug = i.frontmatter->>'source_slug')
-              AND (io.frontmatter ? 'readable_by' OR gbrain_access_lineage_rules(io.source_id, io.folder_rule_ids) IS NOT NULL OR gbrain_access_pending_covers(io.source_id, io.slug))))) THEN
-      RETURN true;
-    END IF;
-  ELSIF p_type = 'event' AND fm->>'captured_via' LIKE 'life-chronicle:%' THEN
-    IF EXISTS (SELECT 1 FROM pages c WHERE c.source_id = p_source_id AND c.slug IN (SELECT fm->'event'->>'depth' UNION SELECT a.canonical_slug FROM slug_aliases a WHERE a.source_id = p_source_id AND a.alias_slug = fm->'event'->>'depth'
-          UNION SELECT h.new_slug FROM slug_rename_history h WHERE h.source_id = p_source_id AND h.old_slug = fm->'event'->>'depth')
-        AND (c.frontmatter ? 'readable_by' OR gbrain_access_lineage_rules(c.source_id, c.folder_rule_ids) IS NOT NULL OR gbrain_access_pending_covers(c.source_id, c.slug))) THEN
-      RETURN true;
-    END IF;
-  END IF;
-  IF jsonb_typeof(fm->'derived_from') IN ('array', 'string') THEN
-    RETURN EXISTS (SELECT 1 FROM pages d WHERE d.source_id = p_source_id
-      AND (d.frontmatter ? 'readable_by' OR gbrain_access_lineage_rules(d.source_id, d.folder_rule_ids) IS NOT NULL OR gbrain_access_pending_covers(d.source_id, d.slug))
-      AND d.slug = ANY(ARRAY(WITH declared(slug) AS (SELECT regexp_replace(x, '\\.md\$', '') FROM jsonb_array_elements_text(
-        CASE WHEN jsonb_typeof(fm->'derived_from') = 'array' THEN fm->'derived_from' ELSE jsonb_build_array(fm->'derived_from') END) AS x)
-        SELECT slug FROM declared UNION SELECT a.canonical_slug FROM slug_aliases a JOIN declared ON a.alias_slug = declared.slug WHERE a.source_id = p_source_id
-        UNION SELECT h.new_slug FROM slug_rename_history h JOIN declared ON h.old_slug = declared.slug WHERE h.source_id = p_source_id)));
-  END IF;
-  RETURN false;
+  RETURN cardinality(lineage) > 0 AND EXISTS (SELECT 1 FROM pages o WHERE o.id = ANY(lineage)
+    AND (o.frontmatter ? 'readable_by' OR (o.folder_rule_ids IS NOT NULL AND gbrain_access_lineage_rules(o.source_id, o.folder_rule_ids) IS NOT NULL)
+      OR ((SELECT EXISTS (SELECT 1 FROM access_pending_coverage)) AND gbrain_access_pending_covers(o.source_id, o.slug))));
 END
 \$function\$;
 
@@ -611,6 +559,29 @@ BEGIN
   END IF;
   RETURN NULL;
 END \$function\$;
+
+CREATE OR REPLACE FUNCTION public.gbrain_declared_slugs(p_source_id text, p_slug text, fm jsonb)
+ RETURNS text[]
+ LANGUAGE sql
+ STABLE PARALLEL SAFE
+ SET search_path TO 'pg_catalog', 'public', 'pg_temp'
+AS \$function\$
+  SELECT ARRAY(SELECT regexp_replace(declared_entry.slug, '\\.md\$|T00:00:00\\.000Z\$', '') FROM jsonb_array_elements_text(CASE jsonb_typeof(fm->'derived_from') WHEN 'array' THEN fm->'derived_from'
+          WHEN 'string' THEN jsonb_build_array(fm->'derived_from') WHEN 'number' THEN jsonb_build_array(fm->'derived_from') ELSE '[]'::jsonb END) AS declared_entry(slug))
+      || CASE WHEN (fm->>'derived_from' ~ '\\[\\[|\\]\\(|, \\["') THEN ARRAY(SELECT unnest(ARRAY[lower(linked_page.path), btrim(regexp_replace(regexp_replace(regexp_replace(regexp_replace(lower(normalize(regexp_replace(normalize(linked_page.path, NFD), '[\\u0300-\\u036f\\u0591-\\u05c7\\u200b-\\u200f\\u2060\\ufe00-\\ufe0f]', '', 'g'), NFC)), '[\\s\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+', '-', 'g'), '[!-,:-@\\[-\\^\\x60{-~\\u00a1-\\u00a9\\u00ab-\\u00b1\\u00b4\\u00b6-\\u00b8\\u00bb\\u00bf\\u00d7\\u00f7\\u2010-\\u2027\\u2030-\\u205e\\u20a0-\\u20cf\\u2190-\\u245f\\u2500-\\u2775\\u2794-\\u2bff\\u3001-\\u3004\\u3008-\\u3020\\u3030\\uff01-\\uff0f\\uff1a-\\uff20\\U0001f000-\\U0001faff\\u05f3\\u05f4\\u060c\\u060d\\u061b\\u061d-\\u061f\\u066a-\\u066d\\u06d4\\u0964\\u0965\\u0970\\u207a-\\u207e\\u208a-\\u208e\\u2100-\\u2109\\u210b-\\u210d\\u2110-\\u2112\\u2114-\\u2125\\u2127-\\u2129\\u212c-\\u212e\\u2130\\u2131\\u2133\\u213a\\u213b\\u213e-\\u2145\\u214a-\\u214d\\u214f\\u2e00-\\u2e2e\\u2e30-\\u2e5d\\u303d\\u309b\\u309c\\u30a0\\u30fb\\u3200-\\u321e\\u322a-\\u3247\\u3250\\u3260-\\u327f\\u328a-\\u32b0\\u32c0-\\u33ff\\ufe10-\\ufe19\\ufe30-\\ufe52\\ufe54-\\ufe66\\ufe68-\\ufe6b\\uff3b-\\uff40\\uff5b-\\uff65\\uffe0-\\uffe6\\uffe8-\\uffee]', '', 'g'), '-+', '-', 'g'), '-?/+-?', '/', 'g'), '-/'), lower(linked_page.near), btrim(regexp_replace(regexp_replace(regexp_replace(regexp_replace(lower(normalize(regexp_replace(normalize(linked_page.near, NFD), '[\\u0300-\\u036f\\u0591-\\u05c7\\u200b-\\u200f\\u2060\\ufe00-\\ufe0f]', '', 'g'), NFC)), '[\\s\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+', '-', 'g'), '[!-,:-@\\[-\\^\\x60{-~\\u00a1-\\u00a9\\u00ab-\\u00b1\\u00b4\\u00b6-\\u00b8\\u00bb\\u00bf\\u00d7\\u00f7\\u2010-\\u2027\\u2030-\\u205e\\u20a0-\\u20cf\\u2190-\\u245f\\u2500-\\u2775\\u2794-\\u2bff\\u3001-\\u3004\\u3008-\\u3020\\u3030\\uff01-\\uff0f\\uff1a-\\uff20\\U0001f000-\\U0001faff\\u05f3\\u05f4\\u060c\\u060d\\u061b\\u061d-\\u061f\\u066a-\\u066d\\u06d4\\u0964\\u0965\\u0970\\u207a-\\u207e\\u208a-\\u208e\\u2100-\\u2109\\u210b-\\u210d\\u2110-\\u2112\\u2114-\\u2125\\u2127-\\u2129\\u212c-\\u212e\\u2130\\u2131\\u2133\\u213a\\u213b\\u213e-\\u2145\\u214a-\\u214d\\u214f\\u2e00-\\u2e2e\\u2e30-\\u2e5d\\u303d\\u309b\\u309c\\u30a0\\u30fb\\u3200-\\u321e\\u322a-\\u3247\\u3250\\u3260-\\u327f\\u328a-\\u32b0\\u32c0-\\u33ff\\ufe10-\\ufe19\\ufe30-\\ufe52\\ufe54-\\ufe66\\ufe68-\\ufe6b\\uff3b-\\uff40\\uff5b-\\uff65\\uffe0-\\uffe6\\uffe8-\\uffee]', '', 'g'), '-+', '-', 'g'), '-?/+-?', '/', 'g'), '-/')]) FROM (
+        SELECT CASE WHEN up IS NULL THEN rest ELSE ltrim(array_to_string((string_to_array(p_slug, '/'))[1:cardinality(string_to_array(p_slug, '/')) - 1 - up], '/') || '/' || rest, '/') END AS path, CASE WHEN up IS NULL AND is_near THEN ltrim(array_to_string((string_to_array(p_slug, '/'))[1:cardinality(string_to_array(p_slug, '/')) - 1 - 0], '/') || '/' || rest, '/') ELSE '' END AS near FROM (
+        SELECT md AND file !~ '^/' AS is_near, regexp_replace(file, '^(\\.{0,2}/)+', '') AS rest, CASE WHEN file ~ '^\\.\\.?/' THEN (length(file) - length(regexp_replace(file, '\\.\\./', '', 'g'))) / 3
+          WHEN md AND file !~ '/' THEN 0 END AS up FROM (
+        SELECT md, regexp_replace(regexp_replace(btrim(CASE WHEN md THEN CASE WHEN target ~ '%' THEN (SELECT string_agg(coalesce(chr(CASE length(link_code.b) WHEN 1 THEN get_byte(link_code.b, 0) WHEN 2 THEN (get_byte(link_code.b, 0) & 31) * 64 + (get_byte(link_code.b, 1) & 63) * 1 WHEN 3 THEN (get_byte(link_code.b, 0) & 15) * 4096 + (get_byte(link_code.b, 1) & 63) * 64 + (get_byte(link_code.b, 2) & 63) * 1
+          ELSE (get_byte(link_code.b, 0) & 7) * 262144 + (get_byte(link_code.b, 1) & 63) * 4096 + (get_byte(link_code.b, 2) & 63) * 64 + (get_byte(link_code.b, 3) & 63) * 1 END), piece.part[2]), '' ORDER BY piece.n)
+          FROM regexp_matches(target, '((?:%(?:0[1-9a-f]|[1-7][0-9a-f])|%(?:c[2-9a-f]|d[0-9a-f])%[89ab][0-9a-f]|%e0%[ab][0-9a-f]%[89ab][0-9a-f]|%(?:e[1-9a-cef])%[89ab][0-9a-f]%[89ab][0-9a-f]|%ed%[89][0-9a-f]%[89ab][0-9a-f]|%f0%[9ab][0-9a-f]%[89ab][0-9a-f]%[89ab][0-9a-f]|%f[1-3]%[89ab][0-9a-f]%[89ab][0-9a-f]%[89ab][0-9a-f]|%f4%8[0-9a-f]%[89ab][0-9a-f]%[89ab][0-9a-f]))|([^%]+|%)', 'gi') WITH ORDINALITY AS piece(part, n) CROSS JOIN LATERAL (SELECT decode(replace(piece.part[1], '%', ''), 'hex') AS b OFFSET 0) link_code) ELSE target END ELSE target END), '^' || p_source_id || ':', ''), '\\.mdx?\$', '', 'i') AS file FROM (
+        SELECT said ~ '\\)\$' AS md, CASE WHEN said ~ '^\\[.*\\]\\(.+\\)\$'
+            THEN regexp_replace(regexp_replace(said, '^.*\\]\\(\\s*(?:<([^>]*)>.*|([^\\s<]\\S*?)(?:\\s.*)?)\\)\$', '\\1\\2'), '[#?].*\$', '')
+          WHEN said ~ '^\\[\\[[^][]+\\]\\]\$|^\\[+(".+"|-?[0-9.]+)(, (".+"|-?[0-9.]+))*\\]+\$' THEN regexp_replace(regexp_replace(said, '^[\\["]+|["\\]]+\$|"(?=, )|(?<=, )"|T00:00:00\\.000Z(?="?(, |\\]))', '', 'g'), '\\\\*[|#].*\$', '') END AS target
+        FROM (SELECT btrim(link_entry.said, E' \\t\\r\\n') AS said FROM jsonb_array_elements_text(CASE jsonb_typeof(fm->'derived_from') WHEN 'array' THEN fm->'derived_from'
+          WHEN 'string' THEN jsonb_build_array(fm->'derived_from') WHEN 'number' THEN jsonb_build_array(fm->'derived_from') ELSE '[]'::jsonb END) AS link_entry(said) WHERE link_entry.said ~ '[])][[:space:]]*\$' OFFSET 0) link_text OFFSET 0) link_target OFFSET 0) link_file OFFSET 0) link_path
+        WHERE rest <> '' AND rest !~ ':' OFFSET 0) linked_page) ELSE ARRAY[]::text[] END
+\$function\$;
 
 CREATE OR REPLACE FUNCTION public.gbrain_fact_fingerprint(claim text)
  RETURNS text
@@ -977,6 +948,21 @@ AS \$function\$
     RETURN NEW;
   END \$function\$;
 
+CREATE OR REPLACE FUNCTION public.gbrain_made_from_private(p_id integer, p_source_id text, p_slug text, p_type text, fm jsonb)
+ RETURNS boolean
+ LANGUAGE plpgsql
+ STABLE PARALLEL SAFE
+ SET search_path TO 'pg_catalog', 'public', 'pg_temp'
+ SET plan_cache_mode TO 'force_generic_plan'
+AS \$function\$
+DECLARE
+  lineage INTEGER[] := gbrain_page_lineage(p_id, p_source_id, p_slug, p_type, fm);
+BEGIN
+  RETURN cardinality(lineage) > 0 AND EXISTS (SELECT 1 FROM pages o WHERE o.id = ANY(lineage)
+    AND o.frontmatter->>'visibility' = 'private');
+END
+\$function\$;
+
 CREATE OR REPLACE FUNCTION public.gbrain_mark_derivation_scope_entry()
  RETURNS trigger
  LANGUAGE plpgsql
@@ -1330,6 +1316,52 @@ BEGIN
     PERFORM gbrain_owner_only_hold();
   END IF;
   RETURN NEW;
+END
+\$function\$;
+
+CREATE OR REPLACE FUNCTION public.gbrain_page_lineage(p_id integer, p_source_id text, p_slug text, p_type text, fm jsonb)
+ RETURNS integer[]
+ LANGUAGE plpgsql
+ STABLE PARALLEL SAFE
+ SET search_path TO 'pg_catalog', 'public', 'pg_temp'
+ SET plan_cache_mode TO 'force_generic_plan'
+AS \$function\$
+DECLARE
+  step INTEGER[] := ARRAY(SELECT gbrain_page_origins(p_id, p_source_id, p_slug, p_type, fm));
+  met INTEGER[] := step;
+BEGIN
+  WHILE cardinality(step) > 0 LOOP
+    step := ARRAY(SELECT DISTINCT made.origin FROM pages o CROSS JOIN LATERAL gbrain_page_origins(o.id, o.source_id, o.slug, o.type, o.frontmatter) AS made(origin)
+      WHERE o.id = ANY(step) AND (o.type IN ('atom', 'event', 'question', 'concept') OR o.frontmatter ? 'derived_from') AND made.origin <> ALL(met));
+    met := met || step;
+  END LOOP;
+  RETURN met;
+END
+\$function\$;
+
+CREATE OR REPLACE FUNCTION public.gbrain_page_origins(p_id integer, p_source_id text, p_slug text, p_type text, fm jsonb)
+ RETURNS SETOF integer
+ LANGUAGE plpgsql
+ STABLE PARALLEL SAFE
+ SET search_path TO 'pg_catalog', 'public', 'pg_temp'
+ SET plan_cache_mode TO 'force_generic_plan'
+AS \$function\$
+DECLARE
+  named TEXT[] := CASE WHEN fm ? 'derived_from' THEN gbrain_declared_slugs(p_source_id, p_slug, fm) END;
+BEGIN
+  IF p_type = 'atom' THEN
+    named := array_append(named, fm->>'source_slug');
+  ELSIF p_type = 'event' AND fm->>'captured_via' LIKE 'life-chronicle:%' THEN
+    named := array_append(named, fm->'event'->>'depth');
+  ELSIF p_type = 'question' OR (p_type = 'concept' AND fm->>'synthesized_by' IS NOT NULL) THEN
+    RETURN QUERY SELECT l.to_page_id FROM links l
+      WHERE l.from_page_id = p_id AND l.link_source = 'concept-provenance' AND l.link_type = 'synthesized_from';
+  END IF;
+  IF named IS NOT NULL THEN
+    RETURN QUERY SELECT o.id FROM pages o WHERE o.source_id = p_source_id AND o.slug = ANY(named || ARRAY(
+      SELECT a.canonical_slug FROM slug_aliases a WHERE a.source_id = p_source_id AND a.alias_slug = ANY(named)
+      UNION ALL SELECT h.new_slug FROM slug_rename_history h WHERE h.source_id = p_source_id AND h.old_slug = ANY(named)));
+  END IF;
 END
 \$function\$;
 
@@ -5665,7 +5697,7 @@ INSERT INTO public.config (key, value) VALUES ('engine', 'pglite');
 
 INSERT INTO public.config (key, value) VALUES ('trust.backfill_completed_at', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'));
 
-INSERT INTO public.config (key, value) VALUES ('version', '370');
+INSERT INTO public.config (key, value) VALUES ('version', '371');
 
 INSERT INTO public.config (key, value) VALUES ('write_gate.scan_baseline', jsonb_set('{"until":{"facts":0,"pages":0,"takes":0,"timeline_entries":0}}'::jsonb, '{detector_version}', to_jsonb(__WRITE_GATE_DETECTOR_VERSION__))::text);
 
