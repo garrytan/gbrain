@@ -64,7 +64,7 @@ const WORDS: Record<string, [string, string]> = {
   api_not_enabled: ['A Google service that this needs is switched off in your Google project.', 'Switch it on in the Google Cloud console.'],
   connector_account_changed: ['Another account is signed in than the one this came from.', 'Connect the same account again.'],
   pull_failed: ['New changes couldn\'t be fetched from where this repository comes from.', 'Ask your agent to check its address and its sign-in.'],
-  behind_other_host: ['Another computer keeps this source, and this one is behind it.', 'Ask your agent to look at the status of this source in GBrain.'],
+  behind_other_host: ['The copy on this computer is behind what another computer has synced.', 'Ask your agent to bring the newest changes into it.'],
   channel_unreadable: ['At least one of its channels can\'t be read any more.', 'Add the app to the channel again, or ask your agent which channel it is.'],
   rate_limited: BUSY, gbrainio_limit_reached: BUSY,
   network: ['The service couldn\'t be reached.', 'Nothing to do, unless it stays like this. The next sync tries again.'],

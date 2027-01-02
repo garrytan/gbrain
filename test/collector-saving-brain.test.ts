@@ -102,14 +102,14 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
       expect(await listed()).toMatchObject({ kind: 'x', account: '@alice_example', services: [], state: 'never_synced', last_error: null, older_items: null });
       await sync(source, async () => ({ stopped: limited, more: true }));
       expect(await listed()).toMatchObject({ state: 'never_synced', last_error: null, older_items: 'loading' });
-      await sync(source, async () => ({ stopped: limited, more: true, upToDate: true }));
-      expect(await listed()).toMatchObject({ state: 'working', last_good_sync_at: expect.any(String), last_error: null, older_items: 'loading' });
+      await sync(source, async () => ({ stopped: limited, more: true, upToDate: true, newestAt: Date.UTC(2026, 11, 31, 8) }));
+      expect(await listed()).toMatchObject({ state: 'working', last_good_sync_at: expect.any(String), last_error: null, older_items: 'loading', newest_content_at: '2026-12-31T08:00:00.000Z' });
       await expect(sync(source, async () => { throw new ConnectorAuthError('the key xoxb-secret was refused'); })).rejects.toThrow();
       const failing = await listed();
       expect(failing).toMatchObject({ state: 'failing', last_error: { code: 'connector_auth_required', message: 'The sign-in no longer works.' }, older_items: 'loading' });
       expect(JSON.stringify(failing)).not.toContain('xoxb');
       await sync(source, async () => {});
-      expect(await listed()).toMatchObject({ state: 'working', last_error: null, older_items: 'done' });
+      expect(await listed()).toMatchObject({ state: 'working', last_error: null, older_items: 'done', newest_content_at: '2026-12-31T08:00:00.000Z' });
     });
 
     test('a sync that stops says why', async () => {

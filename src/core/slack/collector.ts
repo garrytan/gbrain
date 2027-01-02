@@ -114,7 +114,7 @@ export async function collectSlackPerson(run: CollectorRun, deps: { fetchImpl?: 
   const result = await readSlackAsPerson(api, shelf, choice, { signal: run.signal, account: { team, user }, ...(deps.now ? { now: deps.now } : {}) });
   if (result.moreHistory) process.stderr.write(`[slack] ${run.source.id}: not everything is here yet. The next syncs go on with it.\n`);
   if (result.read > 0) await connectorSignInWorked('slack', choice.signIn);
-  return { stopped: result.stopped, more: result.moreHistory };
+  return { stopped: result.stopped, more: result.moreHistory, olderLeft: result.olderHistory, upToDate: result.upToDate, newestAt: result.newestAt };
 }
 
 export const slackCollector: Collector = {

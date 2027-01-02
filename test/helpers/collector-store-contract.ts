@@ -226,6 +226,16 @@ export function collectorStoreContract(name: string, make: () => StoreUnderTest)
       expect((await store.status(source)).olderItems).toBe('done');
     });
 
+    test('the status knows when the newest thing was written, also after a run that read older ones', async () => {
+      const t = make();
+      const { store, source } = await open(t);
+      expect((await store.status(source)).newestAt).toBeNull();
+      for (const newestAt of [1_700_000_100_000, 1_700_000_000_000, null, undefined, NaN]) {
+        await store.withAccount(source, async () => ({ newestAt }));
+        expect((await store.status(source)).newestAt).toBe(1_700_000_100_000);
+      }
+    });
+
     test('text is added once for each request ID', async () => {
       const t = make();
       const { store, source } = await open(t);

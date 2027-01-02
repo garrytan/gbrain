@@ -148,6 +148,12 @@ export interface SlackPersonResult {
   read: number;
   /** Something is still missing: older history, or a day set aside. */
   moreHistory: boolean;
+  /** Older history is missing, apart from conversations that couldn't be read. */
+  olderHistory: boolean;
+  /** Everything new was read. */
+  upToDate: boolean;
+  /** When the newest message it has seen was written. */
+  newestAt: number | null;
   /** By id only, so they can be shown in a log. */
   problems: Array<{ chat: string; day?: string; code: string }>;
   stopped: SlackStop | null;
@@ -203,11 +209,11 @@ export interface SlackPersonOpts {
 /** One run. Throws for a wrong token and for a shelf that can't take pages; everything else is in the result. */
 export async function readSlackAsPerson(api: SlackApi, shelf: SlackShelf, settings: SlackPersonSettings, opts: SlackPersonOpts = {}): Promise<SlackPersonResult> {
   await shelf.assertOwnerOnly();
-  const result: SlackPersonResult = { saved: 0, removed: 0, read: 0, moreHistory: false, problems: [], stopped: null };
+  const result: SlackPersonResult = { saved: 0, removed: 0, read: 0, moreHistory: false, olderHistory: false, upToDate: false, newestAt: null, problems: [], stopped: null };
   let account: SlackAccount;
   try { account = await api.authTest(opts.signal); } catch (error) {
     result.stopped = stopOf(error, opts.signal) ?? unreachable(error);
-    if (result.stopped) return { ...result, moreHistory: true };
+    if (result.stopped) return { ...result, moreHistory: true, olderHistory: true };
     throw error;
   }
   if (account.botId || !account.botUserId) throw new SlackPersonMismatchError('connector_bot_token', 'slack: this is an app\'s own token, which reads only the channels the app was added to; the User OAuth Token (xoxp-…) is needed');
@@ -262,7 +268,7 @@ class PersonRun {
   }
 
   async run(): Promise<void> {
-    this.result.moreHistory = true;
+    this.result.moreHistory = this.result.olderHistory = true;
     try {
       const chats = (await this.api.conversations(this.signal, this.settings.kinds))
         .filter(chat => this.settings.kinds.includes(chat.kind) && !this.settings.leaveOut.includes(chat.id))
@@ -280,6 +286,7 @@ class PersonRun {
         this.position.older_waits = !isOlderFirst;
         if (isOlderFirst) await this.readOlder(chats);
         await this.readRecent(chats);
+        this.result.upToDate = true;
         if (!isOlderFirst) await this.readOlder(chats);
         this.position.older_waits = false;
       } finally {
@@ -287,6 +294,11 @@ class PersonRun {
           const at = this.position.chats[chat.id];
           return !at || at.read_to === null || at.recent !== null || at.older.length > 0 || at.again !== undefined;
         });
+        this.result.olderHistory = chats.some(chat => {
+          const at = this.position.chats[chat.id];
+          return !at?.failed && (!at || at.read_to === null || at.recent !== null || at.older.length > 0);
+        });
+        this.result.newestAt = Math.max(0, ...Object.values(this.position.chats).map(at => at.newest ?? 0)) || null;
       }
     } catch (error) {
       this.result.stopped = stopOf(error, this.signal) ?? unreachable(error);

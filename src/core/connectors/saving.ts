@@ -140,8 +140,12 @@ export interface CollectorEnd {
   stopped?: CollectorStop | null;
   /** There is older history still to read. */
   more?: boolean;
+  /** The same, for a collector whose `more` also stands for what was set aside. */
+  olderLeft?: boolean;
   /** Everything new is saved, and a run that ended early only left older history. */
   upToDate?: boolean;
+  /** When the newest thing it knows of was written, in epoch ms. */
+  newestAt?: number | null;
 }
 
 export interface CollectorRunResult {
@@ -157,7 +161,9 @@ export interface CollectorRunResult {
   /** Everything set aside by now, earlier runs included. */
   aside: number;
   more: boolean;
+  olderLeft?: boolean;
   upToDate?: boolean;
+  newestAt?: number;
   stopped: CollectorStop | null;
 }
 
@@ -169,15 +175,23 @@ export interface CollectorStatus {
   lastRun: CollectorRunResult | null;
   /** Whether older history is still being read. Null: no run has said. */
   olderItems?: OlderItems | null;
+  /** When the newest thing in it was written, as far as the runs said. */
+  newestAt?: number | null;
 }
 
 /** Whether a run brought everything new. One that only ran out of time or requests in older history did. */
 export const isGoodRun = ({ stopped, upToDate }: Pick<CollectorRunResult, 'stopped' | 'upToDate'>): boolean =>
   !stopped || (upToDate === true && ['rate_limited', 'run_limit', 'cancelled'].includes(stopped.reason));
 
+/** What a collector said at the end, for the result of its run. */
+export const endOf = (end: CollectorEnd | void): Pick<CollectorRunResult, 'more' | 'olderLeft' | 'upToDate' | 'newestAt'> =>
+  ({ more: end?.more ?? false, ...(end?.olderLeft === undefined ? {} : { olderLeft: end.olderLeft }), ...(end?.upToDate ? { upToDate: true } : {}), ...(end?.newestAt && end.newestAt > 0 && Number.isFinite(end.newestAt) ? { newestAt: Math.floor(end.newestAt) } : {}) });
+
+export const newestAfter = ({ newestAt = 0 }: Pick<CollectorRunResult, 'newestAt'>, before: number | null = null): number | null => Math.max(newestAt, before ?? 0) || null;
+
 /** After a run. One that ended before it could tell leaves what was known. */
-export const olderItemsAfter = (run: Pick<CollectorRunResult, 'stopped' | 'upToDate' | 'more'>, before: OlderItems | null = null): OlderItems | null =>
-  run.more ? (isGoodRun(run) ? 'loading' : before ?? 'loading') : isGoodRun(run) ? 'done' : before;
+export const olderItemsAfter = (run: Pick<CollectorRunResult, 'stopped' | 'upToDate' | 'more' | 'olderLeft'>, before: OlderItems | null = null): OlderItems | null =>
+  run.olderLeft ?? run.more ? (isGoodRun(run) ? 'loading' : before ?? 'loading') : isGoodRun(run) ? 'done' : before;
 
 export interface CollectorRun {
   readonly source: CollectorSource;

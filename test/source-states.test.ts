@@ -84,6 +84,10 @@ for (const kind of testBackends()) {
       await job('mail-part', 'completed', 3, { result: { status: 'partial', partial_causes: [`calendar sweep failed: ${new CredentialError('api_not_enabled', undefined, undefined, 'https://example.com/enable').message}`] } });
       await source('mail-limit', google, { synced: ago(20) });
       await job('mail-limit', 'completed', 3, { result: { status: 'partial', stopped_on: 'usage_limit', partial_causes: ['usage limit reached'] } });
+      await source('no-pull', { remote_url: 'https://example.com/more.git' }, { path: '/home/alice-example/more', commit: 'a'.repeat(40), synced: ago(20) });
+      await job('no-pull', 'completed', 3, { result: { status: 'partial', reason: 'pull_failed', pullFailed: true } });
+      await source('lost-channel', { kind: 'slack' }, { synced: ago(4) });
+      await job('lost-channel', 'completed', 3, { result: { status: 'up_to_date', partial_causes: ['channel_unreadable: C0EXAMPLE1'] } });
       const slack = await source('chat', { kind: 'slack' }, { synced: ago(50) });
       await writeManagedConnectorState(engine, 'chat', slack, { ...emptyConnectorState(), last_failure: { code: 'connector_auth_required', message: SECRET, slug: null, request_id: null, at: ago(2), consecutive: 1 } });
       await source('notes', { remote_url: 'https://example.com/notes.git' }, { path: '/home/alice-example/notes', commit: 'a'.repeat(40), synced: ago(31), newest: synced });
@@ -103,6 +107,8 @@ for (const kind of testBackends()) {
       expect(sources.get('mail-part')).toMatchObject({ state: 'failing', last_error: { code: 'api_not_enabled', what_helps: 'Switch it on in the Google Cloud console.' } });
       expect(sources.get('mail-limit')).toMatchObject({ state: 'working', last_error: null });
       expect(sources.get('chat')).toMatchObject({ federated: false, kind: 'slack', services: [], account: 'Widget Co', state: 'failing', expected_every_seconds: 1800, last_error: { code: 'connector_auth_required', message: 'The sign-in no longer works.' } });
+      expect(sources.get('no-pull')).toMatchObject({ kind: 'git', state: 'failing', last_error: { code: 'pull_failed', message: 'New changes couldn\'t be fetched from where this repository comes from.' } });
+      expect(sources.get('lost-channel')).toMatchObject({ kind: 'slack', state: 'failing', last_error: { code: 'channel_unreadable', message: 'At least one of its channels can\'t be read any more.' } });
       expect(sources.get('notes')).toMatchObject({ kind: 'git', account: null, state: 'late', newest_content_at: synced });
       expect(sources.get('folder')).toMatchObject({ kind: 'folder', state: 'failing', last_error: { code: 'storage_error' } });
       expect(sources.get('meetings')).toMatchObject({ kind: 'other', state: 'working', expected_every_seconds: 3600 });

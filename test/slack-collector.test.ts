@@ -109,6 +109,22 @@ describe('Slack as the person, saved', () => {
     expect(text(store, source)).toContain('Never mind, it is settled.');
   }));
 
+  test('while older history loads, a run that read everything new is a good one, and a conversation that can\'t be read doesn\'t keep it loading', async () => here(async () => {
+    const store = new MemoryCollectorStore(() => NOW);
+    const fake = workspace();
+    const newest = NOW - HOUR;
+    fake.pageSize = 5;
+    fake.channels[1]!.messages = [...Array.from({ length: 100 }, (_, i) => say(NOW - (100 - i) * DAY, `Day ${i}.`)), say(newest, 'New.')];
+    await signIn('acme');
+    const { source } = await add(store, fake);
+    fake.refuse = (method, channel) => method === 'conversations.history' && channel === 'DALICE0001' ? 'access_denied' : undefined;
+    const first = await sync(store, source, fake, { maxRequests: 14 });
+    expect(first).toMatchObject({ stopped: { reason: 'run_limit' }, more: true, olderLeft: true, upToDate: true });
+    expect(await store.status(source)).toMatchObject({ lastGoodAt: NOW, olderItems: 'loading', newestAt: newest });
+    for (let i = 1; (await store.status(source)).olderItems !== 'done'; i++) { expect(i).toBeLessThan(40); await sync(store, source, fake, { now: NOW + i * 60_000, maxRequests: 14 }); }
+    expect(items(store, source)).toContain('CGENERAL01/2026-03-07');
+  }));
+
   test('runs cut off by the time limit get through a long day, and the next ones go on behind it', async () => here(async () => {
     const store = new MemoryCollectorStore(() => NOW);
     const fake = workspace();

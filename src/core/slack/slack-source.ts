@@ -48,7 +48,7 @@ import { VERSION } from '../../version.ts';
 import { SlackAging, type SlackPageMessage } from './aging.ts';
 import { SlackChannelUnavailableError, slackApi, type SlackApi } from './client.ts';
 import { forwardedMessages, nextSlackDay, renderSlackDay, skippedMessage, slackAlignToDay, slackDayFingerprint, slackDayKey, slackDayMessages, slackDayStartMs, slackPagePath, slackStoredMessages } from './render.ts';
-import type { SlackAccount, SlackChannelInfo, SlackMessage, SlackSourceConfig, SlackUser } from './types.ts';
+import { CHANNEL_UNREADABLE, type SlackAccount, type SlackChannelInfo, type SlackMessage, type SlackSourceConfig, type SlackUser } from './types.ts';
 
 /** The user list is re-read when a message names a user it lacks, or once this old. */
 const USERS_MAX_AGE_MS = 7 * 86_400_000;
@@ -312,6 +312,7 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
   const pageExists = async (slug: string) =>
     (await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', [sourceId, slug]))[0]!.n > 0;
 
+  const unreadable = new Set<string>();
   const syncChannel = async (channelId: string) => {
     const info = infos.get(channelId) ?? await api!.conversationInfo(channelId, signal);
     const ch = state.channels[channelId] ??= { committed_to: null, window: null, name: info.name, private: info.isPrivate, days: {} };
@@ -362,8 +363,7 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
 
   try {
     for (const channelId of cfg.channels) {
-      if (!holds.shouldAttempt(channelId)) continue;
-      await handle(channelId, () => syncChannel(channelId), null);
+      if (!holds.shouldAttempt(channelId) || !await handle(channelId, () => syncChannel(channelId), null)) unreadable.add(channelId);
     }
     if (summary.failedFiles > 0) summary.status = 'partial';
     const finishedHolds = holds.finish();
@@ -400,6 +400,7 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
     ...(summary.failedFiles > 0 ? { failedFiles: summary.failedFiles } : {}),
     ...(summary.status === 'partial' ? { filesImported: summary.added + summary.modified,
       reason: summary.failedFiles > 0 ? 'connector_item_failures' as const : signal?.aborted ? 'timeout' as const : 'connector_partial' as const } : {}),
+    ...(unreadable.size ? { partial_causes: [...unreadable].map(channelId => `${CHANNEL_UNREADABLE}: ${channelId}`) } : {}),
     ...connectorHoldsResult(sourceId, holds.summary()),
   };
 }

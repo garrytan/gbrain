@@ -204,6 +204,11 @@ for (const kind of backends) describe(`repo-less brain (record: database, ${kind
     expect(result.status).toBe('partial');
     expect(result.added).toBe(1);
     expect((await pages(id)).map(r => r.slug)).toContain(daySlug('CGENERAL01', 0));
+    // Also once the channel is set aside and the sync has nothing to say about it: the owner's list of sources goes by this.
+    const lost = [result];
+    for (let i = 2; i <= 5; i++) lost.push(await run(id, cfg, fake, { now: NOW + i * 60_000 }));
+    expect(lost.map(r => r.partial_causes)).toEqual(lost.map(() => [`channel_unreadable: ${fake.channels[1]!.id}`]));
+    expect(lost.at(-1)!.status).toBe('up_to_date');
   });
 
   test('the per-run request cap stops the run partial; the next run finishes the same window', async () => {

@@ -8,6 +8,8 @@ import type { MeetingRecordMode } from '../meetings/types.ts';
 
 export const SLACK_DEFAULT_HISTORY_DAYS = 14;
 export const SLACK_DEFAULT_LOOKBACK_DAYS = 7;
+/** Begins the cause that a sync names when it can't read a whole channel. */
+export const CHANNEL_UNREADABLE = 'channel_unreadable';
 export const SLACK_DEFAULT_SYNC_INTERVAL_MIN = 30;
 /** Requests one run makes before it stops partial and resumes next run (T11). */
 export const SLACK_DEFAULT_MAX_REQUESTS = 2000;

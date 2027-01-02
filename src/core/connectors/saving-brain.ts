@@ -41,7 +41,7 @@ import { storedConnectorPage } from './fence-carry.ts';
 import { pagesNamingItem, withLabels } from './owner-labels.ts';
 import { purgedPageOfItem } from './purged-item.ts';
 import {
-  CollectorAccountTakenError, collectorStopOf, CollectorStoppedError, isGoodRun, olderItemsAfter, pageProblem, putAside,
+  CollectorAccountTakenError, collectorStopOf, CollectorStoppedError, endOf, isGoodRun, newestAfter, olderItemsAfter, pageProblem, putAside,
   type AdditionOutcome, type AsideItem, type CollectorAccount, type CollectorAddition, type CollectorEnd, type CollectorPage, type CollectorRun, type CollectorRunResult, type CollectorSettings, type CollectorSource,
   type CollectorSourceSpec, type CollectorStatus, type CollectorStop, type CollectorStore, type DeletionProof, type OlderItems, type PageDeleted, type PageSaved, type SavedItem, type TextAdded,
 } from './saving.ts';
@@ -57,7 +57,7 @@ type RunOptions = Omit<SyncOpts, 'signal' | 'sourceId'>;
 type Work = (run: CollectorRun) => Promise<CollectorEnd | void>;
 interface SourceRow { id: string; incarnation: string; archived: boolean; config: Record<string, unknown> }
 interface Aside extends AsideItem { /** The write that failed on a managed brain. */ requestId?: string }
-interface State { version: 1; source_id: string; incarnation: string; aside: Aside[]; last_run: CollectorRunResult | null; last_good_at: number | null; older_items?: OlderItems | null }
+interface State { version: 1; source_id: string; incarnation: string; aside: Aside[]; last_run: CollectorRunResult | null; last_good_at: number | null; older_items?: OlderItems | null; newest_at?: number | null }
 interface OpenWrite { slug: string; writeId?: string; part?: string }
 interface Positions extends Record<string, unknown> { /** By part, each as JSON text. */ positions: Record<string, string> }
 
@@ -137,7 +137,7 @@ export class BrainCollectorStore implements CollectorStore {
 
   async status({ id }: CollectorSource): Promise<CollectorStatus> {
     const state = await readState(this.brain, await this.row(id));
-    return { lastGoodAt: state.last_good_at, lastRun: state.last_run, olderItems: state.older_items ?? null };
+    return { lastGoodAt: state.last_good_at, lastRun: state.last_run, olderItems: state.older_items ?? null, newestAt: state.newest_at ?? null };
   }
 
   async withAccount(source: CollectorSource, work: Work, opts: { signal?: AbortSignal } = {}): Promise<CollectorRunResult> {
@@ -237,8 +237,7 @@ class BrainRun {
     try {
       const end = await work(this.face());
       await this.last.catch(() => undefined);
-      result.more = end?.more ?? false;
-      if (end?.upToDate) result.upToDate = true;
+      Object.assign(result, endOf(end));
       result.stopped = end?.stopped ?? null;
     } catch (thrown) {
       await this.last.catch(() => undefined);
@@ -276,6 +275,7 @@ class BrainRun {
     const isGood = isGoodRun(result);
     if (isGood) this.state.last_good_at = result.finishedAt;
     this.state.older_items = olderItemsAfter(result, this.state.older_items);
+    this.state.newest_at = newestAfter(result, this.state.newest_at);
     await this.writeOut(isGood);
     if (result.stopped?.reason === 'rate_limited' && result.stopped.retryAt) await recordRateLimit(this.engine, this.row.id, result.stopped.retryAt);
     await (result.stopped ? afterStoppedConnectorRun : afterConnectorPublish)(this.ctx, this.options);
@@ -286,15 +286,16 @@ class BrainRun {
     const { id, incarnation } = this.row;
     this.state.aside = [...this.aside.values()];
     const positions: Positions = { positions: Object.fromEntries(this.positions) };
+    const newest = good && this.state.newest_at ? new Date(this.state.newest_at).toISOString() : undefined;
     await this.engine.transaction(async tx => {
       await this.fence(tx);
       await tx.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES($1,$2,$3::text::jsonb)
         ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys,updated_at=now()`, [COLLECTOR_STATE_OP, connectorStateKey(id, incarnation), JSON.stringify([this.state])]);
       if (this.managed) return;
       await writeConnectorDbCursor(tx, this.cursorKey, positions);
-      if (good) await tx.executeRaw('UPDATE sources SET last_sync_at=now() WHERE id=$1 AND incarnation=$2::uuid', [id, incarnation]);
+      if (good) await tx.executeRaw('UPDATE sources SET last_sync_at=now(),newest_content_at=COALESCE($3::timestamptz,newest_content_at) WHERE id=$1 AND incarnation=$2::uuid', [id, incarnation, newest ?? null]);
     });
-    await this.managed?.saveState(positions, good);
+    await this.managed?.saveState(positions, good, newest);
     this.changed = false;
     this.writtenOut = Date.now();
   }
