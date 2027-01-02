@@ -517,7 +517,7 @@ export function mountAdminConnections(
         },
         supported_providers: {
           vault: ['google', 'openai', 'anthropic', 'gemini', 'voyage', 'exa', 'github'],
-          connector: ['chatgpt', 'claude', 'fireflies', 'slack', 'imessage'],
+          connector: ['chatgpt', 'claude', 'perplexity', 'fireflies', 'slack', 'imessage'],
           oauth: ['google'],
         },
       },

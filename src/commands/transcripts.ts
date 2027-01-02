@@ -72,6 +72,7 @@ const FORMATS: readonly TranscriptFormat[] = [
   'gemini-cli',
   'chatgpt',
   'claude-export',
+  'perplexity',
 ];
 
 interface IngestCliOpts {
@@ -237,7 +238,7 @@ skip). Embedding is OFF by default; run the embed backfill later or opt in.
   --include-guardian Also import Codex guardian_review approval rollouts
                     (skipped by default; or set transcripts.codex.include_guardian true)
   --format F        claude-code | codex | openclaw | hermes | grok |
-                    gemini-cli | chatgpt | claude-export (auto-detected when omitted)
+                    gemini-cli | chatgpt | claude-export | perplexity (auto-detected when omitted)
   --provider SLUG   Label the origin of a converted transcript, without
                     changing its format (e.g. muse-example; up to 40
                     lowercase letters or digits with single hyphens)

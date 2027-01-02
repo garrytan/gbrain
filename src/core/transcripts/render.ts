@@ -569,6 +569,8 @@ export function renderSessionParts(
         harness: opts.provider ?? meta.harness,
         ...(opts.provider !== undefined ? { format: meta.harness } : {}),
         session_id: meta.sessionId,
+        ...(typeof meta.raw?.space === 'string' ? { space: meta.raw.space } : {}),
+        ...(meta.harness === 'perplexity' && typeof meta.raw?.url === 'string' ? { url: meta.raw.url } : {}),
         version: TRANSCRIPT_IMPORT_VERSION,
         part,
         ...(single ? { of: 1 } : { part_bytes: partTargetBytes }),

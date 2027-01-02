@@ -224,7 +224,7 @@ then re-run the audit.
 **Say to your agent:** *"Check my imported transcripts for passwords"* (your agent runs the audit, lists the pages by slug and asks before changing any).
 
 Or connect the account and skip the manual export entirely. `gbrain connectors`
-syncs your ChatGPT and Claude conversation history live, using your own browser
+syncs your ChatGPT, Claude and Perplexity conversation history live, using your own browser
 session cookie — incrementally (a durable per-provider watermark, plus a
 trailing-window gap-heal), through the same redaction + idempotency pipeline, and
 optionally on a schedule. Credentials stay on your machine (`~/.gbrain/connectors/*.json`, or encrypted once you set that up,

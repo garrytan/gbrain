@@ -1,5 +1,5 @@
 /** Names the server keeps for sign-ins of their own, so nothing typed on the Credentials page can take one. */
-const TAKEN = new Set(['google', 'chatgpt', 'claude', 'fireflies', 'slack', 'imessage']);
+const TAKEN = new Set(['google', 'chatgpt', 'claude', 'perplexity', 'fireflies', 'slack', 'imessage']);
 
 /**
  * True for a key saved with `gbrain creds set` under one of those names. The server reads its id as the sign-in's, so

@@ -17,7 +17,7 @@ import { directiveBlock } from '../../core/agent-markers.ts';
 import { isHumanStdout, isInteractive } from '../../core/interaction.ts';
 import { readStdinPayload } from '../../core/stdin-read.ts';
 import { ConnectorClient, probeFailure } from '../../core/connectors/client.ts';
-import { commitConnectorCredentialAsync, deleteCredentialAsync, loadCredential, signInPath } from '../../core/connectors/credentials.ts';
+import { commitConnectorCredentialAsync, deleteCredentialAsync, loadCredential, requireEncryption, signInPath } from '../../core/connectors/credentials.ts';
 import { getConnectorProvider, isConnectorProviderName } from '../../core/connectors/registry.ts';
 import { connectorRef, connectorRefArgs, formerSource } from '../../core/connectors/config-keys.ts';
 import { accountFlagValue, accountGivenTwice, takeAccountFlag } from './account-flag.ts';
@@ -141,7 +141,7 @@ async function printFirstRun(engine: BrainEngine, provider: ConnectorProviderNam
       'Next steps:',
       `  gbrain connectors sync ${named} --dry-run     # preview how many conversations`,
       `  gbrain connectors sync ${named}${named === provider ? '' : ' --source <id>'} --limit 5      # import a small sample first`,
-      `  gbrain conversation-parser scan conversations/${provider === 'chatgpt' ? 'chatgpt' : 'claude'}/<slug>  # validate one page`,
+      `  gbrain conversation-parser scan conversations/${provider}/<slug>  # validate one page`,
       `  gbrain connectors sync ${named}                # import everything`,
       '',
       ...(named === provider ? [] : [
@@ -162,11 +162,12 @@ export async function runConnectorAuth(engine: BrainEngine, args: string[]): Pro
     return;
   }
   if (!isConnectorProviderName(provider)) {
-    console.error(`Usage: gbrain connectors auth <chatgpt|claude> [--account NAME] [--cookie -|--token V] [--try-oauth] [--force], or gbrain connectors auth <fireflies|slack> [--account NAME] --token -`);
+    console.error(`Usage: gbrain connectors auth <chatgpt|claude|perplexity> [--account NAME] [--cookie -|--token V] [--try-oauth] [--force], or gbrain connectors auth <fireflies|slack> [--account NAME] --token -`);
     setCliExitVerdict(1);
     return;
   }
   const prov = getConnectorProvider(provider)!;
+  await requireEncryption(provider);
 
   const interactive = isInteractive();
   // --try-oauth (chatgpt only, best-effort/forward-compat). The loopback flow
@@ -275,7 +276,7 @@ export async function runConnectorLogout(argv: string[]): Promise<void> {
   const { rest: args, account } = takeAccountFlag(argv);
   const provider = args.find((a) => !a.startsWith('-')) ?? '';
   if (!isConnectorProviderName(provider) && !isTokenProviderName(provider)) {
-    console.error('Usage: gbrain connectors logout <chatgpt|claude|fireflies|slack> [--account NAME]');
+    console.error('Usage: gbrain connectors logout <chatgpt|claude|perplexity|fireflies|slack> [--account NAME]');
     setCliExitVerdict(1);
     return;
   }

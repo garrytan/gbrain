@@ -88,7 +88,7 @@ function parseFlags(args: string[]): { provider: string; providerIndex: number; 
   return { provider, providerIndex, flags };
 }
 
-const SYNC_USAGE = 'gbrain connectors sync <chatgpt|claude> [--account NAME]|--all [--full] [--dry-run] [--limit N] [--window-days N] [--max-requests N] [--deadline 30m] [--source id] [--same ID,ID] [--as-new ID,ID] [--embed] [--background] [--json]';
+const SYNC_USAGE = 'gbrain connectors sync <chatgpt|claude|perplexity> [--account NAME]|--all [--full] [--dry-run] [--limit N] [--window-days N] [--max-requests N] [--deadline 30m] [--source id] [--same ID,ID] [--as-new ID,ID] [--embed] [--background] [--json]';
 
 /** Agent contract v1: usage errors are `invalid_params` (exit 2, one `--json` envelope) naming the usage and the fix. */
 function syncUsageError(message: string, fix: { argv: string[]; inputs: Array<{ name: string; how: string }> }) {

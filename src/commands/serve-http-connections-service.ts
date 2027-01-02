@@ -136,7 +136,7 @@ export {
 
 const PROVIDER_NAMES: ReadonlyArray<readonly [string, string]> = [
   ...ALL_SAVED_KEY_PROVIDERS.map((p) => [p.provider, p.name] as const),
-  ['google', 'Google'], ['slack', 'Slack'], ['fireflies', 'Fireflies'], ['chatgpt', 'ChatGPT'], ['claude', 'Claude'], ['imessage', 'iMessage'],
+  ['google', 'Google'], ['slack', 'Slack'], ['fireflies', 'Fireflies'], ['chatgpt', 'ChatGPT'], ['claude', 'Claude'], ['perplexity', 'Perplexity'], ['imessage', 'iMessage'],
 ];
 
 /** The names under which a connector's sign-ins are saved. */

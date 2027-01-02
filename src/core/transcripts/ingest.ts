@@ -414,7 +414,7 @@ export async function runTranscriptsIngest(
         const partId = transcriptPartId(session.meta, 1, opts.provider);
         const purgedSlug = opts.dryRun ? null : await purgedPageOfChat(engine, opts.sourceId ?? 'default', partId);
         const purged = purgedSlug ? { slug: purgedSlug, source_id: opts.sourceId ?? 'default' }
-          : opts.dryRun || opts.provider || !hasOlderExports(session.meta.harness) ? null : await purgedCopyOfChat(engine, opts.sourceId ?? 'default', partId, session.meta.sessionId);
+          : opts.dryRun || opts.provider || !hasOlderExports(session.meta.harness) ? null : await purgedCopyOfChat(engine, opts.sourceId ?? 'default', partId, session.meta);
         if (purged) {
           Object.assign(outcome, { skipped: 'purged', code: 'purged_content', purgedSlug: purged.slug, ...(purged.source_id === (opts.sourceId ?? 'default') ? {} : { purgedSource: purged.source_id }) });
           result.sessionsSkippedPurged = (result.sessionsSkippedPurged ?? 0) + 1;

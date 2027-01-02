@@ -16,7 +16,7 @@ import { getConnectorProvider } from './registry.ts';
 import { isTokenProviderName, type ConnectorCredential, type CredentialProviderName } from './types.ts';
 
 const TRY_MS = 15_000;
-const NAMES: Record<CredentialProviderName, string> = { chatgpt: 'ChatGPT', claude: 'Claude', fireflies: 'Fireflies', slack: 'Slack', imessage: 'iMessage' };
+const NAMES: Record<CredentialProviderName, string> = { chatgpt: 'ChatGPT', claude: 'Claude', perplexity: 'Perplexity', fireflies: 'Fireflies', slack: 'Slack', imessage: 'iMessage' };
 
 /** What the owner should know about a readable copy, in one or two sentences. */
 export function readableNote({ provider, files, why }: ReadableSignIn): string {

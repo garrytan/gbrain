@@ -17,14 +17,14 @@ import { bodyLines } from '../page-body/segment-lines.ts';
 import { folderRestrictedSql, privateSnapshotFilterFragment } from '../search/private-visibility.ts';
 import { inlineRegions } from '../page-body/tail-digest.ts';
 import { heldMessages, heldTurns, holdsBeginning, holdsSomeBeginning, pageWords, type ComparableMessage } from './same-conversation.ts';
-import { CHAT_ID, CHAT_ID_IN_TEXT, chatIdsIn, partNames, partOf, uuidOf } from './chat-id.ts';
+import { CHAT_ID, CHAT_ID_IN_TEXT, chatIdsIn, foundChatId, idsOfChat, partNames, partOf } from './chat-id.ts';
 import { transcriptPartId, type RedactedSession } from './render.ts';
 import { pageTurns } from './saved-page.ts';
 import { joinParts, turnOf } from './saved-turns.ts';
 import type { ParsedSession, TranscriptFormat } from './types.ts';
 
 /** The formats whose chats other programs also export. */
-export const hasOlderExports = (harness: TranscriptFormat): boolean => harness === 'chatgpt' || harness === 'claude-export';
+export const hasOlderExports = (harness: TranscriptFormat): boolean => harness === 'chatgpt' || harness === 'claude-export' || harness === 'perplexity';
 
 /** Not saved until the owner decides: an older page may be the same chat. */
 export const MAYBE_SAME = 'maybe_same';
@@ -45,12 +45,19 @@ interface FoundPage extends PageRef { id: number; title: string; head: string; f
 export interface KnownConversations { named: Map<string, number[]>; linked: Map<string, number[]>; /** Chat ids per page. */ ids: Map<number, Set<string>>; /** Pages last written before this were not read for links. */ since?: string }
 
 interface IdRow { id: number; cid: string }
-const INLINE_LINKS = `SELECT DISTINCT p.id, lower(m[1]) AS cid FROM pages p, regexp_matches(COALESCE(p.compiled_truth, '') || ' ' || COALESCE(p.timeline, ''), '${CHAT_ID_IN_TEXT}', 'gi') m
+const INLINE_LINKS = `SELECT DISTINCT p.id, COALESCE(lower(m[1]), m[2]) AS cid FROM pages p, regexp_matches(COALESCE(p.compiled_truth, '') || ' ' || COALESCE(p.timeline, ''), '${CHAT_ID_IN_TEXT}', 'gi') m
   WHERE p.body_storage IS DISTINCT FROM 'segmented' AND ${LIVE_PAGE} AND`;
-const SEGMENT_LINKS = `SELECT DISTINCT b.page_id AS id, lower(m[1]) AS cid FROM page_body_manifest b JOIN page_segment_texts t ON t.source_id = b.source_id AND t.sha256 = b.sha256,
+const SEGMENT_LINKS = `SELECT DISTINCT b.page_id AS id, COALESCE(lower(m[1]), m[2]) AS cid FROM page_body_manifest b JOIN page_segment_texts t ON t.source_id = b.source_id AND t.sha256 = b.sha256,
     regexp_matches(convert_from(t.body, 'UTF8'), '${CHAT_ID_IN_TEXT}', 'gi') m
   WHERE b.page_id = ANY($1::bigint[]) AND b.staging_id IS NULL AND b.gen_to IS NULL`;
-const noteId = (known: KnownConversations, { id, cid }: IdRow) => known.ids.set(Number(id), (known.ids.get(Number(id)) ?? new Set()).add(cid));
+const noteId = (known: KnownConversations, { id, cid }: IdRow): string | null => {
+  const chat = foundChatId(cid);
+  if (chat) known.ids.set(Number(id), (known.ids.get(Number(id)) ?? new Set()).add(chat));
+  return chat;
+};
+
+/** The pages with one of these ids. */
+const pagesOf = (known: KnownConversations, ids: readonly string[]) => ({ named: ids.flatMap(id => known.named.get(id) ?? []), linked: ids.flatMap(id => known.linked.get(id) ?? []) });
 
 /** Also the links of pages that the scan passed over because of their age, which tell what other chats they are about. */
 async function readLinks(engine: BrainEngine, known: KnownConversations, pages: readonly FoundPage[]): Promise<void> {
@@ -63,17 +70,16 @@ export async function readKnownConversations(engine: BrainEngine, since?: string
   const known: KnownConversations = { named: new Map(), linked: new Map(), ids: new Map(), since };
   const add = (to: Map<string, number[]>, rows: readonly IdRow[]) => {
     for (const row of rows) {
-      const id = Number(row.id), held = to.get(row.cid);
-      if (!held) to.set(row.cid, [id]);
-      else if (!held.includes(id)) held.push(id);
-      noteId(known, row);
+      const id = Number(row.id), chat = noteId(known, row), held = chat && to.get(chat);
+      if (chat && !held) to.set(chat, [id]);
+      else if (held && !held.includes(id)) held.push(id);
     }
   };
   const [range] = await engine.executeRaw<{ low: number | null; high: number | null }>('SELECT min(id) AS low, max(id) AS high FROM pages');
   for (let from = Number(range?.low ?? 0), high = Number(range?.high ?? -1); from <= high; from += SCAN_PAGES) {
     const span = [from, from + SCAN_PAGES];
     add(known.named, await engine.executeRaw(
-      `SELECT DISTINCT p.id, lower(m[1]) AS cid FROM pages p, regexp_matches(p.slug || ' ' || COALESCE(p.frontmatter::text, ''), '${CHAT_ID}', 'gi') m
+      `SELECT DISTINCT p.id, COALESCE(lower(m[1]), m[2]) AS cid FROM pages p, regexp_matches(p.slug || ' ' || COALESCE(p.frontmatter::text, ''), '${CHAT_ID}', 'gi') m
         WHERE p.id >= $1 AND p.id < $2 AND ${LIVE_PAGE}`, span));
     add(known.linked, await engine.executeRaw(`${INLINE_LINKS} p.id >= $1 AND p.id < $2 AND ($3::timestamptz IS NULL OR p.updated_at >= $3::timestamptz)`, [...span, since ?? null]));
   }
@@ -112,11 +118,12 @@ const sameTitle = (page: FoundPage, title: string | undefined) => !!titleKey(tit
 
 export type PreviewState = 'new' | 'already_there' | 'continued' | 'unsure';
 export interface PreviewedConversation { state: PreviewState; page?: PageRef }
-export interface ListedConversation { id: string; title?: string; updatedAt: string; createdAt?: string }
+export interface ListedConversation { id: string; /** What else the provider calls it. */ otherIds?: readonly string[]; title?: string; updatedAt: string; createdAt?: string }
 
 /** What the brain seems to have of listed chats, before any of them is fetched. Only a chat's text tells whether a page holds all of it. */
 export async function previewConversations(engine: BrainEngine, known: KnownConversations, harness: TranscriptFormat, sourceId: string, listed: readonly ListedConversation[]): Promise<Map<string, PreviewedConversation>> {
-  const hits = new Map(listed.map(c => { const id = uuidOf(c.id); return [c.id, { named: id ? known.named.get(id) ?? [] : [], linked: id ? known.linked.get(id) ?? [] : [] }]; }));
+  const idsOf = ({ id, otherIds }: ListedConversation) => idsOfChat({ sessionId: id, otherIds });
+  const hits = new Map(listed.map(c => [c.id, pagesOf(known, idsOf(c))]));
   const pages = new Map((await pagesById(engine, [...hits.values()].flatMap(h => [...h.named, ...h.linked]))).map(p => [p.id, p]));
   const titles = [...new Set(listed.map(c => titleKey(c.title)).filter(Boolean))];
   const titled = titles.length ? await pagesWhere(engine, 'lower(btrim(p.title)) = ANY($1::text[])', [titles]) : [];
@@ -126,18 +133,18 @@ export async function previewConversations(engine: BrainEngine, known: KnownConv
     const own = named.find(p => p.source_id === sourceId && isOwn(p, harness, c.id));
     if (own) return [c.id, { state: 'continued', page: own }];
     // A page with links to several chats is a list of them.
-    const page = named[0] ?? at(hit.linked).find(p => sameTitle(p, c.title) || known.ids.get(p.id)!.size === 1 && validTime(c.createdAt) && statesDay(p, c.createdAt, true));
+    const page = named[0] ?? at(hit.linked).find(p => sameTitle(p, c.title) || [...known.ids.get(p.id)!].every(id => idsOf(c).includes(id)) && validTime(c.createdAt) && statesDay(p, c.createdAt, true));
     if (page) {
       return [c.id, { state: (named.length ? named : [page]).every(p => c.updatedAt > p.updatedAt) ? 'continued' : 'already_there', page }];
     }
-    const alike = validTime(c.createdAt) ? titled.find(p => !p.own && !carriesOther(known, p, uuidOf(c.id)) && sameTitle(p, c.title) && statesDay(p, c.createdAt!)) : undefined;
+    const alike = validTime(c.createdAt) ? titled.find(p => !p.own && !carriesOther(known, p, idsOf(c)) && sameTitle(p, c.title) && statesDay(p, c.createdAt!)) : undefined;
     return [c.id, alike ? { state: 'unsure', page: alike } : { state: 'new' }];
   }));
 }
 
 /** The page names another chat than this one, and this one doesn't mention it. */
-const carriesOther = (known: KnownConversations, page: FoundPage, id: string | null, mentioned: ReadonlySet<string> = new Set()): boolean =>
-  [...known.ids.get(page.id) ?? []].some(other => other !== id && !mentioned.has(other));
+const carriesOther = (known: KnownConversations, page: FoundPage, ids: readonly string[], mentioned: ReadonlySet<string> = new Set()): boolean =>
+  [...known.ids.get(page.id) ?? []].some(other => !ids.includes(other) && !mentioned.has(other));
 
 async function pageText(engine: BrainEngine, page: FoundPage): Promise<string> {
   if (!page.segmented) { const { truth, timeline } = await inlineRegions(engine, page.id); return timeline ? `${truth}\n---\n${timeline}` : truth; }
@@ -148,13 +155,13 @@ async function pageText(engine: BrainEngine, page: FoundPage): Promise<string> {
 
 const PART_NUMBERS = 30;
 /** The page with the other parts of it, in their order. One that carries another chat's id is none. */
-async function withParts(engine: BrainEngine, known: KnownConversations, page: FoundPage, id: string | null, mentioned: ReadonlySet<string>): Promise<FoundPage[]> {
+async function withParts(engine: BrainEngine, known: KnownConversations, page: FoundPage, ids: readonly string[], mentioned: ReadonlySet<string>): Promise<FoundPage[]> {
   const { base } = partOf(page.slug), found = new Map([[page.slug, page]]);
   for (let from = 1, more = true; more; from += PART_NUMBERS) {
     const names = Array.from({ length: PART_NUMBERS }, (_, i) => partNames(base, from + i)).flat();
     const parts = await pagesWhere(engine, 'p.source_id = $1 AND p.slug = ANY($2::text[])', [page.source_id, from === 1 ? [base, ...names] : names]);
     await readLinks(engine, known, parts);
-    for (const part of parts) if (!carriesOther(known, part, id, mentioned)) found.set(part.slug, part);
+    for (const part of parts) if (!carriesOther(known, part, ids, mentioned)) found.set(part.slug, part);
     more = parts.some(part => partOf(part.slug).number >= from);
   }
   return [...found.values()].sort((a, b) => partOf(a.slug).number - partOf(b.slug).number || (a.slug < b.slug ? -1 : 1));
@@ -170,9 +177,12 @@ async function compare(engine: BrainEngine, pages: readonly FoundPage[], message
     const shown = messages.map(m => ({ ...m, texts: m.texts.map(text => turnOf({ role: m.role, timestamp: '', text }, text).text) }));
     return { held: heldTurns(joinParts(bodies.map(body => pageTurns(body.split('\n')).turns)), shown), pages: read, others: false };
   }
-  const words = pageWords(bodies), { spans, others } = heldMessages(words, messages);
+  const words = pageWords(bodies), said = messages.filter(m => !m.sources), { spans, others } = heldMessages(words, said);
   const holding = read.filter((_, i) => spans.some(span => span && span.end > words.starts[i]! && span.start < (words.starts[i + 1] ?? words.lines.length)));
-  return { held: spans.map(Boolean), pages: holding, others };
+  // The sources of an answer are there when the page has each of their links, in whatever form.
+  const held: boolean[] = [];
+  for (const { sources } of messages) held.push(sources ? held.at(-1) === true && sources.every(link => bodies.some(body => body.includes(link))) : spans.shift() != null);
+  return { held, pages: holding, others };
 }
 
 /**
@@ -203,9 +213,9 @@ const snippet = (text: string) => text.split(/[\n*_`\[\]<>#|\\]/).map(s => s.tri
 /** What the brain's other pages hold of the chat; null when it has none of it. gbrain's own page of the chat in `sourceId` doesn't count. */
 export async function findConversation(engine: BrainEngine, known: KnownConversations, sourceId: string, session: ParsedSession, redacted: RedactedSession): Promise<KnownConversation | null> {
   const sent = session.messages, saved = redacted.session.messages;
-  const messages: ComparableMessage[] = saved.map((m, i) => ({ role: m.role, texts: saved.length === sent.length ? [m.text, sent[i]!.text] : [m.text] }));
+  const messages: ComparableMessage[] = saved.map((m, i) => ({ role: m.role, texts: saved.length === sent.length ? [m.text, sent[i]!.text] : [m.text], ...(m.sources ? { sources: m.sources } : {}) }));
   if (!messages.length) return null;
-  const id = uuidOf(session.meta.sessionId), ref = ({ slug, source_id }: PageRef) => ({ slug, source_id });
+  const ids = idsOfChat(session.meta), byId = pagesOf(known, ids), ref = ({ slug, source_id }: PageRef) => ({ slug, source_id });
   const mentioned = new Set(sent.flatMap(m => chatIdsIn(m.text)));
   const its = (page: FoundPage) => isOwn(page, session.meta.harness, session.meta.sessionId);
   const near = (pages: FoundPage[]) => pages.filter(page => page.source_id !== sourceId || !its(page)).sort((a, b) => Number(b.source_id === sourceId) - Number(a.source_id === sourceId));
@@ -220,19 +230,19 @@ export async function findConversation(engine: BrainEngine, known: KnownConversa
   };
   const holds = (compared: Compared) => holdsChat(compared, messages);
 
-  const named = near(await pagesById(engine, id ? known.named.get(id) ?? [] : []));
+  const named = near(await pagesById(engine, byId.named));
   for (const page of named) {
     if (seen.has(page.id)) continue;
-    const parts = near(await withParts(engine, known, page, id, mentioned));
+    const parts = near(await withParts(engine, known, page, ids, mentioned));
     about.push(...parts);
     await look(parts, compared => holdsChat(compared, messages, true));
   }
   // A page of it that begins later, as another program names the parts of a chat in some other way.
   if (sure.length) sure.push(...looked.filter(({ held }) => held.includes(true)));
   if (!sure.length && named.length) maybe = ref(named[0]!);
-  for (const page of near(await pagesById(engine, id ? known.linked.get(id) ?? [] : []))) {
+  for (const page of near(await pagesById(engine, byId.linked))) {
     if (seen.has(page.id)) continue;
-    const parts = near(await withParts(engine, known, page, id, mentioned));
+    const parts = near(await withParts(engine, known, page, ids, mentioned));
     const { held } = await look(parts, holds), count = held.filter(Boolean).length;
     if (count) about.push(...parts);
     if (count >= 2 && count * 2 >= held.lastIndexOf(true) + 1) maybe ??= ref(page);
@@ -246,9 +256,9 @@ export async function findConversation(engine: BrainEngine, known: KnownConversa
     await readLinks(engine, known, alike);
     for (const page of alike) {
       if (seen.has(page.id)) continue;
-      const titled = sameTitle(page, title), other = carriesOther(known, page, id, mentioned);
+      const titled = sameTitle(page, title), other = carriesOther(known, page, ids, mentioned);
       // Two chats can begin with the same title and question, so the page may hold no turn of another one.
-      const parts = near(await withParts(engine, known, page, id, mentioned)), compared = await look(parts, one => holds(one) && !one.others && titled && !other && statesDay(page, start, true));
+      const parts = near(await withParts(engine, known, page, ids, mentioned)), compared = await look(parts, one => holds(one) && !one.others && titled && !other && statesDay(page, start, true));
       if (sure.includes(compared)) about.push(...parts);
       if (!other && (holds(compared) ? titled || statesDay(page, start) : titled && statesDay(page, start))) maybe ??= ref(page);
     }

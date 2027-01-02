@@ -96,7 +96,7 @@ export async function ownerCardNames(engine: BrainEngine, sourceId: string, iden
 }
 
 const GENERIC_OWNER_SELF_REFS = new Set(['user', 'owner', 'self', 'me', 'the user', 'the owner']);
-const ASSISTANT_SPEAKER_LABELS = new Set(['assistant', 'ai', 'system', 'claude', 'codex', 'chatgpt', 'gemini', 'model', 'bot', OTHER_AGENT_SPEAKER.toLowerCase()]);
+const ASSISTANT_SPEAKER_LABELS = new Set(['assistant', 'ai', 'system', 'claude', 'codex', 'chatgpt', 'perplexity', 'gemini', 'model', 'bot', OTHER_AGENT_SPEAKER.toLowerCase()]);
 
 /** True when a speaker label is a known 1-on-1 AI assistant display label (only admitted on session_user/export_user pages). */
 export function isAssistantSpeakerLabel(speaker: string): boolean {

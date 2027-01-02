@@ -21,7 +21,7 @@ function printHelp(): void {
     [
       'gbrain connectors — sync your own AI-assistant chat history into the brain',
       '',
-      'Live sync of ChatGPT + Claude conversation history using your own session',
+      'Live sync of ChatGPT, Claude and Perplexity conversations using your own session',
       'credential. Cookie paste-in is the primary lane. (For the manual export-file',
       'lane, see the conversation-archive skill / `gbrain transcripts ingest`.)',
       '',

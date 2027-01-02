@@ -18,7 +18,7 @@ import { connectorProviderNames } from './registry.ts';
 import { runConnectorSync, type ConnectorSyncDeps, type ConnectorSyncOpts, type ConnectorSyncResult } from './sync.ts';
 import type { ConnectorProviderName } from './types.ts';
 
-export const SERVICE_NAME: Record<ConnectorProviderName, string> = { chatgpt: 'ChatGPT', claude: 'Claude' };
+export const SERVICE_NAME: Record<ConnectorProviderName, string> = { chatgpt: 'ChatGPT', claude: 'Claude', perplexity: 'Perplexity' };
 export const connectorSyncLockId = (ref: ConnectorRef): string => `gbrain-connector-sync:${ref}`;
 
 export const RUN_KINDS = ['preview', 'sample', 'all', 'daily'] as const;

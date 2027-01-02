@@ -25,7 +25,7 @@ import { runConnectorSync } from '../../connectors/sync.ts';
 import type { ConnectorSyncDeps, ConnectorSyncOpts } from '../../connectors/sync.ts';
 import { connectorSyncLockId, startRun } from '../../connectors/recorded-run.ts';
 import { backgroundContext } from '../../persistence/background-context.ts';
-import { isConnectorProviderName } from '../../connectors/registry.ts';
+import { connectorProviderNames, isConnectorProviderName } from '../../connectors/registry.ts';
 import { savedSignIn, signInAccount } from '../../connectors/credentials.ts';
 import { autoSyncKey, chosenSource, connectorRef, isTruthy } from '../../connectors/config-keys.ts';
 import type { ConnectorProviderName } from '../../connectors/types.ts';
@@ -59,7 +59,7 @@ const ids = (v: unknown): string[] | undefined => (Array.isArray(v) ? v.filter((
 function parseParams(data: Record<string, unknown>): ConnectorSyncJobParams {
   const provider = typeof data.provider === 'string' ? data.provider : '';
   if (!isConnectorProviderName(provider)) {
-    throw new Error(`connector-sync: invalid provider '${String(data.provider)}' (expected chatgpt|claude)`);
+    throw new Error(`connector-sync: invalid provider '${String(data.provider)}' (expected ${connectorProviderNames().join('|')})`);
   }
   const sourceId = typeof data.sourceId === 'string' && data.sourceId ? data.sourceId : 'default';
   return {
