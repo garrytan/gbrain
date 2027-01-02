@@ -1,6 +1,6 @@
 /**
  * What a full backup says about the files gbrain keeps beside its database: the brain's own schema packs travel with it, the
- * key of the secret store does not and is named.
+ * key of the secret store and the chat apps' messages do not and are named.
  *
  * The packs are in the archive's inventory, not among its files, so an older gbrain still restores the archive.
  */
@@ -66,4 +66,11 @@ export async function secretStoreLeftOut(engine: Pick<BrainEngine, 'executeRaw'>
     ...keys.map(k => `The secret store key ${k.key_id} is not included. This backup holds ${k.entries} redacted original(s) that only this key opens. Keep a copy of it apart from the backup with gbrain secrets key export --out FILE --passphrase-stdin, and after a restore run gbrain secrets key import FILE --passphrase-stdin.`),
     ...(waiting ? [`${waiting} redacted original(s) are not included, because they still wait in .gbrain/secret-store/spool. The next maintenance pass moves them into the database. Make another backup after it.`] : []),
   ];
+}
+
+/** Messages of chat apps that are on no page yet, and what tells them from saved ones, are in a file of each app on this machine. */
+export function chatMessagesLeftOut(home: string): string[] {
+  const dir = join(home, 'messages');
+  const files = existsSync(dir) ? readdirSync(dir).filter(name => existsSync(join(dir, name, 'queue.sqlite'))).sort().map(name => `.gbrain/messages/${name}/queue.sqlite`) : [];
+  return files.map(file => `${file} is not included. Messages that are on no page yet, such as those of groups you haven't written in, are only there. Keep a copy from the same moment with this backup: sqlite3 ${file} ".backup COPY". After a restore, stop gbrain and bring it back before it starts: sqlite3 ${file} ".restore COPY".`);
 }
