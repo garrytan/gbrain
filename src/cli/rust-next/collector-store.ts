@@ -475,10 +475,10 @@ class RustRun {
     for (const item of [...this.items.all.values()].filter(({ made }) => made.some(({ save }) => save === requestId))) this.items.set({ ...item, made: item.made.filter(({ save }) => save !== requestId) });
     await this.ofWrite('cancel_write_request', requestId);
   }
-  /** Whether a save isn't in Git, though it is meant to be. */
+  /** Whether a text isn't known to be in Git, though it is meant to be. */
   private async isWaiting(requestId?: string): Promise<boolean> {
-    const git = requestId && (await this.savedAs(requestId))?.persistence?.git_state;
-    return !!git && ['queued', 'superseded', 'conflict', 'undone'].includes(git);
+    const saved = requestId ? await this.savedAs(requestId) : null;
+    return !saved || ['queued', 'superseded', 'conflict', 'undone'].includes(saved.persistence?.git_state ?? '');
   }
   /** Whether Git kept it out. Null: it never arrived here. */
   private async isHeld(requestId: string): Promise<boolean | null> {

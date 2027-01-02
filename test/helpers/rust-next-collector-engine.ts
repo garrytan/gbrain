@@ -8,7 +8,7 @@
  * 3. Needs the built program: GBRAIN_TEST_RUST_NEXT_BIN is its absolute path. The Rust Next Engine workflow sets it.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ask, rustNextConfig } from '../../src/cli/rust-next/client.ts';
@@ -496,8 +496,13 @@ describe.skipIf(!PROGRAM)('collectors on the rust-next engine', () => {
     await price(30);
     await until(() => Bun.spawnSync(['git', 'show', 'HEAD:posts/1.md'], { cwd: folder }).stdout.toString().includes('Price 30.'));
     writeFileSync(file, readFileSync(file, 'utf8').replace('Price 30.', 'Price 30.\n\nI bought two.'));
+    const items = join(dir, 'collectors', `${source.id}.items`), last = () => JSON.parse(readFileSync(items, 'utf8').trim().split('\n').at(-1)!);
     const updates = [29, 28, 27, 26, 25, 24, 23];
-    for (const n of updates) await price(n);
+    for (const n of updates) {
+      await price(n);
+      // A run that broke off before the brain got its text.
+      if (n === 26) appendFileSync(items, `${JSON.stringify({ ...last(), made: [...last().made, { ...last().made.at(-1), text: 'never', save: crypto.randomUUID() }] })}\n`);
+    }
     expect(Bun.spawnSync(['git', '-c', 'user.name=p', '-c', 'user.email=p@example.com', 'commit', '-qam', 'mine'], { cwd: folder }).exitCode).toBe(0);
     await until(async () => (await conflicts()).length === updates.length);
     expect(await conflicts()).toHaveLength(updates.length);

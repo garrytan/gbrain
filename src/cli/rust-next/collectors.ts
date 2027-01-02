@@ -23,7 +23,8 @@ const at = (ms: number) => new Date(ms).toISOString().slice(0, 16).replace('T', 
 
 /** `gbrain connectors auth`, `status` and `logout` for a service that a collector reads. Its key is kept beside the brain, so none of them opens it. False: it's about something this engine doesn't have. */
 export async function runRustNextSignIn(args: string[]): Promise<boolean> {
-  if (!['auth', 'status', 'logout'].includes(args[0]!) || !takeAccountFlag(args).rest.some(arg => isTokenProviderName(arg) && Object.hasOwn(COLLECTORS, arg))) return false;
+  const service = takeAccountFlag(args).rest.slice(1).find(arg => !arg.startsWith('-'));
+  if (!['auth', 'status', 'logout'].includes(args[0]!) || !service || !isTokenProviderName(service) || !Object.hasOwn(COLLECTORS, service)) return false;
   await (await import('../../commands/connectors/index.ts')).runConnectors(null as never, args);
   return true;
 }
