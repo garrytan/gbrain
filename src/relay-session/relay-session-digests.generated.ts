@@ -15,7 +15,7 @@ export const RELAY_V2_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["src/core/creds/errors.ts", "c148ea02f705bacae3b90ab46581ab9f42e339b52920ab651ed595d9e0cc1a35"],
   ["src/core/creds/vault-seal.ts", "1b99adb15cf625dbc429b335f46931e52e7b8014e8eeeef29f726e8583cd8ea9"],
   ["src/core/custody/key-file.ts", "dcab28184538541f0bdf1de9979c9cf168b07cc03a7ac9e7f47e4ef378febe12"],
-  ["src/core/env-trust.ts", "1b192eca225d798eda4d77da599f104ca6924fd52324b9b9789208d70772c86c"],
+  ["src/core/env-trust.ts", "7238dd3095c80068d9ee1b9d92ac9ab8edff4cdc3234647f880a1b752b0d74ae"],
   ["src/core/fs-durable.ts", "3cf97c7e94c85053a3430345be0976219b30a4b52e63bc89a0d8b4e97e763c9d"],
   ["src/core/net-guard.ts", "fd1f850eff26b149add042910f7137f98e9db86110ed48b618fe386c4efd0aad"],
   ["src/core/page-size-policy.ts", "bdf1e24beb1429fbd4f65a4dfa87a87e434ae587068a5f987e3f656239065068"],
