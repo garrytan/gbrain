@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -17,7 +17,8 @@ const REPO = join(import.meta.dir, '../..');
 const text = readFileSync(join(REPO, '.github/workflows/harness-check.yml'), 'utf8');
 const wf = load(text) as Workflow;
 const steps = wf.jobs.keyless.steps;
-const fetchAndBuild = steps.find(s => /build-gbrain-image\.sh/.test(s.run ?? ''))!;
+const early = steps.find(s => s.id === 'early')!;
+const build = steps.find(s => /build-gbrain-image\.sh/.test(s.run ?? ''))!;
 
 describe('harness-check workflow invariants', () => {
   test('never sets workflow-level paths/paths-ignore on required keyless check, grants pull-requests: read, and gates all heavy steps on gate + scope', () => {
@@ -29,10 +30,12 @@ describe('harness-check workflow invariants', () => {
     const gateIdx = steps.findIndex(s => s.id === 'gate');
     const scopeIdx = steps.findIndex(s => s.id === 'scope');
     expect(gateIdx).toBe(0);
-    expect(scopeIdx).toBe(1);
+    expect(steps[1]!.id).toBe('early');
+    expect(scopeIdx).toBe(2);
     expect(steps[0]!.run).toContain('if [ "$HEAD_REPO" != "$REPO" ]');
     expect(steps[1]!.if).toBe("steps.gate.outputs.run == 'true'");
-    for (let i = 2; i < steps.length; i++) {
+    expect(steps[2]!.if).toBe("steps.gate.outputs.run == 'true'");
+    for (let i = 3; i < steps.length; i++) {
       const cond = steps[i]!.if ?? '';
       expect(cond.includes("steps.gate.outputs.run == 'true'"), steps[i]!.name ?? String(i)).toBe(true);
       expect(cond.includes("steps.scope.outputs.run == 'true'"), steps[i]!.name ?? String(i)).toBe(true);
@@ -42,7 +45,7 @@ describe('harness-check workflow invariants', () => {
   test('takes scripts/ci-bun-install.ts and every relative import it needs from the commit it checks', () => {
     const bunInstallSrc = readFileSync(join(REPO, 'scripts/ci-bun-install.ts'), 'utf8');
     const relImports = [...bunInstallSrc.matchAll(/from\s+['"]\.\/([^'"]+)['"]/g)].map(m => `scripts/${m[1]}`);
-    const taken = /checkout -q "\$GBRAIN_SHA" -- ([^;]+);/.exec(fetchAndBuild.run!)?.[1]?.split(' ').sort();
+    const taken = /checkout -q "\$GBRAIN_SHA" -- ([^;]+);/.exec(build.run!)?.[1]?.split(' ').sort();
     expect(taken).toEqual(['scripts/ci-bun-install.ts', ...relImports].sort());
     expect(steps.filter(s => s.uses?.startsWith('actions/checkout@'))).toHaveLength(0);
   });
@@ -53,16 +56,38 @@ describe('harness-check workflow invariants', () => {
   });
 
   test('every fetch, image and install that runs beside the others is waited for, so a failed one fails the job', () => {
-    const script = fetchAndBuild.run!;
-    expect(script).toStartWith('set -euo pipefail');
-    for (const job of ['gbrain', 'deps', 'fake']) {
-      expect(script, job).toContain(`& ${job}=$!`);
-      expect(script, job).toContain(`wait "$${job}"`);
+    for (const [step, jobs] of [[early, ['gbrain', 'images', 'fake']], [build, ['deps']]] as const) {
+      expect(step.run!).toStartWith('set -euo pipefail');
+      for (const job of jobs) expect(step.run!, job).toMatch(new RegExp(`& ${job}=[\\s\\S]*wait "?\\$${job}"?`));
     }
-    expect(script.match(/& \w+=/g)).toHaveLength(5);
-    expect(script.match(/& images=/g)).toHaveLength(2);
-    expect(script).toContain('wait $images');
-    expect(script.indexOf('wait "$gbrain"')).toBeLessThan(script.indexOf('scripts/build-gbrain-image.sh'));
+    expect(early.run!.match(/& \w+=/g)).toHaveLength(4);
+    expect(build.run!.match(/& \w+=/g)).toHaveLength(1);
+  });
+
+  test('the build step ends with the fetches that started before the scope was read: with their log, and red when one failed', () => {
+    for (const [broken, green] of [['', true], ['gbrain', false], ['harness-evals', false], ['fake', false], ['tools', false]] as const) {
+      const dir = mkdtempSync(join(tmpdir(), 'harness-early-'));
+      try {
+        mkdirSync(join(dir, 'bin'));
+        const stub = (name: string, body: string) => writeFileSync(join(dir, 'bin', name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
+        for (const name of ['sudo', 'sleep', 'bun']) stub(name, name === 'sleep' ? '[ "$1" = 15 ] || /bin/sleep "$1"' : 'exit 0');
+        stub('git', `case "$*" in
+          "init "*) mkdir -p "\${@: -1}/scripts"; echo 1 > "\${@: -1}/VERSION"; printf '#!/bin/bash\\necho built >> "$RUNNER_TEMP/built"\\n' > "\${@: -1}/scripts/build-gbrain-image.sh"; chmod +x "\${@: -1}/scripts/build-gbrain-image.sh" ;;
+          *"/${broken || 'none'} fetch"*) exit 1 ;;
+          *show*) echo "FROM some/base:1" ;;
+        esac`);
+        stub('docker', `case "$*" in *"${broken === 'fake' ? 'fake:dev' : broken === 'tools' ? '--target tools' : 'nothing'}"*) exit 1 ;; esac`);
+        const env = { PATH: `${join(dir, 'bin')}:${process.env.PATH}`, RUNNER_TEMP: dir, GBRAIN_SHA: 'a'.repeat(40), PIN: 'b'.repeat(40) };
+        const run = (script: string) => spawnSync('bash', ['-e', '-c', script], { cwd: dir, env, encoding: 'utf8', timeout: 20_000 });
+        expect(run(early.run!).status, broken).toBe(0);
+        const res = run(build.run!);
+        expect(res.stdout, broken).toContain(broken === 'gbrain' ? 'trying again' : broken === '' ? 'first image layers built' : '');
+        expect(res.status === 0, `${broken}: ${res.stdout}${res.stderr}`).toBe(green);
+        expect(existsSync(join(dir, 'built')), broken).toBe(green);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
   });
 
   test('pins HARNESS_EVALS_PIN to a post-keyword-keyless SHA and builds/checks matching -keyless image in order', () => {
@@ -165,7 +190,7 @@ describe('harness-check workflow invariants', () => {
       git('add', '.');
       git('commit', '-qm', 'x');
       git('fetch', '-q', '.', 'HEAD');
-      const baseOf = fetchAndBuild.run!.split('\n').find(l => l.startsWith('base_of()'))!;
+      const baseOf = early.run!.split('\n').find(l => l.startsWith('base_of()'))!;
       const res = spawnSync('bash', ['-ec', `he=.\n${baseOf}\nbase_of a/Dockerfile\nbase_of Dockerfile`], { cwd: dir, encoding: 'utf8' });
       expect(res.stdout.split('\n').slice(0, 2)).toEqual([`oven/bun:1.4.4-debian@sha256:${'a'.repeat(64)}`, 'debian:bookworm-slim']);
     } finally {

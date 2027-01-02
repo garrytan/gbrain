@@ -172,15 +172,14 @@ export function stepProblems(step: Step, a: Outcome, b: Outcome, port: number): 
   return problems;
 }
 
-/** One binary through every step, on a brain at `runDir` (wiped first, so both binaries see the same paths). */
+/** One binary through every step, on its own brain at `runDir`. The two run side by side, so each one's own folder reads `<brain>` in what it printed; any other path still has to match. */
 async function runAll(built: string, runDir: string, port: number, saveDir: string): Promise<Map<string, Outcome>> {
   mkdirSync(saveDir, { recursive: true });
-  rmSync(runDir, { recursive: true, force: true });
   const skill = join(runDir, '.claude', 'skills', 'deploy-widget');
   mkdirSync(skill, { recursive: true });
   writeFileSync(join(skill, 'SKILL.md'), '---\nname: deploy-widget\ndescription: Deploy the widget service to staging or production.\n---\nSteps.\n');
   mkdirSync(join(runDir, 'bin'));
-  const bin = join(runDir, 'bin', 'gbrain'); // one path for both builds, so printed paths match
+  const bin = join(runDir, 'bin', 'gbrain');
   copyFileSync(built, bin);
   chmodSync(bin, 0o755);
   const expand = (t: string) => t.replaceAll('@BIN@', bin).replaceAll('@HOME@', runDir);
@@ -194,7 +193,8 @@ async function runAll(built: string, runDir: string, port: number, saveDir: stri
     // Async spawn: the embeddings stub answers from this process's event loop.
     const s = { ...step, args: step.args.map(expand), stdin: step.stdin && expand(step.stdin) };
     const e = { ...env, ...step.env };
-    const o = step.mcp ? await runMcp(bin, s, runDir, e) : await runOne(bin, s, runDir, e);
+    const said = step.mcp ? await runMcp(bin, s, runDir, e) : await runOne(bin, s, runDir, e);
+    const o = { ...said, stdout: said.stdout.replaceAll(runDir, '<brain>'), stderr: said.stderr.replaceAll(runDir, '<brain>') };
     out.set(step.name, o);
     writeFileSync(join(saveDir, `${step.name}.stdout`), o.stdout);
     writeFileSync(join(saveDir, `${step.name}.stderr`), `${o.stderr}\n[exit ${o.status}]\n`);
@@ -254,13 +254,18 @@ async function main(): Promise<number> {
       if (!candidate.includes(f)) { console.error(`FAIL: the release compile line lacks ${f}`); return 1; }
     }
     const baseline = releaseCompileArgs(workflow, join(work, 'gbrain-plain'), commit).filter(a => !(BYTECODE_FLAGS as readonly string[]).includes(a));
-    for (const args of [baseline, candidate]) {
-      const r = spawnSync(process.execPath, args, { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-      if (r.status !== 0) { console.error(`FAIL: bun ${args.join(' ')}\n${r.stdout}${r.stderr}`); return 1; }
-    }
-    const runDir = join(work, 'brain');
-    const plain = await runAll(join(work, 'gbrain-plain'), runDir, stub.port, join(work, 'out-plain'));
-    const bytecode = await runAll(join(work, 'gbrain-bytecode'), runDir, stub.port, join(work, 'out-bytecode'));
+    const began = Date.now();
+    const both = await Promise.all(([['plain', baseline], ['bytecode', candidate]] as const).map(async ([build, args]) => {
+      const p = Bun.spawn([process.execPath, ...args], { cwd: ROOT, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
+      const [out, err, status] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+      if (status !== 0) { console.error(`FAIL: bun ${args.join(' ')}\n${out}${err}`); return null; }
+      const built = Date.now();
+      const outcomes = await runAll(join(work, `gbrain-${build}`), join(work, build === 'plain' ? 'brain-a' : 'brain-b'), stub.port, join(work, `out-${build}`));
+      console.log(`${build}: built in ${Math.round((built - began) / 1000)} s, ${STEPS.length} commands in ${Math.round((Date.now() - built) / 1000)} s`);
+      return outcomes;
+    }));
+    const [plain, bytecode] = both;
+    if (!plain || !bytecode) return 1;
     let failed = 0;
     for (const step of STEPS) {
       const a = plain.get(step.name)!, b = bytecode.get(step.name)!;

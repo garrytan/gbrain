@@ -65,6 +65,45 @@ jobs:
             exit 1
           fi
           echo "run=true" >> "$GITHUB_OUTPUT"
+      # Reading the changed paths takes about 7 s, so the fetches don't wait for it. They go on after this step, and the build step
+      # waits for them and fails with them; a pull request that needs no build ends before that.
+      - name: Start fetching gbrain, harness-evals and the base images side by side
+        id: early
+        if: steps.gate.outputs.run == 'true'
+        env:
+          PIN: ${{ env.HARNESS_EVALS_PIN }}
+          GBRAIN_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          sudo sysctl -q -w net.ipv4.tcp_retries2=4
+          (
+          trap 'echo "$?" > "$RUNNER_TEMP/early.exit"' EXIT
+          done_at() { echo "$(date +%T) $*"; }
+          twice() { "$@" || { echo "::warning::$1 failed, trying again: ${*:2:3}"; sleep 15; "$@"; }; }
+          # The Docker build pulls a base image itself when neither registry gave it here.
+          pull() { docker pull -q "$1" || { docker pull -q "mirror.gcr.io/$2" && docker tag "mirror.gcr.io/$2" "$1"; } || echo "::warning::could not pull $1 before the build"; }
+          base_of() { git -C "$he" show "FETCH_HEAD:$1" | sed -nE 's/^FROM[[:space:]]+([a-z/]+:[^[:space:]]+).*/\1/p' | head -1; }
+          src="$RUNNER_TEMP/gbrain" he="$RUNNER_TEMP/harness-evals"
+          for repo in "$src gbrain" "$he g-harness-evals"; do git init -q "${repo% *}"; git -C "${repo% *}" remote add origin "https://github.com/garrytan/${repo##* }"; done
+          # One commit, one level deep: a full partial clone of harness-evals took about 115 s (GST-4289).
+          ( twice git -C "$src" fetch -q --depth 1 origin "$GBRAIN_SHA"; done_at "gbrain fetched" ) & gbrain=$!
+          # Published results and repository tasks are 1.2 GB that this check never reads.
+          git -C "$he" sparse-checkout set --no-cone '/*' '!/docs/benchmarks/' '!/tasks/repo/'
+          twice git -C "$he" fetch -q --depth 1 --filter=blob:none origin "$PIN"
+          bun_image="$(base_of gbrain/Dockerfile)" fake_image="$(base_of harnesses/_fake/Dockerfile)"
+          ( pull "$bun_image" "$bun_image" ) & images=$!
+          ( pull "$fake_image" "library/$fake_image" ) & images="$images $!"
+          twice git -C "$he" checkout -q --detach FETCH_HEAD
+          done_at "harness-evals at $(git -C "$he" rev-parse HEAD) (VERSION $(cat "$he/VERSION"))"
+          # shellcheck disable=SC2086
+          wait $images
+          cd "$he"
+          docker build -q -t harness-eval/fake:dev harnesses/_fake & fake=$!
+          docker build -q --target tools -f gbrain/Dockerfile .
+          done_at "first image layers built"
+          wait "$gbrain"
+          wait "$fake"
+          ) > "$RUNNER_TEMP/early.log" 2>&1 &
       - name: Scope changed paths (fail-open; skip heavy build on non-runtime PRs)
         id: scope
         if: steps.gate.outputs.run == 'true'
@@ -130,44 +169,22 @@ jobs:
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.4
-      - name: Fetch gbrain, harness-evals and the base images side by side, then build both images
+      - name: Build the gbrain image from what was fetched
         if: steps.gate.outputs.run == 'true' && steps.scope.outputs.run == 'true'
         timeout-minutes: 15
         env:
-          PIN: ${{ env.HARNESS_EVALS_PIN }}
           GBRAIN_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          sudo sysctl -q -w net.ipv4.tcp_retries2=4
-          done_at() { echo "$(date +%T) $*"; }
-          twice() { "$@" || { echo "::warning::$1 failed, trying again: ${*:2:3}"; sleep 15; "$@"; }; }
-          # The Docker build pulls a base image itself when neither registry gave it here.
-          pull() { docker pull -q "$1" || { docker pull -q "mirror.gcr.io/$2" && docker tag "mirror.gcr.io/$2" "$1"; } || echo "::warning::could not pull $1 before the build"; }
-          base_of() { git -C "$he" show "FETCH_HEAD:$1" | sed -nE 's/^FROM[[:space:]]+([a-z/]+:[^[:space:]]+).*/\1/p' | head -1; }
           src="$RUNNER_TEMP/gbrain" he="$RUNNER_TEMP/harness-evals"
-          for repo in "$src gbrain" "$he g-harness-evals"; do git init -q "${repo% *}"; git -C "${repo% *}" remote add origin "https://github.com/garrytan/${repo##* }"; done
-          # One commit, one level deep: a full partial clone of harness-evals took about 115 s (GST-4289).
-          ( twice git -C "$src" fetch -q --depth 1 origin "$GBRAIN_SHA"; done_at "gbrain fetched" ) & gbrain=$!
-          # Published results and repository tasks are 1.2 GB that this check never reads.
-          git -C "$he" sparse-checkout set --no-cone '/*' '!/docs/benchmarks/' '!/tasks/repo/'
-          twice git -C "$he" fetch -q --depth 1 --filter=blob:none origin "$PIN"
-          bun_image="$(base_of gbrain/Dockerfile)" fake_image="$(base_of harnesses/_fake/Dockerfile)"
-          ( pull "$bun_image" "$bun_image" ) & images=$!
-          ( pull "$fake_image" "library/$fake_image" ) & images="$images $!"
-          twice git -C "$he" checkout -q --detach FETCH_HEAD
-          done_at "harness-evals at $(git -C "$he" rev-parse HEAD) (VERSION $(cat "$he/VERSION"))"
-          # shellcheck disable=SC2086
-          wait $images
+          until [ -s "$RUNNER_TEMP/early.exit" ]; do sleep 0.2; done
+          cat "$RUNNER_TEMP/early.log"
+          test "$(cat "$RUNNER_TEMP/early.exit")" = 0
           cd "$he"
-          docker build -q -t harness-eval/fake:dev harnesses/_fake & fake=$!
-          docker build -q --target tools -f gbrain/Dockerfile .
-          done_at "first image layers built"
-          wait "$gbrain"
           ( git -C "$src" checkout -q "$GBRAIN_SHA" -- scripts/ci-bun-install.ts scripts/ci-bounded-run.ts; bun "$src/scripts/ci-bun-install.ts" --frozen-lockfile ) & deps=$!
           scripts/build-gbrain-image.sh --gbrain "$GBRAIN_SHA" --gbrain-git "$src/.git" --target keyword-keyless --tag "harness-eval/gbrain:check-${GBRAIN_SHA::12}-keyless" --out /tmp/gbrain-build
-          done_at "gbrain image built"
+          echo "$(date +%T) gbrain image built"
           wait "$deps"
-          wait "$fake"
       - name: Keyless check (gbrain-check.ts, no key, no paid trial)
         id: check
         if: steps.gate.outputs.run == 'true' && steps.scope.outputs.run == 'true'

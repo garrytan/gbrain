@@ -86,6 +86,7 @@ describe('bytecode release build', () => {
 
   test('pull requests run the check in the verify job', () => {
     const verify = readFileSync(join(ROOT, '.github/workflows/test.yml'), 'utf8').split('\n  verify:\n')[1]!.split('\n  typecheck:\n')[0]!;
-    expect(verify).toContain('run: bun scripts/check-bytecode-parity.ts');
+    expect(verify).toContain('bytecode() { bun scripts/check-bytecode-parity.ts; }');
+    expect(verify).toMatch(/parts=\([^)]*\bbytecode\b/);
   });
 });
