@@ -38,9 +38,9 @@ export async function takeCollectors(engine: BrainEngine, dir: string, isAgain: 
     const { id, name, config } = source;
     if (isAgain && collectorFile(dir, id)) continue;
     const { service, accountId } = parseCollectorSourceConfig(config);
-    const { aside, last_run, last_good_at } = await readState(engine, source);
+    const { aside, last_run, last_good_at, older_items } = await readState(engine, source);
     const { positions = {} } = (await readConnectorCursorState(engine, source) ?? {}) as { positions?: Record<string, string> };
-    writeCollectorState(dir, id, { positions, aside: aside.map(({ requestId: _, ...item }) => item), last_run, last_good_at });
+    writeCollectorState(dir, id, { positions, aside: aside.map(({ requestId: _, ...item }) => item), last_run, last_good_at, older_items });
     openCollectorItems(dir, id).fill(await itemsIn(engine, id));
     // The last one: with it the source is there.
     writeCollectorFile(dir, id, { account: { service, id: accountId, ...(typeof config.account_label === 'string' ? { label: config.account_label } : {}) },
@@ -109,14 +109,14 @@ async function tellWhatItWrote(engine: BrainEngine, source: string, items: reado
 export async function returnCollectors(engine: BrainEngine, dir: string): Promise<void> {
   const isManaged = await managedBrain(engine), there = new Set(collectorIds(dir));
   for (const source of (await sourcesIn(engine)).filter(({ id, config }) => there.has(id) && (config.kind === undefined || config.kind === COLLECTOR_KIND))) {
-    const { id, incarnation, config: was } = source, { account, settings } = collectorFile(dir, id)!, { positions, aside, last_run, last_good_at } = collectorState(dir, id);
+    const { id, incarnation, config: was } = source, { account, settings } = collectorFile(dir, id)!, { positions, aside, last_run, last_good_at, older_items } = collectorState(dir, id);
     // One that is new here was made for its owner alone, unless he opened it there.
     const isClosed = was.kind === undefined && was.federated !== true;
     const config = { ...was, kind: COLLECTOR_KIND, service: account.service, account_id: account.id, ...(account.label ? { account_label: account.label } : {}), settings, ...(isClosed ? { owner_only: true } : {}) };
     const identity = connectorIdentity(COLLECTOR_KIND, config, source.local_path), state = { positions };
     await writeRows(engine, async tx => {
       await tx.updateSourceConfig(id, config);
-      await writeState(tx, { version: 1, source_id: id, incarnation, aside, last_run, last_good_at });
+      await writeState(tx, { version: 1, source_id: id, incarnation, aside, last_run, last_good_at, older_items });
       if (!isManaged) { await writeConnectorDbCursor(tx, connectorDbCursorKey(id, incarnation, identity), state); return; }
       await tx.executeRaw(`INSERT INTO op_checkpoints (op, fingerprint, completed_keys) VALUES ('managed-connector', $1, jsonb_build_array(jsonb_build_object('generation', 1, 'state', $2::text::jsonb)))
         ON CONFLICT (op, fingerprint) DO UPDATE SET completed_keys = jsonb_build_array(jsonb_build_object('generation', COALESCE((op_checkpoints.completed_keys->0->>'generation')::int, 0) + 1, 'state', $2::text::jsonb)), updated_at = now()`,

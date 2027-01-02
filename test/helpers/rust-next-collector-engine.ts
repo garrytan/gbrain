@@ -11,14 +11,14 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:tes
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ask, rustNextConfig } from '../src/cli/rust-next/client.ts';
-import { collectorLockName, RustCollectorStore } from '../src/cli/rust-next/collector-store.ts';
-import { runRustNextLinks } from '../src/cli/rust-next/links.ts';
-import { runRustNextCommand } from '../src/cli/rust-next/save.ts';
-import type { GBrainConfig } from '../src/core/config.ts';
-import type { CollectorAddition, CollectorSource } from '../src/core/connectors/saving.ts';
-import { acquirePageLock } from '../src/core/page-lock.ts';
-import { collectorStoreContract, pageOf } from './helpers/collector-store-contract.ts';
+import { ask, rustNextConfig } from '../../src/cli/rust-next/client.ts';
+import { collectorLockName, RustCollectorStore } from '../../src/cli/rust-next/collector-store.ts';
+import { runRustNextLinks } from '../../src/cli/rust-next/links.ts';
+import { runRustNextCommand } from '../../src/cli/rust-next/save.ts';
+import type { GBrainConfig } from '../../src/core/config.ts';
+import type { CollectorAddition, CollectorSource } from '../../src/core/connectors/saving.ts';
+import { acquirePageLock } from '../../src/core/page-lock.ts';
+import { collectorStoreContract, pageOf } from './collector-store-contract.ts';
 
 const PROGRAM = process.env.GBRAIN_TEST_RUST_NEXT_BIN!;
 if (!PROGRAM && process.env.GBRAIN_TEST_REQUIRE_RUST_NEXT === '1') throw new Error('GBRAIN_TEST_REQUIRE_RUST_NEXT=1 needs GBRAIN_TEST_RUST_NEXT_BIN');

@@ -7,11 +7,11 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { atomicWriteFileSync } from '../atomic-write.ts';
-import type { AsideItem, CollectorAccount, CollectorRunResult, CollectorSettings } from '../connectors/saving.ts';
+import type { AsideItem, CollectorAccount, CollectorRunResult, CollectorSettings, OlderItems } from '../connectors/saving.ts';
 import { opError } from '../ops/contract.ts';
 
 export interface CollectorFile { account: CollectorAccount; settings: CollectorSettings; name?: string }
-export interface CollectorState { /** By part, each as JSON text. */ positions: Record<string, string>; aside: AsideItem[]; last_run: CollectorRunResult | null; last_good_at: number | null; /** The additions that a conflict in Git kept out, by request. */ given_up?: string[] }
+export interface CollectorState { /** By part, each as JSON text. */ positions: Record<string, string>; aside: AsideItem[]; last_run: CollectorRunResult | null; last_good_at: number | null; older_items?: OlderItems | null; /** The additions that a conflict in Git kept out, by request. */ given_up?: string[] }
 /** One text the collector made: the hash of its lines, and of each field of the header. `save`: the write that took it to the page, and `adds` when that was an addition. */
 export interface Made { text: string; fields: string[]; save?: string; adds?: true }
 /** `deletion`: the write that last deleted its page. */

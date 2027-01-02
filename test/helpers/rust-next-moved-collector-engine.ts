@@ -2,7 +2,7 @@
  * A collector's source of a brain that `gbrain engine move` brings to the rust-next engine, and back, and there again, with a made-up service.
  *
  * 1. Protects: the account keeps its source and goes on where it stood; a page that its owner removed for good on either side stays away; what somebody
- *    wrote on a page is there once, and no old text of the service beside it; a source that was added on the Rust engine is its owner's alone afterwards.
+ *    wrote on a page is there once, a page of their own where they had deleted the service's stays theirs, and no old text of the service beside it; a source that was added on the Rust engine is its owner's alone afterwards.
  * 2. Fails when: the account gets a second source, a removed page is made again, a note is lost or doubled, or a position or a set-aside item is forgotten.
  * 3. Needs the built program: GBRAIN_TEST_RUST_NEXT_BIN is its absolute path. The old brain is PGLite, or the empty database GBRAIN_TEST_COPY_DATABASE_URL names.
  * 4. No production seam: the commands run as their own processes, and the service asks the stores that `gbrain sync` uses.
@@ -69,6 +69,15 @@ const removeForGood = async (source: string, post: string) => {
 const note = async (source: string, post: string, text: string) => ok(['put', `posts/${post}`, '--source', source, '--force'], `${(await get(source, post))!.trim()}\n\n${text}\n`);
 const times = (text: string, part: string) => text.split(part).length - 1;
 const move = async (name: string) => { folders.push(join(home, name)); await ok(['engine', 'move', '--to', join(home, name), '--leave-out', 'tasks']); };
+/** The owner deletes the item's page and puts one of his own there, which its service may neither change nor delete. */
+const bread = (post: string) => `# Bread ${post}\n\nMy own recipe: 500 g of flour.\n`;
+const putOwn = async (post: string) => { await ok(['delete', `posts/${post}`, '--source', 'post', '--force']); await ok(['put', `posts/${post}`, '--source', 'post', '--force'], bread(post)); };
+const expectOwn = async (words: string, posts: string[]) => {
+  const became: Row = {};
+  expect(await run('me', words, posts, async run => { for (const item of posts) became[item] = (await run.deletePage(item, 'service_deleted')).status; })).toMatchObject(Object.fromEntries(posts.map(post => [post, 'refused'])));
+  expect(became).toEqual(Object.fromEntries(posts.map(post => [post, 'absent'])));
+  for (const post of posts) { const text = (await get('post', post))!; expect([times(text, '500 g of flour'), times(text, `The words of ${post}.`), times(text, words)], text).toEqual([1, 0, 0]); }
+};
 /** The text of this run alone, and each note once. */
 const expectPost = async (source: string, post: string, words: string, older: string[], notes: string[]) => {
   const text = (await get(source, post))!;
@@ -76,6 +85,8 @@ const expectPost = async (source: string, post: string, words: string, older: st
 };
 
 describe.skipIf(!PROGRAM)('a collector of a moved brain', () => {
+  /** Deleted before the move, with a note: by the service, and by the owner. One of them only gets text added. */
+  const BACK = ['gone-there', 'deleted-there', 'day'];
   const POSTS = ['stays', 'noted', 'removed', 'closed', 'bare', 'later'];
   beforeAll(async () => {
     Object.assign(process.env, { HOME: home, GBRAIN_HOME: home });
@@ -87,12 +98,16 @@ describe.skipIf(!PROGRAM)('a collector of a moved brain', () => {
       writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'postgres', database_url: url }));
     } else await ok(['init', '--pglite', '--no-embedding', '--non-interactive']);
     await ok(['put', 'kettle'], '# Kettle\n\nA copper kettle.\n');
-    expect(await run('me', 'First wording.', POSTS)).toMatchObject({ source: 'post', position: null, stays: 'saved', closed: 'saved' });
+    expect(await run('me', 'First wording.', [...POSTS, 'before', 'since', ...BACK])).toMatchObject({ source: 'post', position: null, stays: 'saved', closed: 'saved' });
     for (const post of ['removed', 'closed']) await removeForGood('post', post);
     await note('post', 'noted', 'My note from before the move.');
     await ok(['put', 'posts/bare', '--source', 'post', '--force'], '# Post bare\n\nThe words of bare.\n\nFirst wording.\n\nI took the header out.\n');
     expect(await run('me', 'Second wording.', ['stays', 'removed', 'closed'], async run => { await run.setAside({ item: 'odd' }, Object.assign(new Error('can\'t be read'), { code: 'odd_post' })); }))
       .toMatchObject({ position: 'First wording.', stays: 'saved', removed: 'removed_by_owner', closed: 'removed_by_owner' });
+    await putOwn('before');
+    for (const post of BACK) await note('post', post, 'My note on a deleted page.');
+    await run('me', 'Second wording.', [], async run => { expect((await run.deletePage('gone-there', 'service_deleted')).status).toBe('deleted'); });
+    for (const post of ['deleted-there', 'day']) await ok(['delete', `posts/${post}`, '--source', 'post', '--force']);
     await move('rust');
   }, 300_000);
   afterAll(async () => {
@@ -102,14 +117,22 @@ describe.skipIf(!PROGRAM)('a collector of a moved brain', () => {
   });
 
   test('the account goes on with its source on the Rust engine, and what was removed for good stays away', async () => {
-    const { last_run, last_good_at, ...state } = JSON.parse(readFileSync(join(folders[0]!, 'collectors', 'post.state'), 'utf8'));
-    expect([state.positions, state.aside.map(({ item, code }: Row) => [item, code]), last_run.sourceId, last_good_at > 0]).toEqual([{ '': '"Second wording."' }, [['odd', 'odd_post']], 'post', true]);
+    const { last_run, last_good_at, older_items, ...state } = JSON.parse(readFileSync(join(folders[0]!, 'collectors', 'post.state'), 'utf8'));
+    expect([state.positions, state.aside.map(({ item, code }: Row) => [item, code]), last_run.sourceId, last_good_at > 0, older_items]).toEqual([{ '': '"Second wording."' }, [['odd', 'odd_post']], 'post', true, 'done']);
     expect(await run('me', 'Third wording.', POSTS)).toEqual({ source: 'post', settings: { start: '2026-01-01' }, ownerOnly: true, label: '@me', position: 'Second wording.', aside: [],
       stays: 'saved', noted: 'saved', removed: 'removed_by_owner', closed: 'removed_by_owner', bare: 'saved', later: 'saved' });
     expect(await there('post', POSTS)).toEqual(['stays', 'noted', 'bare', 'later']);
     await expectPost('post', 'stays', 'Third wording.', ['First wording.', 'Second wording.'], []);
     await expectPost('post', 'noted', 'Third wording.', ['First wording.'], ['My note from before the move.']);
     await expectPost('post', 'bare', 'Third wording.', ['First wording.'], ['I took the header out.']);
+    await expectOwn('Third wording.', ['before']);
+    expect(await run('me', 'Third wording.', ['gone-there', 'deleted-there'], async run => {
+      expect(await run.addText({ item: 'day', part: 'posts', path: 'posts/day.md', private: false, head: '---\ntype: note\ntitle: Post day\n---\n', text: 'One more line.\n', requestId: crypto.randomUUID() })).toEqual({ status: 'deleted', slug: 'posts/day' });
+    })).toMatchObject({ 'gone-there': 'saved', 'deleted-there': 'saved' });
+    for (const post of ['gone-there', 'deleted-there']) await expectPost('post', post, 'Third wording.', ['First wording.'], ['My note on a deleted page.']);
+    await run('me', 'Third wording.', ['only-there']);
+    for (const post of ['since', 'only-there']) await putOwn(post);
+    await expectOwn('Third wording.', ['since', 'only-there']);
   }, 120_000);
 
   test('what came and was removed on the Rust engine is so in the old brain too, also in a source that was added there', async () => {
@@ -131,6 +154,9 @@ describe.skipIf(!PROGRAM)('a collector of a moved brain', () => {
     await expectPost('post', 'noted', 'Fifth wording.', older, ['My note from before the move.']);
     await expectPost('post', 'bare', 'Fifth wording.', older, ['I took the header out.']);
     await expectPost('post', 'remarked', 'Fifth wording.', older, ['My note on the Rust engine.']);
+    await expectOwn('Fifth wording.', ['before', 'since', 'only-there']);
+    await run('me', 'Fifth wording.', BACK);
+    for (const post of BACK) await expectPost('post', post, 'Fifth wording.', older, ['My note on a deleted page.']);
     await expectPost('second', 'new', 'Last draft.', drafts, []);
     await expectPost('second', 'remarked', 'Last draft.', drafts, ['My note on the Rust engine.']);
   }, 300_000);

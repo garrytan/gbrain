@@ -10,7 +10,7 @@ import { isByConnector, pageWithoutMarks, withItem, withoutMarks } from '../../c
 import { classifyConnectorError } from '../../core/connectors/item-holds.ts';
 import { withLabels } from '../../core/connectors/owner-labels.ts';
 import {
-  CollectorAccountTakenError, collectorStopOf, CollectorStoppedError, pageProblem, putAside,
+  CollectorAccountTakenError, collectorStopOf, CollectorStoppedError, isGoodRun, olderItemsAfter, pageProblem, putAside,
   type AdditionOutcome, type AsideItem, type CollectorAccount, type CollectorAddition, type CollectorEnd, type CollectorPage, type CollectorRun, type CollectorRunResult, type CollectorSettings,
   type CollectorSource, type CollectorSourceSpec, type CollectorStatus, type CollectorStop, type CollectorStore, type DeletionProof, type PageDeleted, type PageSaved, type SavedItem, type TextAdded,
 } from '../../core/connectors/saving.ts';
@@ -23,7 +23,7 @@ import {
   beginCollector, collectorFile, collectorIds, collectorsDir, collectorSources, collectorState, madeOf, openCollectorItems, shortHash, writeCollectorFile, writeCollectorState,
   type CollectorFile, type CollectorItem, type CollectorItems, type CollectorState, type Made,
 } from '../../core/rust-next/collector-settings.ts';
-import { purgedItem } from '../../core/rust-next/google-settings.ts';
+import { purgedItem, textOfDeleted, type DeletedThere } from '../../core/rust-next/google-settings.ts';
 import { slugifyPath } from '../../core/sync.ts';
 import { ask, rustNextConfig, type RustNextConfig } from './client.ts';
 import { runRustNextCommand } from './save.ts';
@@ -93,7 +93,7 @@ export class RustCollectorStore implements CollectorStore {
     return this.source(id);
   }
 
-  private async source(id: string): Promise<CollectorSource> {
+  async source(id: string): Promise<CollectorSource> {
     const row = (await all(this.config)).find(source => source.id === id), file = collectorFile(this.config.dir, id);
     if (!row || row.archived || !file) throw new Error(`The source ${id} is ${row?.archived ? 'archived' : 'gone'}.`);
     return sourceOf(id, file, row);
@@ -122,8 +122,8 @@ export class RustCollectorStore implements CollectorStore {
 
   async status({ id }: CollectorSource): Promise<CollectorStatus> {
     await this.source(id);
-    const { last_good_at: lastGoodAt, last_run: lastRun } = collectorState(this.config.dir, id);
-    return { lastGoodAt, lastRun };
+    const { last_good_at: lastGoodAt, last_run: lastRun, older_items: olderItems = null } = collectorState(this.config.dir, id);
+    return { lastGoodAt, lastRun, olderItems };
   }
 
   async withAccount({ id }: CollectorSource, work: Work, { signal }: { signal?: AbortSignal } = {}): Promise<CollectorRunResult> {
@@ -176,6 +176,7 @@ class RustRun {
       const end = await work(this.face());
       await this.last.catch(() => undefined);
       result.more = end?.more ?? false;
+      if (end?.upToDate) result.upToDate = true;
       result.stopped = end?.stopped ?? null;
     } catch (error) {
       await this.last.catch(() => undefined);
@@ -189,7 +190,8 @@ class RustRun {
     result.aside = this.aside.size;
     if (result.stopped?.reason === 'lock_lost') return;
     this.state.last_run = { ...result, stopped: result.stopped && { ...result.stopped, message: sanitizeForJsonb(result.stopped.message.slice(0, 500)) } };
-    if (!result.stopped) this.state.last_good_at = result.finishedAt;
+    if (isGoodRun(result)) this.state.last_good_at = result.finishedAt;
+    this.state.older_items = olderItemsAfter(result, this.state.older_items);
     try { this.writeOut(); } catch (failed) {
       if (collectorStopOf(failed)?.reason === 'lock_lost') result.stopped = LOST;
       else if (!fault) throw failed;
@@ -314,6 +316,14 @@ class RustRun {
     const moved = this.named.has(item) ? await this.get(this.named.get(item)!) : null;
     return moved && await this.isOf(moved, item) ? moved : null;
   }
+  /** The text of an item's page that was deleted before the brain was moved to this engine. */
+  private async deletedBefore(item: string): Promise<string | undefined> {
+    const slug = this.items.all.get(item)?.slug;
+    if (!slug) return undefined;
+    const { pages } = (await ask(this.config, { op: 'filled', source: this.source.id, of: ['collector_item'], with: ['ingested_via'], slug })).filled as { pages: Array<DeletedThere & { fields: Record<string, unknown> }> };
+    const page = pages.find(({ text, fields }) => text && isByConnector(fields) && fields.collector_item === item);
+    return page && textOfDeleted(page);
+  }
   private async wasPurged(item: string): Promise<boolean> {
     return ((await ask(this.config, { op: 'purged', source: this.source.id, hashes: [purgedItem('collector_item', item, '')[0]] })).purged as boolean[])[0]!;
   }
@@ -391,6 +401,15 @@ class RustRun {
         const there = await this.under(slug, of.item);
         if (there === 'taken') return this.refuse(of, 'path_taken', `The page ${slug} shows something else.`);
         if (there !== 'free') page = there;
+        const old = there === 'free' ? await this.deletedBefore(of.item) : undefined;
+        if (old !== undefined) {
+          if (!restores) return { status: 'deleted', slug };
+          // As it was first, so that what somebody wrote on it is found beside the new text.
+          const id = randomUUID();
+          if ((await this.write('put_page', { slug, content: old, request_id: id, allow_empty: true })).state === 'conflict') { await this.giveUp(id); return this.refuse(of, 'write_conflict', IN_CONFLICT); }
+          restored = true;
+          page = await this.get(slug);
+        }
       }
       if (page?.deleted) {
         if (!restores) return { status: 'deleted', slug: page.slug };

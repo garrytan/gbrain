@@ -3,6 +3,7 @@ import type { GBrainConfig } from '../../core/config.ts';
 import { COLLECTORS, type Collectors } from '../../core/connectors/collectors.ts';
 import type { CollectorRunResult, CollectorStop } from '../../core/connectors/saving.ts';
 import { collectorFile, collectorState } from '../../core/rust-next/collector-settings.ts';
+import { AUTOPILOT_LOOKS_SECONDS, collectorFacts, type SourceFacts } from '../../core/source-state.ts';
 import { rustNextConfig } from './client.ts';
 
 export interface CollectorRan {
@@ -31,7 +32,7 @@ export async function syncCollector(gbrain: GBrainConfig, source: string, { full
     if (onlyWhenDue && next && next > Date.now()) return { service, run: last, waits: `not read now: its next turn is ${at(next)} UTC. To read it now: gbrain sync --source ${source}` };
     const [{ RustCollectorStore }, collector] = await Promise.all([import('./collector-store.ts'), load()]);
     const store = new RustCollectorStore(gbrain, { full });
-    const run = await store.withAccount((await store.sources()).find(({ id }) => id === source)!, run => collector.collect(run));
+    const run = await store.withAccount(await store.source(source), run => collector.collect(run));
     return { service, run, ...(trouble(run) ? { failed: trouble(run) } : {}) };
   } catch (e) { return { service, run: null, failed: e instanceof Error ? e.message : String(e) }; }
 }
@@ -53,4 +54,14 @@ export function collectorStands(dir: string, source: string): CollectorRan {
     const { last_run: run } = collectorState(dir, source);
     return { service: collectorFile(dir, source)!.account.service, run, ...(trouble(run) ? { failed: trouble(run) } : {}) };
   } catch (e) { return { service: 'collector', run: null, failed: e instanceof Error ? e.message : String(e) }; }
+}
+
+/** For the owner's list of sources (`src/core/source-state.ts`). Files that can't be read are what is wrong with it. */
+export function collectorListed(dir: string, source: string, now: number): { name: string; facts: SourceFacts } {
+  try {
+    const { account: { service, label = null }, name = source } = collectorFile(dir, source)!, { last_run: run, last_good_at: good, older_items = null } = collectorState(dir, source);
+    const last = run && { stopped: run.stopped?.reason ?? null, message: run.stopped?.message ?? null, finished_at: new Date(run.finishedAt).toISOString(), older_items };
+    const every = Object.hasOwn(COLLECTORS, service) ? COLLECTORS[service]!.everyMinutes * 60 : AUTOPILOT_LOOKS_SECONDS;
+    return { name, facts: { ...collectorFacts(service, label, last), lastGood: good === null ? null : new Date(good).toISOString(), expectedEverySeconds: every } };
+  } catch { return { name: source, facts: { kind: 'other', expectedEverySeconds: AUTOPILOT_LOOKS_SECONDS, errors: [{ at: new Date(now).toISOString() }] } }; }
 }

@@ -8,18 +8,19 @@
  * 3. Needs the built program: GBRAIN_TEST_RUST_NEXT_BIN is its absolute path. The Rust Next Engine workflow sets it.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runRustNextSources, runRustNextSync } from '../src/cli/rust-next/sources.ts';
-import { rustEngineEntry } from '../src/commands/doctor/checks/rust-engine.ts';
-import type { Check } from '../src/commands/doctor.ts';
-import type { GBrainConfig } from '../src/core/config.ts';
-import { currentExitCode, setStdoutCapture, setCliExitVerdict } from '../src/core/cli-force-exit.ts';
-import { ConnectorAuthError, ConnectorRateLimitedError } from '../src/core/connectors/client.ts';
-import { COLLECTORS, type ListedCollector } from '../src/core/connectors/collectors.ts';
-import type { Collector, CollectorRun } from '../src/core/connectors/saving.ts';
-import { pageOf } from './helpers/collector-store-contract.ts';
+import { rustNextConfig } from '../../src/cli/rust-next/client.ts';
+import { runRustNextSources, runRustNextSync, sourceStates } from '../../src/cli/rust-next/sources.ts';
+import { rustEngineEntry } from '../../src/commands/doctor/checks/rust-engine.ts';
+import type { Check } from '../../src/commands/doctor.ts';
+import type { GBrainConfig } from '../../src/core/config.ts';
+import { currentExitCode, setStdoutCapture, setCliExitVerdict } from '../../src/core/cli-force-exit.ts';
+import { ConnectorAuthError, ConnectorRateLimitedError } from '../../src/core/connectors/client.ts';
+import { COLLECTORS, type ListedCollector } from '../../src/core/connectors/collectors.ts';
+import type { Collector, CollectorRun } from '../../src/core/connectors/saving.ts';
+import { pageOf } from './collector-store-contract.ts';
 
 const PROGRAM = process.env.GBRAIN_TEST_RUST_NEXT_BIN!;
 if (!PROGRAM && process.env.GBRAIN_TEST_REQUIRE_RUST_NEXT === '1') throw new Error('GBRAIN_TEST_REQUIRE_RUST_NEXT=1 needs GBRAIN_TEST_RUST_NEXT_BIN');
@@ -121,6 +122,26 @@ describe.skipIf(!PROGRAM)('the commands for a collector on the rust-next engine'
     expect(currentExitCode()).toBe(1);
     expect(await doctor()).toContain('The key for post was refused.');
     expect(begun).toEqual([1, 1]);
+  }, 60_000);
+
+  test('a source whose file is damaged is told, and the others are read', async () => {
+    const others = (await sourceStates(rustNextConfig(config))).find(({ id }) => id === 'mine');
+    expect(others).toMatchObject({ kind: 'other', account: '@alice', state: 'failing', last_good_sync_at: expect.any(String), last_error: { code: 'connector_auth_required' }, expected_every_seconds: 1800, older_items: 'done' });
+    await sources('add', 'broken', '--kind', 'post', '--account', 'charlie');
+    const file = join(dir, 'collectors', 'broken.json'), whole = readFileSync(file, 'utf8');
+    writeFileSync(file, whole.slice(0, 20));
+    try {
+      expect(await sync('--source', 'mine')).toContain('mine: post: 1 saved, 0 deleted');
+      expect(currentExitCode()).toBe(0);
+      const all = await sync('--full');
+      expect(all).toContain('mine: post: ');
+      expect(all).toContain('broken.json can\'t be read, so nothing new was read for broken.');
+      expect(currentExitCode()).toBe(1);
+      expect(Object.fromEntries((await sourceStates(rustNextConfig(config))).map(({ id, state }) => [id, state]))).toMatchObject({ mine: 'working', broken: 'failing' });
+    } finally { writeFileSync(file, whole); }
+    setCliExitVerdict(0);
+    expect(await sync('--source', 'broken')).toContain('1 saved, 0 deleted');
+    expect(currentExitCode()).toBe(0);
   }, 60_000);
 
   test('a source whose collector this version doesn\'t have is told, and the others are read', async () => {

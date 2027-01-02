@@ -41,9 +41,9 @@ import { storedConnectorPage } from './fence-carry.ts';
 import { itemBeforeSql, type NamingPage, pagesNamingItem } from './owner-labels.ts';
 import { purgedPageOfItem } from './purged-item.ts';
 import {
-  CollectorAccountTakenError, collectorStopOf, CollectorStoppedError, pageProblem, putAside,
+  CollectorAccountTakenError, collectorStopOf, CollectorStoppedError, isGoodRun, olderItemsAfter, pageProblem, putAside,
   type AdditionOutcome, type AsideItem, type CollectorAccount, type CollectorAddition, type CollectorEnd, type CollectorPage, type CollectorRun, type CollectorRunResult, type CollectorSettings, type CollectorSource,
-  type CollectorSourceSpec, type CollectorStatus, type CollectorStop, type CollectorStore, type DeletionProof, type PageDeleted, type PageSaved, type SavedItem, type TextAdded,
+  type CollectorSourceSpec, type CollectorStatus, type CollectorStop, type CollectorStore, type DeletionProof, type OlderItems, type PageDeleted, type PageSaved, type SavedItem, type TextAdded,
 } from './saving.ts';
 
 export const COLLECTOR_STATE_OP = 'collector-state';
@@ -58,7 +58,7 @@ type Work = (run: CollectorRun) => Promise<CollectorEnd | void>;
 type ItemPage = Pick<NamingPage, 'slug' | 'source_path' | 'live'> & { headless?: true };
 interface SourceRow { id: string; incarnation: string; archived: boolean; config: Record<string, unknown> }
 interface Aside extends AsideItem { /** The write that failed on a managed brain. */ requestId?: string }
-export interface State { version: 1; source_id: string; incarnation: string; aside: Aside[]; last_run: CollectorRunResult | null; last_good_at: number | null }
+export interface State { version: 1; source_id: string; incarnation: string; aside: Aside[]; last_run: CollectorRunResult | null; last_good_at: number | null; older_items?: OlderItems | null }
 interface OpenWrite { slug: string; writeId?: string; part?: string }
 interface Positions extends Record<string, unknown> { /** By part, each as JSON text. */ positions: Record<string, string> }
 
@@ -138,7 +138,7 @@ export class BrainCollectorStore implements CollectorStore {
 
   async status({ id }: CollectorSource): Promise<CollectorStatus> {
     const state = await readState(this.brain, await this.row(id));
-    return { lastGoodAt: state.last_good_at, lastRun: state.last_run };
+    return { lastGoodAt: state.last_good_at, lastRun: state.last_run, olderItems: state.older_items ?? null };
   }
 
   async withAccount(source: CollectorSource, work: Work, opts: { signal?: AbortSignal } = {}): Promise<CollectorRunResult> {
@@ -229,6 +229,7 @@ class BrainRun {
       const end = await work(this.face());
       await this.last.catch(() => undefined);
       result.more = end?.more ?? false;
+      if (end?.upToDate) result.upToDate = true;
       result.stopped = end?.stopped ?? null;
     } catch (thrown) {
       await this.last.catch(() => undefined);
@@ -263,8 +264,10 @@ class BrainRun {
     result.finishedAt = Date.now();
     result.aside = this.aside.size;
     this.state.last_run = { ...result, stopped: result.stopped && { ...result.stopped, message: sanitizeForJsonb(result.stopped.message.slice(0, 500)) } };
-    if (!result.stopped) this.state.last_good_at = result.finishedAt;
-    await this.writeOut(!result.stopped);
+    const isGood = isGoodRun(result);
+    if (isGood) this.state.last_good_at = result.finishedAt;
+    this.state.older_items = olderItemsAfter(result, this.state.older_items);
+    await this.writeOut(isGood);
     if (result.stopped?.reason === 'rate_limited' && result.stopped.retryAt) await recordRateLimit(this.engine, this.row.id, result.stopped.retryAt);
     await (result.stopped ? afterStoppedConnectorRun : afterConnectorPublish)(this.ctx, this.options);
   }

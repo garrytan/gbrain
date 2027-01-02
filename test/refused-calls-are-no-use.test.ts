@@ -2,7 +2,8 @@
  * A try with a revoked key is in the request log and is no use of a key: another key can have the same name by then.
  *
  * Protects: the owner's Agents page and dashboard count what GBrain let in. Fails when: a `refused` row counts as a request
- * of the key that took the name over, in the error rate, or in the totals that outlive the log.
+ * of the key that took the name over, in the error rate, or in the totals that outlive the log. The same for a session's
+ * start and for reading resources, which come along with a call.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import express from 'express';
@@ -16,6 +17,7 @@ import { runMcpLogRetention } from '../src/core/mcp-request-log-retention.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { sqlQueryForEngine } from '../src/core/sql-query.ts';
 import { mintLegacyToken, revokeLegacyTokenById } from '../src/core/token-mint.ts';
+import { writeRequestLog } from '../src/mcp/request-log.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
 
@@ -47,7 +49,8 @@ for (const kind of testBackends()) {
       await revokeLegacyTokenById(sqlQueryForEngine(engine), first.id);
       await mint(`codex-${kind}`);
       for (const from of [1, 2, 3]) expect(await call(first.token, from)).toBe(401);
-      for (let i = 0; i < 100 && (await owner('/admin/api/requests')).total < 5; i++) await Bun.sleep(20);
+      for (const operation of ['initialize', 'resources/list', 'resources/read']) await writeRequestLog(engine, { token_name: `claude-${kind}`, agent_name: `claude-${kind}`, operation, latency_ms: 1, status: 'error' });
+      for (let i = 0; i < 100 && (await owner('/admin/api/requests')).total < 8; i++) await Bun.sleep(20);
 
       expect((await owner(`/admin/api/requests?agent=codex-${kind}&status=auth_failed`)).total).toBe(3);
       expect(await requests()).toEqual({ [`claude-${kind}`]: [2, 2], [`codex-${kind}`]: [0, 0] });
@@ -55,7 +58,7 @@ for (const kind of testBackends()) {
       expect((await engine.readMcpLifetimeUsage([`codex-${kind}`])).map(row => Number(row.requests))).toEqual([]);
 
       await engine.executeRaw("UPDATE mcp_request_log SET created_at = now() - interval '100 days'");
-      expect((await runMcpLogRetention(engine))?.deleted).toBe(5);
+      expect((await runMcpLogRetention(engine))?.deleted).toBe(8);
       expect(await requests()).toEqual({ [`claude-${kind}`]: [0, 2], [`codex-${kind}`]: [0, 0] });
       expect((await owner('/admin/api/requests')).pruned_before).not.toBeNull();
     }, 120_000);

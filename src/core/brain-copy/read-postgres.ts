@@ -468,6 +468,9 @@ export async function openFacts(tx: Reader, ids: number[]): Promise<number[]> {
   return (await tx.executeRaw<Raw>(`SELECT f.id::text AS id FROM facts f WHERE f.id = ANY($1::bigint[]) AND ${openFact(await resolveReadEligibility({ engine: tx }))}`, [ids])).map(f => n(f.id));
 }
 /** What the page said before, each with a hash of its text, and whether whoever may read the page gets it. */
+/** The `reason` of a version whose page was deleted, on the Rust engine. */
+export const DELETED = 'deleted';
+
 export async function versionsOf(tx: Reader, page: number): Promise<Array<{ id: number; at: string; text: string; open: boolean }>> {
   noteSchemaVersion(tx, LATEST_VERSION);
   return (await tx.executeRaw<Raw>(`SELECT v.id, ${time('v.snapshot_at')} AS at, md5(COALESCE(v.compiled_truth, '') || E'\\n' || COALESCE(v.timeline, '')) AS text, ${openVersion()} AS open FROM page_versions v WHERE v.page_id = $1 ORDER BY v.id`, [page]))
@@ -513,7 +516,7 @@ async function pages(tx: Reader, seen: Survey, ids: number[], closed: ReadonlySe
       CASE WHEN cc.model IS NULL OR lower(regexp_replace(cc.model, '^.*[:/]', '')) = lower(regexp_replace('${seen.column.model.replaceAll("'", "''")}', '^.*[:/]', ''))
         THEN encode(vector_send(cc.${quoted(seen.column.name)}::vector), 'hex') END AS embedding
     FROM content_chunks cc JOIN pages p ON p.id = cc.page_id WHERE cc.page_id = ANY($1::int[]) AND ${chunkGenerationFilter('p', 'cc')} ORDER BY cc.page_id, cc.chunk_index, cc.id`), 'page_id');
-  const versions = group(await read(`SELECT v.id, v.page_id, v.knowledge_revision::text AS revision, v.title, v.type, v.frontmatter::text AS frontmatter, v.content_hash, ${time('v.snapshot_at')} AS at, v.change_reason,
+  const versions = group(await read(`SELECT v.id, v.page_id, v.knowledge_revision::text AS revision, v.title, v.type, v.frontmatter::text AS frontmatter, v.content_hash, ${time('v.snapshot_at')} AS at, v.change_reason, v.is_deleted,
       v.compiled_truth, v.timeline, v.body_storage, v.body_generation, v.body_bytes, NOT ${openVersion()} AS private, ${seen.closedVersion ?? 'false'} AS closed, v.successor_pruned,
       (to_jsonb(v) - ARRAY['compiled_truth', 'timeline'] || CASE WHEN v.timeline IS NULL THEN '{"timeline": null}' ELSE '{}' END::jsonb)::text AS row FROM page_versions v WHERE v.page_id = ANY($1::int[]) ORDER BY v.page_id, v.id`), 'page_id');
   const links = group(await read(`SELECT l.id, l.from_page_id, l.to_page_id, l.link_type, l.context, l.link_source, l.link_kind, l.origin_page_id, ${time('l.created_at')} AS created_at, l.assertion_tense,
@@ -586,7 +589,8 @@ async function pages(tx: Reader, seen: Survey, ids: number[], closed: ReadonlySe
       if (v.private) sent.private_versions++;
       const open = await openText(tx, p, text.truth, text.timeline);
       // Why it was replaced says something about the next one, so it's as private as that. The whole row is in `kept`.
-      const reason = older[i + 1]?.closed === true || (everybody && !v.private && (v.successor_pruned === true || older[i + 1]?.private === true)) ? null : v.change_reason;
+      // That the page was deleted then is what the Rust engine knows by this word: what comes after can be another page.
+      const reason = v.is_deleted === true ? DELETED : older[i + 1]?.closed === true || (everybody && !v.private && (v.successor_pruned === true || older[i + 1]?.private === true)) ? null : v.change_reason;
       its.push([n(v.id), v.private === true, { ...filled({ revision: v.revision, title: v.title, kind: v.type, content_hash: v.content_hash, at: v.at, reason, ...text, open }), frontmatter: fieldsOf(v), kept: kept(v.row) }]);
     }
     // What Postgres would show only the owner on a page others may read says so, for the day they may read this one.
