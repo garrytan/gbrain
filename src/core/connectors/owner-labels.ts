@@ -296,7 +296,8 @@ async function pagesOfItem(engine: BrainEngine, sourceId: string, render: Frontm
 export const pagesLeftFor = async (engine: BrainEngine, sourceId: string, render: Frontmatter, slug: string): Promise<string[]> => {
   const { pages, known, own } = await pagesOfItem(engine, sourceId, render, slug);
   // Somebody's own page about an item keeps what it holds.
-  const items = own ? [...own] : pages.filter(known);
+  // A collector writes only on its item's page, so what is hidden at `slug` without naming one was saved without that line.
+  const items = own ? [...own, ...pages.filter(page => typeof render.collector_item === 'string' && page.slug === slug && page.item === null)] : pages.filter(known);
   const live = items.filter(page => page.live);
   return (live.length ? live : items.sort((a, b) => b.hidden_at! - a.hidden_at!).slice(0, 1)).map(page => page.slug);
 };
