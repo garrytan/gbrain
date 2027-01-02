@@ -19,6 +19,7 @@ import { commitConnectorCredentialAsync, signInPath } from '../../core/connector
 import type { ConnectorCredential, TokenProviderName } from '../../core/connectors/types.ts';
 import { meetingProvider } from '../../core/meetings/providers/index.ts';
 import { slackApi } from '../../core/slack/client.ts';
+import { isValidSourceId } from '../../core/source-id.ts';
 import { xProject } from '../../core/x/client.ts';
 import { assertNever } from '../../core/types.ts';
 import { VERSION } from '../../version.ts';
@@ -35,13 +36,13 @@ function stdinArgv(provider: TokenProviderName, account?: string): string[] {
   return ['gbrain', 'connectors', 'auth', provider, ...accountArgs(account), '--token', '-'];
 }
 
-/** Who a token belongs to: the id stored as the credential's account, and a label for messages. */
-interface ProbedAccount { id: string | null; label: string | null }
+/** Who a token belongs to: the id stored as the credential's account, and a label for messages. `isPerson`: a Slack user's own token, not an app's. */
+interface ProbedAccount { id: string | null; label: string | null; isPerson?: boolean }
 
 /** What each provider's token is called, where the user copies it, and the source command that uses it. */
 const PROVIDER_TEXT: Record<TokenProviderName, { what: string; where: string; add: string }> = {
   fireflies: { what: 'API key', where: "in Fireflies' settings, under Developer settings", add: 'gbrain sources add meetings --kind meetings --provider fireflies' },
-  slack: { what: 'Slack app token', where: "the Bot User OAuth Token (xoxb-…) on the OAuth & Permissions page of the user's own internal Slack app", add: 'gbrain sources add slack --kind slack --channels <channel-id,…>' },
+  slack: { what: 'Slack app token', where: "on the OAuth & Permissions page of the user's own internal Slack app: the User OAuth Token (xoxp-…) to read everything the user can, direct messages included, for the user alone, or the Bot User OAuth Token (xoxb-…) to read only the channels the app is added to", add: 'gbrain sources add slack --kind slack --channels <channel-id,…>' },
   x: { what: "app's Bearer Token", where: 'under Keys and tokens of the app at console.x.com', add: 'gbrain sources add x --kind x --account <your-handle>' },
 };
 
@@ -54,7 +55,7 @@ async function probeAccount(provider: TokenProviderName, token: string, deps: Ap
     }
     case 'slack': {
       const account = await slackApi({ ...common, minDelayMs: 0 }).authTest();
-      return { id: account.teamId, label: account.team ?? account.teamId };
+      return { id: account.teamId, label: account.team ?? account.teamId, isPerson: !account.botId };
     }
     case 'x': return { ...await xProject(common), label: null };
     default: return assertNever(provider);
@@ -132,9 +133,13 @@ export async function verifyAndSaveApiToken(provider: TokenProviderName, token: 
   };
   await commitConnectorCredentialAsync(cred);
   console.log(`Saved the ${PROVIDER_TEXT[provider].what} to ${signInPath(provider, opts.account)} (0600).`);
+  const ofAccount = `slack-${opts.account ?? ''}`, asPerson = isValidSourceId(ofAccount) ? ofAccount : 'slack';
+  const isPerson = verdict.ok && verdict.account.isPerson === true;
+  const source = isPerson ? asPerson : provider === 'fireflies' ? 'meetings' : provider;
+  const add = isPerson ? `gbrain sources add ${asPerson} --kind slack --account ${opts.account ?? 'default'}` : [PROVIDER_TEXT[provider].add, ...accountArgs(opts.account)].join(' ');
   console.log(['', 'Next steps:',
-    `  ${[PROVIDER_TEXT[provider].add, ...accountArgs(opts.account)].join(' ')}   # add the source (nothing syncs yet)`,
-    `  gbrain sync --source ${provider === 'fireflies' ? 'meetings' : provider}   # the first sync; autopilot keeps it fresh after that`,
+    `  ${add}   # add the source (nothing syncs yet)`,
+    `  gbrain sync --source ${source}   # the first sync; autopilot keeps it fresh after that`,
   ].join('\n'));
   return true;
 }

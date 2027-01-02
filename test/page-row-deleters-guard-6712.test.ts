@@ -32,6 +32,7 @@ const REVIEWED: Record<string, { count: number; why: string }> = {
   'src/core/engine.ts': { count: 1, why: 'doc comment of deletePages' },
   'src/core/engine-constants.ts': { count: 1, why: 'doc comment of the batch bound' },
   'src/core/bootstrap/verify.ts': { count: 1, why: 'unmanaged brains only; a managed brain removes its probe pages through delete_page --purge' },
+  'src/core/slack/collector.ts': { count: 2, why: 'CollectorRun.deletePage, which hides the page through the collector store; its sources have no Git checkout' },
   'src/core/transcripts/ingest.ts': { count: 1, why: 'unmanaged brains only; a managed brain deletes stale parts through the coordinator' },
   'src/core/transcripts/archive.ts': { count: 1, why: 'repo-less database mode only; a managed brain deletes stale day parts through the coordinator and a repo brain removes the files and syncs' },
   'src/core/persistence/purge-deleted.ts': { count: 1, why: 'unmanaged retention (expireRecordedTombstones); a managed brain purges through delete_page --purge' },

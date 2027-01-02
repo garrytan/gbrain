@@ -10,6 +10,7 @@ export interface ListedCollector {
 export type Collectors = Readonly<Record<string, ListedCollector>>;
 
 export const COLLECTORS: Collectors = {
+  slack: { everyMinutes: 15, load: async () => (await import('../slack/collector.ts')).slackCollector },
   x: { everyMinutes: 30, load: async () => (await import('../x/index.ts')).xCollector },
 };
 
