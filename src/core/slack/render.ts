@@ -366,7 +366,7 @@ export function renderSlackDay(input: SlackDayInput): string {
     ...(isPrivate ? { visibility: 'private' } : {}),
   };
   const lines = [`# ${inline(names.title)} ${day}`, '',
-    `${names.line} (${channel.id}) · **Day:** ${day} (${input.timezone}) · **Messages:** ${count}`, '', ...messages.flatMap(m => m.lines)];
+    `${names.line} (${channel.id}) · **Day:** ${day} (${input.timezone}${channel.kind && input.timezone !== 'UTC' ? ', message times in UTC' : ''}) · **Messages:** ${count}`, '', ...messages.flatMap(m => m.lines)];
   const page = `---\n${dumpFrontmatterYaml(frontmatter, { lineWidth: 1000 })}---\n\n${lines.join('\n')}\n`;
   const bytes = Buffer.byteLength(page, 'utf8');
   if (bytes > MAX_SLACK_PAGE_BYTES) throw new SlackPageTooLargeError(bytes);

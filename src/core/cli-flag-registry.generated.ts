@@ -4237,6 +4237,7 @@ init --db-only
 sources --bound-slug-prefixes
 skillpack --name-only
 identity --no-owner-card
+connectors --as-new
 sync --follow
 friction --compare
 migrate --ignore-env-override
@@ -6119,6 +6120,7 @@ recall --mcp-only
 doctor --no-capture
 backup --mode
 episodes --source-id
+transcripts --as-new
 relay --openclaw-gateway-url
 connect --no-accept-pending
 dream --list
@@ -9160,6 +9162,7 @@ doctor --code
 eval --dedup-type-ratio
 maintain --client
 relay --target
+connectors --same
 migrate --expected-state
 doctor --allow-old-serve
 `;
