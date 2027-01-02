@@ -634,7 +634,7 @@ async function planFenceReconcile(db: BrainEngine, page: PageFenceInput, slug: s
 /**
  * The rows of a facts table that repeat another (`repeatedFenceRows`) and have no fact of their own to keep. Two kinds of row stay:
  * one the owner confirmed for everyone, and one whose fact stands below a row that says `world` while its fact is held narrower,
- * because what somebody told for everyone is no repeat of what nobody else can read. So does such a row whose open fact an older version ended.
+ * because what somebody told for everyone is no repeat of what nobody else can read, or of what was taken back. So does such a row whose open fact an older version ended.
  */
 async function repeatsWithoutOwnFact(db: BrainEngine, sourceId: string, slug: string, rows: ParsedFact[], existing: readonly ExistingPageFact[], holds: readonly EndedHold[]): Promise<Map<number, number>> {
   const repeats = repeatedFenceRows(rows);
@@ -642,7 +642,10 @@ async function repeatsWithoutOwnFact(db: BrainEngine, sourceId: string, slug: st
   const involved = new Map(rows.filter(r => repeats.has(r.rowNum) || [...repeats.values()].includes(r.rowNum)).map(r => [r.rowNum, r]));
   const live = new Map(existing.filter(f => f.expired_at == null && involved.get(Number(f.row_num))?.claim === f.fact).map(f => [Number(f.row_num), f]));
   const ended = new Set([...involved.values()].filter(r => holdOfRow(holds, { row_num: r.rowNum, fact: r.claim, visibility: r.visibility })).map(r => r.rowNum));
-  const narrower = [...live].filter(([row, f]) => f.visibility !== 'world' && involved.get(row)!.visibility === 'world');
+  const narrower = existing.flatMap((f): Array<[number, ExistingPageFact]> => {
+    const row = involved.get(Number(f.row_num));
+    return row?.claim === f.fact && row.visibility === 'world' && f.visibility !== 'world' ? [[row.rowNum, f]] : [];
+  });
   const held = await heldWidenings(db, sourceId, narrower.map(([, f]) => Number(f.id)));
   const waiting = new Set([...ended, ...narrower.filter(([, f]) => held.has(Number(f.id))).map(([row]) => row)]);
   const among = waiting.size ? repeatedFenceRows(rows.filter(r => !waiting.has(r.rowNum))) : repeats;

@@ -35,7 +35,8 @@ import { rewriteLiveSegmentedFences, rewriteSegmentedGeneration, segmentedBodyCo
 import { continueDerivationPurges, derivationPurgeState, recordDerivationPurge } from '../page-body/segment-derive.ts';
 import { discoverWithdrawalTargets, withdrawalDiscoveryFailure } from './withdrawal-discovery.ts';
 import { privateFactLostInput } from './private-fact-pages.ts';
-import { ownPageSubjectSql, unbackedEntitySql } from './withdrawal-schema.ts';
+import { ownPageSubjectSql, unbackedEntitySql, withdrawalCoversRowSql } from './withdrawal-schema.ts';
+import { heldRowSaysWorld } from '../trust/fence-guard.ts';
 import { dropPurgedFenceRows } from './purge-overlay.ts';
 import { withdrawalFenceBlocks, withdrawalMatchBatches } from './withdrawal-overlay.ts';
 import { parseTakesFence, TAKES_FENCE_BEGIN } from '../takes-fence.ts';
@@ -86,7 +87,8 @@ export interface PurgeTarget {
 /** The scope a purge covers: every same-fingerprint fact row in the source, visibility and subject. */
 export interface PurgePlan {
   subject: string;
-  /** The labels the claim is purged under: the fact's, or both when a private fact in scope lost a page it came from (privateFactLostInput). */
+  /** The labels the claim is purged under: the fact's, or both when a private fact in scope lost a page it came from (privateFactLostInput), and for a private
+   * fact when its repetition still stands as `world` in a page's text (heldRowSaysWorld) or its words were taken back for everyone too. */
   labels: Array<PurgeTarget['visibility']>;
   factIds: number[];
   takes: Array<{ id: number; page_id: number }>;
@@ -204,14 +206,25 @@ export async function stagingsHoldingClaim(engine: BrainEngine, sourceId: string
   return { stagings, held: await findRequestsHoldingStagings(engine, sourceId, stagings) };
 }
 
+/** See PurgePlan.labels. */
+async function purgeLabels(engine: BrainEngine, target: PurgeTarget, subject: string): Promise<PurgePlan['labels']> {
+  const scope = `f.source_id=$1 AND gbrain_fact_fingerprint(f.fact)=$2 AND ($3='*' OR f.entity_slug=$3 OR ${unbackedEntitySql('f')})`, params = [target.source_id, target.fact_hash, subject];
+  if (await privateFactLostInput(engine, scope, params)) return ['private', 'world'];
+  if (target.visibility !== 'private') return [target.visibility];
+  const reached = (await engine.executeRaw<{ id: number; visibility: string; live: boolean; slug: string | null; fact: string; taken: boolean }>(`SELECT f.id,f.visibility,f.expired_at IS NULL AS live,f.source_markdown_slug AS slug,f.fact,
+      f.expired_at IS NOT NULL AND EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id=f.source_id AND w.visibility='world' AND w.fact_hash IN (gbrain_fact_fingerprint(f.fact),gbrain_fact_fingerprint_v1(f.fact)) AND ${withdrawalCoversRowSql('w', 'f')}) AS taken
+    FROM facts f WHERE ${scope}`, params)).map(f => ({ ...f, id: Number(f.id) }));
+  const taken = reached.some(f => f.id === target.id && f.taken) && !reached.some(f => f.live && f.visibility === 'world');
+  return taken || await heldRowSaysWorld(engine, target.source_id, reached) ? ['private', 'world'] : ['private'];
+}
+
 /** Read-only: everything a purge of `target` would touch. Inside the purge transaction it runs under the source lock. */
 export async function planFactPurge(engine: BrainEngine, target: PurgeTarget, allSubjects: boolean): Promise<PurgePlan> {
   // GBRA-574 A1: a fact on an unbacked name key (no live page) purges source-wide, and every purge of the claim reaches such rows.
   const unbacked = !allSubjects && !!target.entity_slug && !target.entity_slug.includes('/') && (await engine.executeRaw(
     'SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL LIMIT 1', [target.source_id, target.entity_slug])).length === 0;
   const subject = allSubjects || unbacked ? '*' : target.entity_slug ?? '*';
-  const labels: PurgePlan['labels'] = await privateFactLostInput(engine, `f.source_id=$1 AND gbrain_fact_fingerprint(f.fact)=$2 AND ($3='*' OR f.entity_slug=$3 OR ${unbackedEntitySql('f')})`,
-    [target.source_id, target.fact_hash, subject]) ? ['private', 'world'] : [target.visibility];
+  const labels = await purgeLabels(engine, target, subject);
   const factIds: number[] = [];
   for (const label of labels) factIds.push(...(await engine.planFactPurgeIds(target.source_id, label, target.fact_hash, subject)).map(f => Number(f.id)));
   factIds.sort((a, b) => a - b);

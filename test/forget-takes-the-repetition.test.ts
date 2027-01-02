@@ -1,0 +1,209 @@
+/**
+ * Forgetting a private fact takes an agent's repetition of it along: the row that waits for the owner's answer, its question,
+ * and what an edit, a night or a sync would make of them. A fact that somebody told for everyone in the same words stays.
+ * Made-up data, no model call. PGLite, and Postgres through testBackends().
+ */
+import { afterEach, describe, expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { resetGateway } from '../src/core/ai/gateway.ts';
+import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { operationsByName, type OperationContext } from '../src/core/operations.ts';
+import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
+import { performManagedSync } from '../src/core/persistence/sync-run.ts';
+import { decideTrustProposal } from '../src/core/trust/proposals.ts';
+import { durableGitRepo, git } from './helpers/git-publication.ts';
+import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
+import { testBackends } from './helpers/test-backends.ts';
+import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
+
+type Json = Record<string, any>;
+const KARIN = 'people/karin-example', TEA = 'Karin Example likes tea';
+const row = (n: number, visibility: string) => `| ${n} | ${TEA} | fact | 1.0 | ${visibility} | medium |  |  | chat |  |`;
+const page = ['---', 'title: Karin Example', 'type: person', '---', 'Short.', '', '## Facts', '', '<!--- gbrain:facts:begin -->', '| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |',
+  `|${'---|'.repeat(10)}`, row(1, 'private'), '<!--- gbrain:facts:end -->', ''].join('\n');
+afterEach(() => resetGateway());
+
+class Brain {
+  constructor(readonly engine: BrainEngine, readonly ctx: OperationContext, readonly root: string) {}
+  get guest(): OperationContext { return { ...this.ctx, remote: true, takesHoldersAllowList: ['world'] }; }
+  get file() { return join(this.root, `${KARIN}.md`); }
+  op = (name: string, params: Json, ctx = this.ctx) => operationsByName[name]!.handler(ctx, { ...(operationsByName[name]!.mutating ? { request_id: randomUUID() } : {}), ...params }) as Promise<Json>;
+  told = async (params: Json, ctx = this.ctx) => (await this.op('remember', { entity: KARIN, fact: TEA, kind: 'preference', provenance: 'chat', ...params }, ctx)).status as string;
+  forget = async (id: number) => { await settleManagedGitEffects(this.engine); await this.op('forget', { id: String(id) }); await settleManagedGitEffects(this.engine); };
+  purge = async (id: number) => {
+    await settleManagedGitEffects(this.engine);
+    const dry = await this.op('purge_fact', { id, dry_run: true });
+    await this.op('purge_fact', { id, confirm: dry.confirm_token, expected_revision: dry.expected_revision });
+    await settleManagedGitEffects(this.engine);
+  };
+  facts = async () => (await this.engine.executeRaw<{ id: number; visibility: string; live: boolean }>('SELECT id, visibility, expired_at IS NULL AS live FROM facts WHERE fact=$1 ORDER BY id', [TEA])).map(f => ({ ...f, id: Number(f.id) }));
+  live = async () => (await this.facts()).filter(f => f.live);
+  asked = async () => (await this.engine.executeRaw<{ id: number }>("SELECT id FROM trust_proposals WHERE status='pending'")).map(p => Number(p.id));
+  withdrawn = async () => (await this.engine.executeRaw<{ visibility: string }>('SELECT visibility FROM fact_withdrawals ORDER BY visibility')).map(w => w.visibility);
+  /** The reads that give another reader these words. */
+  shown = async () => {
+    const found: string[] = [];
+    for (const [name, params] of [['get_page', { slug: KARIN }], ['search', { query: 'Karin tea' }], ['recall', { entity: KARIN }], ['get_versions', { slug: KARIN, include_body: true }]] as const) {
+      if (JSON.stringify(await this.op(name, params, this.guest)).includes(TEA)) found.push(name);
+    }
+    return found;
+  };
+  night = async () => {
+    await settleManagedGitEffects(this.engine);
+    await runExtractFacts(this.engine, { sourceId: 'default', deferEmbedding: true });
+    await settleManagedGitEffects(this.engine);
+  };
+  sync = async () => {
+    await settleManagedGitEffects(this.engine);
+    await performManagedSync(this.engine, { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true });
+    await settleManagedGitEffects(this.engine);
+  };
+  byHand = async (content: string) => {
+    await settleManagedGitEffects(this.engine);
+    mkdirSync(dirname(this.file), { recursive: true });
+    writeFileSync(this.file, content);
+    git(this.root, 'add', '-A', '.');
+    git(this.root, 'commit', '-qm', 'by hand');
+    await this.sync();
+  };
+  text = () => readFileSync(this.file, 'utf8');
+  edits = 0;
+  edit = () => this.byHand(this.text().replace(/Short\.( \d+)?/, `Short. ${++this.edits}`));
+  /** What `forget` of the private fact did before it took the repetition along. */
+  forgottenBefore = async () => {
+    await settleManagedGitEffects(this.engine);
+    await this.engine.transaction(tx => withCoordinatedWrite(tx, ['default'], async () => {
+      await tx.executeRaw("INSERT INTO fact_withdrawals(source_id,visibility,subject,fact_hash,withdrawn_at) VALUES ('default','private',$1,gbrain_fact_fingerprint($2),now())", [KARIN, TEA]);
+      await tx.executeRaw("UPDATE facts SET expired_at=now(), valid_until=now() WHERE fact=$1 AND visibility='private'", [TEA]);
+    }, TEST_WRITE_ATTRIBUTION));
+  };
+}
+
+for (const backend of testBackends()) describe(backend, () => {
+  const scenario = (name: string, run: (b: Brain) => Promise<void>) => test(name, () => managedBrain(async ({ engine, ctx, root }) => {
+    await engine.setConfig('embedding_disabled', 'true');
+    const b = new Brain(engine, ctx, root);
+    await b.byHand(page);
+    await run(b);
+  }, { databaseUrl: backend === 'postgres' ? process.env.DATABASE_URL : undefined, setup: ({ root }) => { writeFileSync(join(root, 'README.md'), 'Example.\n'); durableGitRepo(root, ['README.md']); } }), 120_000);
+
+  const repeated = async (b: Brain) => {
+    expect(await b.told({ content_origin: 'user_said' }, b.guest)).toBe('inserted');
+    const [own, copy] = await b.live();
+    expect([own!.visibility, copy!.visibility]).toEqual(['private', 'private']);
+    expect(await b.asked()).toHaveLength(1);
+    expect(await b.shown()).toEqual([]);
+    return { own: own!.id, copy: copy!.id };
+  };
+  const gone = async (b: Brain) => {
+    expect(await b.live()).toEqual([]);
+    expect(await b.shown()).toEqual([]);
+  };
+  const staysGone = async (b: Brain, steps: Array<'edit' | 'night' | 'sync'>) => {
+    await gone(b);
+    for (const step of steps) { await b[step](); await gone(b); }
+  };
+
+  for (const steps of [['edit', 'night', 'sync', 'edit'], ['night', 'edit', 'night'], ['sync', 'edit', 'night']] as const) {
+    scenario(`forgetting a private fact takes its repetition and the question along: ${steps.join(', ')}`, async b => {
+      const { own } = await repeated(b);
+      await b.forget(own);
+      expect(await b.asked()).toEqual([]);
+      expect(b.text()).not.toMatch(new RegExp(`\\| ${TEA} \\|`));
+      await staysGone(b, [...steps]);
+      expect(await b.asked()).toEqual([]);
+    });
+  }
+
+  scenario('forgetting the repetition takes the private fact it repeats along too', async b => {
+    const { copy } = await repeated(b);
+    await b.forget(copy);
+    expect(await b.asked()).toEqual([]);
+    await staysGone(b, ['edit', 'night']);
+  });
+
+  scenario('a repetition whose question the owner refused goes with the fact', async b => {
+    const { own } = await repeated(b);
+    await decideTrustProposal(b.engine, (await b.asked())[0]!, 'reject', { confirmation: { via: 'tty' } });
+    await b.forget(own);
+    await staysGone(b, ['edit', 'night']);
+  });
+
+  scenario('a fact forgotten before the repetition went along stays away, and the question closes when it is forgotten again', async b => {
+    const { own } = await repeated(b);
+    await b.forgottenBefore();
+    await staysGone(b, ['night', 'sync']);
+    await b.forget(own);
+    expect(await b.asked()).toEqual([]);
+    await staysGone(b, ['edit', 'night']);
+  });
+
+  scenario('a fact forgotten before the repetition went along stays away through an edit', async b => {
+    await repeated(b);
+    await b.forgottenBefore();
+    await staysGone(b, ['edit', 'night', 'edit']);
+  });
+
+  for (const where of ['below the repetition', 'above it'] as const) scenario(`a fact that somebody wrote for everyone ${where} stays when the private one is forgotten`, async b => {
+    const { own } = await repeated(b);
+    await b.byHand(where === 'above it' ? b.text().replace(row(1, 'private'), `${row(1, 'private')}\n${row(3, 'world')}`) : b.text().replace('<!--- gbrain:facts:end -->', `${row(3, 'world')}\n<!--- gbrain:facts:end -->`));
+    expect((await b.live()).map(f => f.visibility)).toEqual(['private', 'private', 'world']);
+    await b.forget(own);
+    expect(await b.withdrawn()).toEqual(['private']);
+    expect(await b.asked()).toEqual([]);
+    for (const step of ['night', 'edit', 'night'] as const) {
+      await b[step]();
+      expect([...new Set((await b.live()).map(f => f.visibility))]).toEqual(['world']);
+      expect(await b.shown()).toContain('recall');
+    }
+    await b.forget((await b.live())[0]!.id);
+    expect(await b.withdrawn()).toEqual(['private', 'world']);
+    await staysGone(b, ['edit', 'night']);
+  });
+
+  scenario('a repetition that the owner opened for everyone stays when the private fact is forgotten', async b => {
+    const { own } = await repeated(b);
+    expect((await decideTrustProposal(b.engine, (await b.asked())[0]!, 'accept', { confirmation: { via: 'tty' } })).status).toBe('accepted');
+    await b.forget(own);
+    expect(await b.withdrawn()).toEqual(['private']);
+    for (const step of ['night', 'edit', 'night'] as const) { await b[step](); expect(await b.shown()).toContain('recall'); }
+  });
+
+  scenario('forgetting a fact told for everyone ends no private one in its words', async b => {
+    await b.byHand(page.replace(row(1, 'private'), `${row(1, 'private')}\n${row(2, 'world')}`));
+    const [own, open] = await b.live();
+    await b.forget(open!.id);
+    expect(await b.withdrawn()).toEqual(['world']);
+    for (const step of ['night', 'edit', 'night'] as const) { await b[step](); expect((await b.live()).map(f => f.id)).toEqual([own!.id]); }
+    expect(await b.shown()).toEqual([]);
+  });
+
+  scenario('a private fact that nobody repeated is taken back alone', async b => {
+    await b.forget((await b.live())[0]!.id);
+    expect(await b.withdrawn()).toEqual(['private']);
+    await staysGone(b, ['edit', 'night']);
+  });
+
+  for (const first of ['', 'after it was forgotten'] as const) scenario(`purging a private fact takes its repetition along ${first}`.trim(), async b => {
+    const { own } = await repeated(b);
+    if (first) await b.forget(own);
+    await b.purge(own);
+    expect(await b.facts()).toEqual([]);
+    expect(b.text()).not.toContain(TEA);
+    for (const step of ['edit', 'night', 'sync', 'edit'] as const) {
+      await b[step]();
+      expect(await b.facts()).toEqual([]);
+      expect(await b.shown()).toEqual([]);
+    }
+  });
+
+  scenario('a fact that somebody wrote for everyone stays when the private one is purged', async b => {
+    const { own } = await repeated(b);
+    await b.byHand(b.text().replace('<!--- gbrain:facts:end -->', `${row(3, 'world')}\n<!--- gbrain:facts:end -->`));
+    await b.purge(own);
+    for (const step of ['night', 'edit', 'night'] as const) { await b[step](); expect(await b.shown()).toContain('recall'); }
+  });
+});

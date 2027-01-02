@@ -5,6 +5,8 @@ import { fenceOperationError } from '../fence-repair/refusal.ts';
 import { strikeFactsFenceRows, withdrawnFact, withdrawalFenceBlocks } from './withdrawal-overlay.ts';
 import { ambiguousFenceClaims, discoverWithdrawalTargets, forgetDiscoveryFailure, withdrawalMatchBatches } from './withdrawal-discovery.ts';
 import { privateFactLostInput } from './private-fact-pages.ts';
+import { heldRowSaysWorld } from '../trust/fence-guard.ts';
+import { transitionTrustProposal } from '../trust/proposals.ts';
 import { dropPurgedFenceRows, type PurgedRows } from './purge-overlay.ts';
 import { remoteProvenanceFloorSql } from '../search/private-visibility.ts';
 import { outcomeMarkerSql } from './audit-sources.ts';
@@ -74,20 +76,21 @@ function withdrawalAdmitSql(excludePrivate?: boolean): string {
 type Label = 'private' | 'world';
 /**
  * The labels a withdrawal of fact `id` covers its claim under, for `subject` (its own when left out): the fact's, or both when
- * a page that a private fact it ends came from is gone (privateFactLostInput). A caller that takes back `world` facts only
+ * a page that a private fact it ends came from is gone (privateFactLostInput), or when a private fact is taken back whose
+ * repetition the page's text still has as `world` (heldRowSaysWorld). A caller that takes back `world` facts only
  * (`worldOnly`) never reaches a private copy of one.
  */
 export async function withdrawnLabels(engine: BrainEngine, id: number, sourceId: string, opts: { subject?: string; worldOnly?: boolean } = {}): Promise<Label[]> {
-  const ended = await engine.executeRaw<{ id: number; visibility: Label }>(`SELECT l.id, l.visibility FROM facts u
+  const reached = (await engine.executeRaw<{ id: number; visibility: Label; live: boolean; slug: string | null; fact: string }>(`SELECT l.id, l.visibility, l.expired_at IS NULL AS live, l.source_markdown_slug AS slug, l.fact FROM facts u
     CROSS JOIN LATERAL (SELECT COALESCE($3::text, ${factWithdrawalSubjectSql('u')}) AS subject) q
     JOIN facts l ON l.source_id=u.source_id AND l.visibility IN ('private','world') AND gbrain_fact_fingerprint(l.fact)=gbrain_fact_fingerprint(u.fact)
-      AND (l.id=u.id OR (l.visibility='private' AND l.expired_at IS NULL AND ${withdrawalReachedFactSql('q', 'l')}))
-    WHERE u.id=$1 AND u.source_id=$2`, [id, sourceId, opts.subject ?? null]);
-  const label = ended.find(row => Number(row.id) === Number(id))?.visibility;
+      AND (l.id=u.id OR ${withdrawalReachedFactSql('q', 'l')})
+    WHERE u.id=$1 AND u.source_id=$2`, [id, sourceId, opts.subject ?? null])).map(row => ({ ...row, id: Number(row.id) }));
+  const label = reached.find(row => row.id === Number(id))?.visibility;
   if (!label) return [];
   if (label === 'world' && opts.worldOnly) return [label];
-  const copies = ended.filter(row => row.visibility === 'private').map(row => Number(row.id));
-  return copies.length && await privateFactLostInput(engine, 'f.id = ANY($1::bigint[])', [copies]) ? ['private', 'world'] : [label];
+  const copies = reached.filter(row => row.visibility === 'private' && (row.live || row.id === Number(id))).map(row => row.id);
+  return copies.length && await privateFactLostInput(engine, 'f.id = ANY($1::bigint[])', [copies]) || label === 'private' && await heldRowSaysWorld(engine, sourceId, reached) ? ['private', 'world'] : [label];
 }
 
 /**
@@ -120,6 +123,15 @@ export async function planFactWithdrawal(engine: BrainEngine, id: number, source
     .map(r => r.slug).filter(slug => { try { validateSlug(slug); return true; } catch { return false; } });
   const slugs = [...new Set([...affected.map(page => page.slug), ...streams])].sort();
   return { labels, fact, fact_hash, subject, expired: expired === true, existing, affected, slugs };
+}
+
+/** A question whether to open a private fact for everyone ends with the fact. */
+async function closeWideningQuestions(tx: BrainEngine, sourceId: string, fact: string, subject: string): Promise<void> {
+  const [schema] = await tx.executeRaw<{ present: boolean }>("SELECT pg_catalog.to_regclass('public.trust_proposals') IS NOT NULL AS present");
+  if (!schema?.present) return;
+  for (const { id } of await tx.executeRaw<{ id: number }>(`SELECT DISTINCT tp.id FROM facts f JOIN trust_proposals tp ON tp.related_table='facts' AND tp.related_id=f.id AND tp.status='pending'
+      AND tp.action IN ('supersede_fact','confirm') AND tp.before_state->'visibility' IS NOT NULL CROSS JOIN (SELECT $3::text AS subject) q
+    WHERE f.source_id=$1 AND f.visibility='private' AND f.expired_at IS NOT NULL AND gbrain_fact_fingerprint(f.fact)=gbrain_fact_fingerprint($2) AND ${withdrawalReachedFactSql('q', 'f')}`, [sourceId, fact, subject])) await transitionTrustProposal(tx, Number(id), 'pending', 'superseded');
 }
 
 /** Whether withdrawing fact `id` would expire another active fact with it, among the rows `expireFactsByWithdrawal` reaches. */
@@ -201,6 +213,7 @@ export async function recordFactWithdrawal(
       if (labels.length > 1 && expiredIds.length) await tx.executeRaw(`INSERT INTO fact_withdrawals(source_id,visibility,subject,fact_hash,withdrawn_at)
         SELECT DISTINCT w.source_id,w.visibility,f.source_markdown_slug,w.fact_hash,w.withdrawn_at FROM fact_withdrawals w JOIN facts f ON f.source_id=w.source_id AND f.id=ANY($3::bigint[])
           WHERE w.source_id=$1 AND w.fact_hash=gbrain_fact_fingerprint($2) AND w.subject=$4 AND ${onOwnedMemoryPageSql('f')} AND f.source_markdown_slug<>$4 ON CONFLICT DO NOTHING`, [sourceId, row.fact, expiredIds, row.subject]);
+      if (labels.includes('private')) await closeWideningQuestions(tx, sourceId, row.fact, row.subject);
       noteBelief({ kind: 'withdrawn', factIds: expiredIds });
       await dropWithdrawnLabels(tx, sourceId, expiredIds);
       if (!inserted.length) {
