@@ -19,7 +19,7 @@ import { readStdinPayload } from '../../core/stdin-read.ts';
 import { ConnectorClient, probeFailure } from '../../core/connectors/client.ts';
 import { commitConnectorCredentialAsync, deleteCredentialAsync, loadCredential, signInPath } from '../../core/connectors/credentials.ts';
 import { getConnectorProvider, isConnectorProviderName } from '../../core/connectors/registry.ts';
-import { connectorRef, connectorRefArgs, formerSource } from '../../core/connectors/config-keys.ts';
+import { connectorRef, connectorRefArgs, sourceOfName } from '../../core/connectors/config-keys.ts';
 import { accountFlagValue, accountGivenTwice, takeAccountFlag } from './account-flag.ts';
 import { isTokenProviderName, type ChatHistoryProvider, type ConnectorCredential, type ConnectorProviderName, type ProbeResult } from '../../core/connectors/types.ts';
 
@@ -134,7 +134,7 @@ async function probeAndReport(provider: ChatHistoryProvider, cred: ConnectorCred
 }
 
 async function printFirstRun(engine: BrainEngine, provider: ConnectorProviderName, account?: string): Promise<void> {
-  const ref = connectorRef(provider, account), named = connectorRefArgs(ref).join(' '), before = await formerSource(engine, ref);
+  const ref = connectorRef(provider, account), named = connectorRefArgs(ref).join(' '), now = await sourceOfName(engine, ref);
   console.log(
     [
       '',
@@ -146,7 +146,7 @@ async function printFirstRun(engine: BrainEngine, provider: ConnectorProviderNam
       '',
       ...(named === provider ? [] : [
         `Each reader of a source can read its conversations. So name one for this account with --source <id>, and every later sync uses it. Until then nothing of it is brought in.`,
-        ...(before === null ? [] : [`What was saved under this name before went to the source ${before}. If this is the same account, go on there with: gbrain connectors sync ${named} --source ${before}`]), '']),
+        ...(now === null ? [] : [`What was saved under this name before went to the source ${now}. If this is the same account, go on there with: gbrain connectors sync ${named} --source ${now}`, 'Another computer may have named that source, so check that it is the one you want for this account.']), '']),
       `To keep it synced automatically (opt-in; polls your account on a schedule):`,
       `  gbrain config set connectors.${provider}.auto_sync true`,
       `  gbrain autopilot --install`,

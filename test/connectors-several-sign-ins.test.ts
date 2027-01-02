@@ -315,6 +315,99 @@ describe('the source of a sign-in with a name', () => {
     } finally { rmSync(second, { recursive: true, force: true }); }
   })));
 
+  /** Two computers on one brain, signed in to one account under one name. Its conversations went to `apart` from both, and then the owner named `own` on the first. */
+  const moved = (way: 'straight' | 'after signing in again' | 'after signing out', run: (at: {
+    deps: Parameters<typeof makeConnectorSyncHandler>[1] & { fetchImpl: typeof fetch }; there: <T>(run: () => Promise<T>) => Promise<T>; sync: (...args: string[]) => Promise<string>; write: (id: string, minute: number) => void; said: string;
+  }) => Promise<void>) => inHome(() => {
+    const account = talk('first-talk', 1);
+    return withChatgpt({ 'fake-work': account }, async deps => {
+      for (const id of ['apart', 'own']) await addSource(id);
+      await engine.setConfig(autoSyncKey('chatgpt'), 'true');
+      const second = mkdtempSync(join(tmpdir(), 'gbrain-second-computer-')), sync = syncing(deps);
+      const there = <T>(run: () => Promise<T>) => withEnv({ GBRAIN_HOME: second }, run);
+      const signIn = (savedAt: string) => commitConnectorCredentialAsync({ provider: 'chatgpt', account: 'work', strategy: 'browser-session', accessToken: 'fake-work', savedAt });
+      try {
+        await signIn('2027-01-01T00:00:00.000Z');
+        await there(() => signIn('2027-01-01T00:05:00.000Z'));
+        await sync('chatgpt', '--account', 'work', '--source', 'apart');
+        await there(() => sync('chatgpt', '--account', 'work', '--source', 'apart'));
+        if (way === 'after signing out') await captured(() => runConnectorLogout(['chatgpt', '--account', 'work']));
+        if (way !== 'straight') await signIn('2027-01-01T00:10:00.000Z');
+        const said = await sync('chatgpt', '--account', 'work', '--source', 'own');
+        expect(await pages()).toEqual(['apart first-talk', 'own first-talk']);
+        const write = (id: string, minute: number) => { account.conversations.push(...talk(id, minute).conversations); };
+        await run({ deps, there, sync, write, said });
+      } finally { rmSync(second, { recursive: true, force: true }); }
+    });
+  });
+  const due = () => engine.executeRaw("UPDATE config SET value='2026-01-01T00:00:00.000Z' WHERE key LIKE 'connectors.%last_sync_at'");
+
+  for (const way of ['straight', 'after signing in again', 'after signing out'] as const) test(`named anew on one computer, ${way}: another one waits until it is named there`, () => moved(way, async ({ deps, there, sync, write, said }) => {
+    write('new-talk', 3);
+    await due();
+    expect((await there(() => tick('1'))).dispatched).toEqual([]);
+    for (const explicit of [false, true]) expect(await there(() => handle({ provider: 'chatgpt', account: 'work', sourceId: 'own', explicit }, deps))).toMatchObject({ status: 'skipped', reason: 'no_source_yet' });
+    for (const args of [['--all'], ['chatgpt', '--account', 'work'], ['chatgpt', '--account', 'work', '--background']]) expect(await there(() => sync(...args))).toContain("its source isn't chosen yet");
+    const op = there(async () => connectorsOperations.find(op => op.name === 'connector_sync')!.handler({ engine, remote: false, sourceId: 'default', dryRun: false } as never, { provider: 'chatgpt', account: 'work' }));
+    await expect(op).rejects.toMatchObject({ code: 'invalid_params' });
+    expect(await there(() => captured(() => runConnectorStatus(engine, ['chatgpt'])))).toContain("source: its source isn't chosen yet.");
+    expect(await pages()).toEqual(['apart first-talk', 'own first-talk']);
+
+    expect(await there(() => sync('chatgpt', '--account', 'work', '--source', 'own'))).not.toContain('from now on');
+    for (const at of [inHome, there]) {
+      expect(await at(() => sourceOfSignIn(engine, 'chatgpt:work'))).toBe('own');
+      expect(await at(() => sync('chatgpt', '--account', 'work'))).not.toContain('Nothing was synced');
+    }
+    expect(await pages()).toEqual(['apart first-talk', 'own first-talk', 'own new-talk']);
+    expect(said).toContain('chatgpt:work goes to own from now on. Another computer signed in under this name brings in nothing of it until you name its source there too.');
+  }));
+
+  test('named anew and then back: a computer that was not asked again still waits', () => moved('straight', async ({ there, sync, write }) => {
+    await sync('chatgpt', '--account', 'work', '--source', 'apart');
+    write('new-talk', 3);
+    expect(await there(() => sync('chatgpt', '--account', 'work'))).toContain('On this brain its conversations go to apart now.');
+    expect(await pages()).toEqual(['apart first-talk', 'own first-talk']);
+  }));
+
+  test('named anew on one computer: what was purged or deleted there does not come back through another one', () => moved('straight', async ({ deps, there, sync, write }) => {
+    write('purged-talk', 3);
+    write('deleted-talk', 4);
+    await sync('chatgpt', '--account', 'work');
+    expect(await pages()).toEqual(['apart first-talk', 'own deleted-talk', 'own first-talk', 'own purged-talk']);
+    for (const [title, purge] of [['purged-talk', true], ['deleted-talk', false]] as const) {
+      const [page] = await engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE source_id='own' AND title=$1", [title]);
+      const call = async (name: string, args: Record<string, unknown>) => JSON.parse((await dispatchToolCall(engine, name, { slug: page!.slug, ...args }, { remote: false, sourceId: 'own' })).content[0]!.text);
+      const revision = purge ? (await call('delete_page', { purge, dry_run: true })).expected_revision : (await call('get_page', {})).revision;
+      expect(await call('delete_page', { purge, ...(revision ? { expected_revision: revision } : {}) })).not.toHaveProperty('error');
+    }
+    const left = ['apart first-talk', 'own first-talk'];
+    expect(await pages()).toEqual(left);
+    await due();
+    await there(() => tick('1'));
+    await there(() => handle({ provider: 'chatgpt', account: 'work', sourceId: 'own' }, deps));
+    await there(() => sync('--all'));
+    expect(await pages()).toEqual(left);
+    await there(() => sync('chatgpt', '--account', 'work', '--source', 'own'));
+    await sync('chatgpt', '--account', 'work');
+    expect(await pages()).toEqual(left);
+  }));
+
+  test('named anew while another computer is syncing: that sync saves nothing more', () => moved('straight', async ({ deps, there, sync, write }) => {
+    await there(() => sync('chatgpt', '--account', 'work', '--source', 'apart'));
+    write('new-talk', 3);
+    const ownerMoves = async () => { await chooseSourceOfSignIn(engine, 'chatgpt:work', 'own'); };
+    let asked = false;
+    const fetchImpl = (async (url: string, init?: RequestInit) => {
+      if (!asked && url.includes('/conversation/')) { asked = true; await withEnv({ GBRAIN_HOME: home }, ownerMoves); }
+      return deps.fetchImpl(url, init);
+    }) as typeof fetch;
+    await expect(there(() => handle({ provider: 'chatgpt', account: 'work', sourceId: 'apart', explicit: true }, { ...deps, fetchImpl }))).rejects.toThrow('chatgpt:work no longer goes to apart');
+    expect(asked).toBe(true);
+    expect(await pages()).toEqual(['apart first-talk', 'own first-talk']);
+    await sync('chatgpt', '--account', 'work');
+    expect(await pages()).toEqual(['apart first-talk', 'own first-talk', 'own new-talk']);
+  }));
+
   test('a job says when its sign-in is gone or cannot be opened, and not that the source is missing', () => inHome(() => withChatgpt({ 'fake-work': talk('work-talk', 1) }, async deps => {
     await addSource('apart');
     await save('work', 'fake-work');
