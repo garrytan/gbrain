@@ -143,6 +143,9 @@ describe.skipIf(!PROGRAM)('the commands for a collector on the rust-next engine'
     expect(text).toContain('The key for post was refused.');
     expect(currentExitCode()).toBe(1);
     expect(await doctor()).toContain('The key for post was refused.');
+    setCliExitVerdict(0);
+    expect(await sync()).toMatch(/not read now: .* Its last run failed: .*The key for post was refused\./);
+    expect(currentExitCode()).toBe(0);
     expect(begun).toEqual([1, 1]);
   }, 60_000);
 

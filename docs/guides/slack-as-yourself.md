@@ -142,5 +142,7 @@ or the workspace deletes old messages.
 
 To stop, remove the app in Slack, so that the token no longer works, and run
 `gbrain connectors logout slack --account work`. Your pages stay. Only if you want
-them gone too: `gbrain sources archive my-slack` hides them, and after 72 hours
-they are deleted for good.
+them gone too: `gbrain sources archive my-slack` hides them, and
+`gbrain sources purge my-slack --confirm-destructive` deletes them from the brain.
+The Rust engine doesn't have that second command yet, so there they stay, hidden.
+Older backups of your brain keep them either way.

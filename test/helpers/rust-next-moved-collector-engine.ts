@@ -9,7 +9,7 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { RustCollectorStore } from '../../src/cli/rust-next/collector-store.ts';
@@ -154,6 +154,27 @@ describe.skipIf(!PROGRAM)('a collector of a moved brain', () => {
     await ok(['put', at('again'), '--source', 'post', '--force'], '# Post again\n\nThe words of again.\n\nFirst wording.\n');
     await expectOwn('Third wording.', ['since', 'only-there', 'swung']);
   }, 120_000);
+
+  test('an account that a move before this left behind is named, with the way to take it along, and gets no second source', async () => {
+    const files = join(folders[0]!, 'collectors'), says = 'Run gbrain engine back, then gbrain engine move --to <new folder>';
+    renameSync(files, `${files}-away`);
+    try {
+      expect((await gbrain(['sync', '--source', 'post', '--no-embed'])).all).toMatch(/post: it gets nothing new from post here.*Run gbrain engine back/);
+      expect((await gbrain(['doctor'])).all).toContain('post: it gets nothing new from post here');
+      for (const sourceId of ['post', 'post-2', undefined]) await expect(run('me', 'Never.', [], undefined, sourceId)).rejects.toMatchObject({ code: 'invalid_params', suggestion: expect.stringContaining(says) });
+      expect(JSON.parse(await ok(['sources', 'list', '--json'])).sources.map((s: Row) => s.id)).not.toContain('post-2');
+    } finally { rmSync(files, { recursive: true, force: true }); renameSync(`${files}-away`, files); }
+    expect((await gbrain(['sync', '--source', 'kettle', '--no-embed'])).all).not.toContain('nothing new from post');
+    expect((await gbrain(['doctor'])).all).not.toContain('nothing new from post');
+  }, 120_000);
+
+  test('the key of a service that is read here can be looked at and taken out', async () => {
+    const isGone = await gbrain(['connectors', 'status', 'slack', '--account', 'work']);
+    expect(isGone.all).toContain('gbrain connectors auth slack --account work --token -');
+    expect((await gbrain(['connectors', 'auth', 'slack', '--account', 'work', '--token', 'not-on-the-command-line'])).all).toContain('Pipe it on stdin instead');
+    expect((await gbrain(['connectors', 'logout', 'slack', '--account', 'work'])).all).not.toContain('engine_capability_missing');
+    expect((await gbrain(['connectors', 'status', 'chatgpt'])).all).toContain('engine_capability_missing');
+  }, 60_000);
 
   test('what came and was removed on the Rust engine is so in the old brain too, also in a source that was added there', async () => {
     const added = ['new', 'gone', 'remarked'];

@@ -490,6 +490,23 @@ describe.skipIf(!PROGRAM)('collectors on the rust-next engine', () => {
     expect(await conflicts()).toHaveLength(1);
   }, 60_000);
 
+  test('after many updates beside an edit that wasn\'t committed yet only the note of the owner stays, and no save is held', async () => {
+    const folder = join(dir, 'files', source.id), file = join(folder, 'posts/1.md');
+    const price = (n: number) => store.withAccount(source, async run => { expect((await run.savePage(pageOf('1', `Price ${n}.`, { private: false }))).status).toBe('saved'); });
+    await price(30);
+    await until(() => Bun.spawnSync(['git', 'show', 'HEAD:posts/1.md'], { cwd: folder }).stdout.toString().includes('Price 30.'));
+    writeFileSync(file, readFileSync(file, 'utf8').replace('Price 30.', 'Price 30.\n\nI bought two.'));
+    const updates = [29, 28, 27, 26, 25, 24, 23];
+    for (const n of updates) await price(n);
+    expect(Bun.spawnSync(['git', '-c', 'user.name=p', '-c', 'user.email=p@example.com', 'commit', '-qam', 'mine'], { cwd: folder }).exitCode).toBe(0);
+    await until(async () => (await conflicts()).length === updates.length);
+    expect(await conflicts()).toHaveLength(updates.length);
+    await price(22);
+    expect(await conflicts()).toEqual([]);
+    const { content } = await get(source, 'posts/1');
+    expect([30, ...updates, 22].map(n => times(content, `Price ${n}.`)).concat(times(content, 'I bought two.')), content).toEqual([0, ...updates.map(() => 0), 1, 1]);
+  }, 60_000);
+
   test('a run that waits for the same account says so', async () => {
     const lock = await acquirePageLock(collectorLockName(source.account), { lockRoot: files });
     try { expect((await store.withAccount(source, async () => {})).stopped?.reason).toBe('busy'); } finally { await lock!.release(); }

@@ -1,7 +1,9 @@
 /** `gbrain sync`, `gbrain sources status` and the doctor for a source of the opt-in rust-next engine that a collector fills (`src/core/connectors/collectors.ts`). */
+import { takeAccountFlag } from '../../commands/connectors/account-flag.ts';
 import type { GBrainConfig } from '../../core/config.ts';
 import { COLLECTORS, type Collectors } from '../../core/connectors/collectors.ts';
 import type { CollectorRunResult, CollectorStop } from '../../core/connectors/saving.ts';
+import { isTokenProviderName } from '../../core/connectors/types.ts';
 import { collectorFile, collectorState } from '../../core/rust-next/collector-settings.ts';
 import { AUTOPILOT_LOOKS_SECONDS, collectorFacts, type SourceFacts } from '../../core/source-state.ts';
 import { rustNextConfig } from './client.ts';
@@ -19,6 +21,13 @@ const PASSES: ReadonlyArray<CollectorStop['reason']> = ['rate_limited', 'run_lim
 const trouble = (run: CollectorRunResult | null) => run?.stopped && !PASSES.includes(run.stopped.reason) ? run.stopped.message : undefined;
 const at = (ms: number) => new Date(ms).toISOString().slice(0, 16).replace('T', ' ');
 
+/** `gbrain connectors auth`, `status` and `logout` for a service that a collector reads. Its key is kept beside the brain, so none of them opens it. False: it's about something this engine doesn't have. */
+export async function runRustNextSignIn(args: string[]): Promise<boolean> {
+  if (!['auth', 'status', 'logout'].includes(args[0]!) || !takeAccountFlag(args).rest.some(arg => isTokenProviderName(arg) && Object.hasOwn(COLLECTORS, arg))) return false;
+  await (await import('../../commands/connectors/index.ts')).runConnectors(null as never, args);
+  return true;
+}
+
 /** One run of the source's collector. `onlyWhenDue`: nobody named the source, so it keeps to how often its service is read. */
 export async function syncCollector(gbrain: GBrainConfig, source: string, { full, onlyWhenDue }: { full: boolean; onlyWhenDue: boolean }, collectors: Collectors = COLLECTORS): Promise<CollectorRan> {
   const { dir } = rustNextConfig(gbrain);
@@ -29,7 +38,7 @@ export async function syncCollector(gbrain: GBrainConfig, source: string, { full
     if (!Object.hasOwn(collectors, service)) return { service, run: last, failed: `This version of gbrain has no collector for ${service}, so the source wasn't read. Its pages stay. Run gbrain upgrade, then gbrain sync --source ${source}.` };
     const { everyMinutes, load } = collectors[service]!;
     const next = last && Math.max(last.more ? 0 : last.startedAt + everyMinutes * 60_000, last.stopped?.reason === 'rate_limited' ? last.stopped.retryAt ?? 0 : 0);
-    if (onlyWhenDue && next && next > Date.now()) return { service, run: last, waits: `not read now: its next turn is ${at(next)} UTC. To read it now: gbrain sync --source ${source}` };
+    if (onlyWhenDue && next && next > Date.now()) return { service, run: last, waits: `not read now: its next turn is ${at(next)} UTC. To read it now: gbrain sync --source ${source}${trouble(last) ? `. Its last run failed: ${trouble(last)}` : ''}` };
     const [{ RustCollectorStore }, collector] = await Promise.all([import('./collector-store.ts'), load()]);
     const store = new RustCollectorStore(gbrain, { full });
     const run = await store.withAccount(await store.source(source), run => collector.collect(run));

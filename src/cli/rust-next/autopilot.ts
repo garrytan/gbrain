@@ -100,7 +100,7 @@ export async function runRustNextAutopilot(config: GBrainConfig, args: string[])
   // Otherwise the engine would open the brain anew each round, and so would whoever asks between two.
   const kept = keeper(rustNextConfig(config));
   say(`starting, a round every ${every / 1000} s`);
-  // Nothing syncs Slack or the chats here, so this is what encrypts a sign-in from before encryption and tries it.
+  // Nothing syncs the chats here, so this is what encrypts a sign-in from before encryption and tries it.
   void import('../../core/connectors/sign-in-custody.ts').then(m => m.tendSignIns()).catch(() => { /* silent-read-ok: doctor names what is still readable */ });
   for (let paused = false; !stop.signal.aborted;) {
     beat();

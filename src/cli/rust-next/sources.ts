@@ -9,10 +9,11 @@ import { gitChildEnv } from '../../core/git-env.ts';
 import { cloneRepo, parseRemoteUrl } from '../../core/git-remote.ts';
 import { cliRenderContext, renderNotice } from '../../core/agent-output.ts';
 import { keptFilesNotice, keptOrNone, sweepKeptFilesOfRustNext } from '../../core/kept-files.ts';
+import { COLLECTOR_KIND } from '../../core/connectors/collector-config.ts';
 import { collectorToAdd } from '../../core/connectors/collectors.ts';
 import { opError } from '../../core/ops/contract.ts';
 import { parseGoogleSourceConfig } from '../../core/google/source-config.ts';
-import { collectorSources } from '../../core/rust-next/collector-settings.ts';
+import { collectorIds, collectorSources } from '../../core/rust-next/collector-settings.ts';
 import { GOOGLE_LIMIT, configThere, googleSettings, lacksHere, notAddedYet, refusedHere } from '../../core/rust-next/google-settings.ts';
 import { rustNextRefusal } from '../../core/rust-next/refusal.ts';
 import { isValidSourceId } from '../../core/source-id.ts';
@@ -302,7 +303,20 @@ const SAME_ANYWAY = {
   has: ['--no-hard-deadline', '--yes', '--foreground', '--no-delegate', '--no-lanes', '--serial', '--no-bulk', '--no-schema-pack', '--no-extract', '--retry-failed', '--reset-checkpoint', '--acknowledge-managed', '--break-lock', '--force-break-lock'],
 };
 
-/** `notAddedYet`, and for a source that `gbrain sources add` refuses, why it does and what else its owner can do. */
+/** Sources that a collector filled in the old brain, of a brain that was moved before `gbrain engine move` took their accounts along: nothing reads them here. */
+export async function leftBehind(gbrain: GBrainConfig, config: RustNextConfig, sources: Array<{ id: string }>): Promise<Array<{ id: string; service: unknown; account: unknown }>> {
+  if (!('moved_from' in gbrain)) return [];
+  const taken = new Set(collectorIds(config.dir)), left = [];
+  for (const { id } of sources.filter(s => !taken.has(s.id))) {
+    const { was } = (await ask(config, { op: 'filled', source: id, of: [] })).filled as { was: { config?: unknown } | null };
+    const { kind, service, account_id: account } = configThere(was?.config);
+    if (kind === COLLECTOR_KIND) left.push({ id, service, account });
+  }
+  return left;
+}
+export const MOVE_AGAIN = 'Run gbrain engine back, then gbrain engine move --to <new folder>: that takes the account along';
+
+/** `notAddedYet`, and for a source that `gbrain sources add` refuses, why it does and what else its owner can do. Those that were `leftBehind` too. */
 export async function notAddedHere(gbrain: GBrainConfig, config: RustNextConfig, sources: Array<{ id: string; archived: boolean }>): Promise<Array<{ id: string; says: string }>> {
   const all = notAddedYet(gbrain, config.dir, sources);
   for (const one of all) {
@@ -310,7 +324,9 @@ export async function notAddedHere(gbrain: GBrainConfig, config: RustNextConfig,
     const lacks = await ask(config, { op: 'filled', source: one.id, of: [] }).then(({ filled }) => lacksHere(parseGoogleSourceConfig(configThere((filled as { was: { config?: unknown } | null }).was?.config), '')), () => '');
     if (lacks) one.says = refusedHere(one.id, lacks);
   }
-  return all;
+  // silent-read-ok: a reminder too.
+  const left = await leftBehind(gbrain, config, sources.filter(s => !s.archived)).catch(() => []);
+  return [...all, ...left.map(({ id, service }) => ({ id, says: `it gets nothing new from ${service} here, because this brain was moved before gbrain could take the account along. Its pages stay. ${MOVE_AGAIN}` }))];
 }
 
 export async function runRustNextSync(gbrain: GBrainConfig, args: string[]): Promise<void> {

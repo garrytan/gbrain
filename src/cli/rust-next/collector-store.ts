@@ -27,7 +27,7 @@ import { purgedItem, textOfDeleted, type DeletedThere } from '../../core/rust-ne
 import { slugifyPath } from '../../core/sync.ts';
 import { ask, rustNextConfig, type RustNextConfig } from './client.ts';
 import { runRustNextCommand } from './save.ts';
-import { all, newSource } from './sources.ts';
+import { all, leftBehind, MOVE_AGAIN, newSource } from './sources.ts';
 
 const WRITE_OUT_MS = 10_000;
 const ALIVE_MS = 60_000;
@@ -84,6 +84,8 @@ export class RustCollectorStore implements CollectorStore {
 
   private async add(spec: CollectorSourceSpec): Promise<CollectorSource> {
     const { service } = spec.account;
+    const left = (await leftBehind(this.gbrain, this.config, await all(this.config))).find(source => source.service === service && source.account === spec.account.id);
+    if (left) throw new OperationError('invalid_params', `The source ${left.id} has the pages of this ${service} account, and this brain was moved before gbrain could take the account along.`, `Nothing was made. ${MOVE_AGAIN}.`);
     const isTaken = async (id: string) => (await all(this.config)).some(source => source.id === id);
     if (spec.sourceId && await isTaken(spec.sourceId)) throw new OperationError('invalid_params', `${spec.sourceId} is a source already, and not one of ${service}.`, 'Nothing was made. Choose another name.');
     const id = spec.sourceId ?? (await isTaken(service) ? `${service}-${randomUUID().slice(0, 8)}` : service);
@@ -337,12 +339,16 @@ class RustRun {
   }
 
   /** Before the brain gets it: a run that breaks off then still knows its own text. `save`: the write that takes it there, if it isn't there already. */
-  private note({ item, part, isText }: Of, slug: string, page: ParsedMarkdown, save?: string): void {
+  private async note({ item, part, isText }: Of, slug: string, page: ParsedMarkdown, save?: string): Promise<void> {
     const before = this.items.all.get(item), made = madeOf(renderedParts(page)), isMade = (one: Made) => one.text === made.text && isDeepStrictEqual(one.fields, made.fields);
     const last = before?.slug === slug && (before.part ?? part) === part ? before.made.at(-1) : undefined;
     if (!save && last && isMade(last)) return;
     const by = save ? { save, ...(isText ? { adds: true as const } : {}) } : {};
-    this.items.set({ item, slug, ...(part === undefined ? {} : { part }), made: [...(before?.made ?? []).filter(old => !isMade(old)), { ...made, ...by }].slice(-MADE_MOST) });
+    const all = [...(before?.made ?? []).filter(old => !isMade(old)), { ...made, ...by }];
+    // Beside an edit that nobody has committed yet, the page can go back to the last text that is in Git, and each save after that can be held.
+    let from = all.length - 1;
+    if (all.length > MADE_MOST) for (from--; from > 0 && await this.isWaiting(all[from]!.save);) from--;
+    this.items.set({ item, slug, ...(part === undefined ? {} : { part }), made: all.slice(Math.max(0, Math.min(from, all.length - MADE_MOST))) });
   }
 
   /**
@@ -433,7 +439,7 @@ class RustRun {
       const answered = (status: 'saved' | 'unchanged') => { this.forget(of.item); this.result[status]++; return { status, slug: name }; };
       this.check();
       const isThere = page && !requestId && same(text, parseMarkdown(page.content)), id = requestId ?? randomUUID();
-      this.note(of, name, made, isThere ? undefined : id);
+      await this.note(of, name, made, isThere ? undefined : id);
       if (isThere) return answered(restored ? 'saved' : 'unchanged');
       let saved: Saved;
       try {
@@ -469,11 +475,20 @@ class RustRun {
     for (const item of [...this.items.all.values()].filter(({ made }) => made.some(({ save }) => save === requestId))) this.items.set({ ...item, made: item.made.filter(({ save }) => save !== requestId) });
     await this.ofWrite('cancel_write_request', requestId);
   }
+  /** Whether a save isn't in Git, though it is meant to be. */
+  private async isWaiting(requestId?: string): Promise<boolean> {
+    const git = requestId && (await this.savedAs(requestId))?.persistence?.git_state;
+    return !!git && ['queued', 'superseded', 'conflict', 'undone'].includes(git);
+  }
   /** Whether Git kept it out. Null: it never arrived here. */
   private async isHeld(requestId: string): Promise<boolean | null> {
+    const saved = await this.savedAs(requestId);
+    return saved && saved.state === 'conflict';
+  }
+  private async savedAs(requestId: string): Promise<{ state?: string; persistence?: { git_state?: string } } | null> {
     try {
-      const { source_id, state } = await this.ofWrite('get_write_request', requestId);
-      return source_id === this.source.id ? state === 'conflict' : null;
+      const saved = await this.ofWrite('get_write_request', requestId);
+      return saved.source_id === this.source.id ? saved : null;
     } catch (error) {
       if (error instanceof OperationError && error.code === 'not_found') return null;
       throw error;
