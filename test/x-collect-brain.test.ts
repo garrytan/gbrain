@@ -107,6 +107,27 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
       expect(await w.read(mentions, false)).not.toContain('harbour');
     });
 
+    test('what its author deleted goes when it stood beside another post, and when everything was read again before', async () => {
+      const w = await world();
+      const quoted = xPost(T('2026-06-14T09:00:00Z'), ALICE, 'Down at the harbour');
+      const mention = xPost(T('2026-06-13T12:00:00Z'), ALICE, 'The lighthouse, @olive_example');
+      const old = xPost(T('2026-03-01T12:00:00Z'), ALICE, 'The pier, @olive_example');
+      const own = xPost(T('2026-06-14T10:00:00Z'), w.owner, 'Look at this', { refs: [{ type: 'quoted', id: quoted.id }] });
+      w.fake.posts.push(own, quoted, mention, old);
+      expect(await w.sync()).toMatchObject({ status: 'synced', added: 3 });
+      const posts = w.at('posts', '2026-06-14');
+      expect(await w.read(posts, false)).toContain('harbour');
+      w.fake.posts = [own, quoted];
+      w.clock.now += HOUR;
+      expect(await w.sync({ full: true })).toMatchObject({ deleted: 2 });
+      expect(Object.keys(await w.pages())).toEqual([posts]);
+      w.fake.posts = [own];
+      w.clock.now += DAY;
+      expect(await w.sync()).toMatchObject({ status: 'synced', modified: 1 });
+      for (const remote of [false, true]) expect(await w.read(posts, remote)).not.toContain('harbour');
+      expect(await w.read(posts, false)).toContain('Look at this');
+    });
+
     test('the owner adds an account and later changes one setting and the limit', async () => {
       const w = await world();
       expect(w.source).toMatchObject({ id: `x-${w.owner}`, account: { service: 'x', id: w.owner, label: '@olive_example' }, ownerOnly: true, settings: { timezone: 'UTC' } });

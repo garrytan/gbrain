@@ -63,6 +63,8 @@ interface XSavedDay {
   /** Empty: known from its page alone, which may lack what came after it. */
   print: string;
   numbers: string;
+  /** What X showed of the posts beside them. */
+  others: string;
   ids: string[];
   pages: number;
   isPartial?: true;
@@ -234,7 +236,7 @@ class XRun {
     const { days } = this.at.get(s)!;
     const pages = days[day] ? 0 : (await this.pagesMade()).get(`${s}/${day}`) ?? 0;
     if (!pages) return days[day];
-    const saved: XSavedDay = { print: '', numbers: '', ids: [], pages };
+    const saved: XSavedDay = { print: '', numbers: '', others: '', ids: [], pages };
     for (let i = 1; i <= pages; i++) {
       const header = await this.headerOf(xDayItem(s, day, i));
       saved.ids.push(...String(header?.post_ids ?? '').split(' ').filter(Boolean));
@@ -348,6 +350,11 @@ class XRun {
       if (list) list.push(post); else days.set(day, [post]);
     }
     for (const day of Object.keys(this.at.get(s)!.days)) if (!days.has(day) && calendar.startOf(day) >= downTo && calendar.startOf(day) < span.to) days.set(day, []);
+    // Further back only the pages tell of a day X lists nothing of any more.
+    if (downTo < calendar.dayStart(this.start - LOOKBACK_DAYS[s] * DAY) && downTo < span.to) {
+      const [first, last] = [calendar.key(downTo), calendar.key(span.to - 1)];
+      for (const day of await this.daysMade(s)) if (day >= first && day <= last && !days.has(day) && calendar.startOf(day) >= downTo) days.set(day, []);
+    }
     for (const day of [...days.keys()].sort().reverse()) {
       const posts = days.get(day)!;
       await this.saveDay(s, day, posts, { isPartial: isWhole ? false : undefined });
@@ -395,8 +402,12 @@ class XRun {
     const print = xDayPrint(sorted, partly);
     const numbers = xNumbersPrint(sorted);
     position.oldest = Math.min(position.oldest ?? Infinity, calendar.startOf(day));
-    if (!isAgain && before?.print === print && (before.numbers === numbers || !this.looking.has(s))) return;
-    const others = await this.othersOf(sorted);
+    const isSame = !isAgain && before?.print === print;
+    if (isSame && !this.looking.has(s)) return;
+    // Somebody else's post shown beside them can go or change while they stay as they are.
+    const { others, isSure } = await this.othersOf(sorted);
+    const shown = xDayPrint([...others.values()].sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : 1)));
+    if (isSame && before.numbers === numbers && (before.others === shown || !isSure)) return;
     await this.knowPeople([...sorted, ...others.values()].map(post => post.author));
     const users = new Map(Object.entries(this.people).flatMap(([id, { user }]) => user ? [[id, user] as const] : []));
     const pages = renderXDay({ account: this.account, stream: s, day, zones: calendar, posts: sorted, others, users, isPartial: partly });
@@ -409,7 +420,7 @@ class XRun {
     }
     // The posts of a part that is no longer needed stand in the parts before it, so it goes only once those are saved.
     if (!isOpen) isOpen = !await this.dropPages(s, day, pages.length + 1, pagesBefore);
-    position.days[day] = { print, numbers, ids: sorted.map(post => post.id), pages: isOpen ? Math.max(pages.length, pagesBefore) : pages.length, ...(partly ? { isPartial: true as const } : {}), ...(isOpen ? { isOpen: true as const } : {}) };
+    position.days[day] = { print, numbers, others: shown, ids: sorted.map(post => post.id), pages: isOpen ? Math.max(pages.length, pagesBefore) : pages.length, ...(partly ? { isPartial: true as const } : {}), ...(isOpen ? { isOpen: true as const } : {}) };
   }
 
   private async leaveDay(s: XStream, day: string): Promise<void> {
@@ -438,13 +449,13 @@ class XRun {
     return isDone;
   }
 
-  /** What the posts answer, quote or repost. One X doesn't show is left out. */
-  private async othersOf(posts: readonly XPost[]): Promise<Map<string, XPost>> {
+  /** What the posts answer, quote or repost. One X doesn't show is left out. `isSure`: X said of each whether it is there. */
+  private async othersOf(posts: readonly XPost[]): Promise<{ others: Map<string, XPost>; isSure: boolean }> {
     const here = new Map(posts.map(post => [post.id, post]));
     const ids = [...new Set(posts.flatMap(post => post.refs.map(ref => ref.id)))];
-    const { found } = await this.api.posts(ids.filter(id => !here.has(id)), { signal: this.run.signal });
+    const { found, gone } = await this.api.posts(ids.filter(id => !here.has(id)), { signal: this.run.signal });
     for (const id of ids) if (here.has(id)) found.set(id, here.get(id)!);
-    return found;
+    return { others: found, isSure: ids.every(id => found.has(id) || gone.has(id)) };
   }
 
   private async knowPeople(ids: readonly string[]): Promise<void> {

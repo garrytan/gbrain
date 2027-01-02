@@ -309,6 +309,79 @@ describe('a daily look that is cut short', () => {
   });
 });
 
+describe('a post that its author deleted', () => {
+  const shown = (w: ReturnType<typeof world>) => Object.values(w.pages()).join('\n').includes('harbour');
+
+  for (const type of ['quoted', 'replied_to'] as const) for (const author of [OWNER, ALICE]) {
+    test(`leaves the page it was shown on beside another (${type}, ${author === OWNER ? 'own post' : 'mention'})`, async () => {
+      const w = world({ users: { [OWNER]: { name: 'Olive Example', username: 'olive_example' }, [ALICE]: { name: 'Alice Example', username: 'alice_example' }, '300': { name: 'Bob Example', username: 'bob_example' } } });
+      const theirs = xPost(T('2026-06-15T09:00:00Z'), '300', 'Down at the harbour');
+      const about = xPost(T('2026-06-15T10:00:00Z'), author, author === OWNER ? 'Look at this' : 'Look, @olive_example', { refs: [{ type, id: theirs.id }] });
+      w.fake.posts.push(about, theirs);
+      await w.run();
+      expect(shown(w)).toBe(true);
+      w.clock.now += DAY;
+      expect(await w.run()).toMatchObject({ saved: 0 });
+      w.fake.posts = [about];
+      w.clock.now += DAY - HOUR;
+      expect(await w.run()).toMatchObject({ saved: 0 });
+      w.clock.now += HOUR;
+      expect(await w.run()).toMatchObject({ stopped: null, aside: 0 });
+      expect(shown(w)).toBe(false);
+      expect(Object.values(w.pages()).join('\n')).toContain('Look');
+    });
+  }
+
+  test('stays while X says nothing about it', async () => {
+    const w = world({ problems: {} });
+    const theirs = xPost(T('2026-06-14T09:00:00Z'), ALICE, 'Down at the harbour');
+    const about = xPost(T('2026-06-14T10:00:00Z'), OWNER, 'Look', { refs: [{ type: 'quoted', id: theirs.id }] });
+    w.fake.posts.push(theirs, about);
+    await w.run();
+    w.fake.posts = [about];
+    w.fake.problems![theirs.id] = null;
+    w.clock.now += DAY;
+    await w.run();
+    expect(shown(w)).toBe(true);
+    w.fake.problems = {};
+    w.clock.now += DAY;
+    await w.run();
+    expect(shown(w)).toBe(false);
+  });
+
+  for (const [name, before] of [
+    ['after another time zone was chosen', async w => { w.settings.timezone = 'America/Los_Angeles'; w.clock.now += HOUR; await w.run(); }],
+    ['when everything was read again before', async w => { await w.forget(); w.clock.now += HOUR; await w.run(); }],
+  ] as Array<[string, (w: ReturnType<typeof world>) => Promise<void>]>) for (const isLast of [false, true]) {
+    test(`leaves its page ${name}${isLast ? ', and that was with the post gone' : ''}`, async () => {
+      const w = world();
+      w.fake.posts.push(xPost(T('2026-06-15T02:00:00Z'), ALICE, 'Down at the harbour, @olive_example'));
+      await w.run();
+      if (isLast) w.fake.posts = [];
+      await before(w);
+      w.fake.posts = [];
+      w.clock.now += DAY;
+      await w.run();
+      expect(w.pages()).toEqual({});
+    });
+  }
+
+  test('leaves a page from long ago when everything is read again, also in several runs, and one X still has stays', async () => {
+    const w = world({ unlisted: new Set() });
+    const [gone, hidden] = [xPost(T('2026-02-03T10:00:00Z'), ALICE, 'Down at the harbour, @olive_example'), xPost(T('2026-02-01T10:00:00Z'), ALICE, 'Up on the hill, @olive_example')];
+    w.fake.posts.push(hidden, gone, ...many(250, T('2026-06-14T10:00:00Z'), 8 * HOUR, ALICE, 'Hi @olive_example'));
+    await w.run();
+    const before = w.pages();
+    expect(Object.keys(before)).toContain('mentions/2026-02-03');
+    w.fake.posts.splice(w.fake.posts.indexOf(gone), 1);
+    w.fake.unlisted!.add(hidden.id);
+    await w.forget();
+    for (let i = 0; i < 4; i++) { w.clock.now += HOUR; await w.run(i < 3 ? 2 : undefined); }
+    delete before['mentions/2026-02-03'];
+    expect(w.pages()).toEqual(before);
+  });
+});
+
 describe('long histories and gaps', () => {
   test('a run that ends in the middle goes on there, and the newest days come first', async () => {
     const w = world();

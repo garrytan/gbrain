@@ -55,13 +55,14 @@ After the first sync autopilot reads the account every 30 minutes.
 
 - **Edits** arrive with the next run.
 - **Deleted posts and new numbers:** once a day GBrain looks at the last 7 days of posts and 2 days of mentions again. A
-  post X says is gone leaves its page. One that is only missing from a list stays. What is deleted later isn't noticed.
+  post X says is gone leaves its page, also one that only stands beside another as its answer or quote. One that is only
+  missing from a list stays. What is deleted later is noticed only when everything is read again.
   A day whose posts are all gone loses its page, unless somebody wrote on it: then the page stays with that alone.
 - **History:** X lists the newest 3,200 posts and 800 mentions of an account. Everything older, and a long time without a
   run, comes from X's archive search, which needs pay-per-use or Enterprise access. Without that access GBrain reads the last
   7 days and what X lists, notes what may be missing, and tries again later. `gbrain sync` then says that something is waiting.
 - **Starting over:** `gbrain sync --source x --full` reads everything X gives again. Nothing leaves a page only because X no
-  longer lists it.
+  longer lists it, and what X says is gone goes, however old it is, as far back as X's lists or its archive search reach.
 
 ## Search X live
 
@@ -78,7 +79,7 @@ Without `--since` it covers the last 7 days. Anything older needs archive access
 ## Cost
 
 X charges the app's owner for what it hands out: on January 1, 2027, $0.005 a post and $0.01 a person, and the same one
-only once a day. GBrain counts that per month and shows it with every search. What collecting has read that day isn't counted
+only once a day. The posts that yours answer or quote count as well, and the daily look reads the last days again. GBrain counts all that per month and shows it with every search. What collecting has read that day isn't counted
 again; the same search twice is, so the count can be higher than the bill, which is at console.x.com.
 
 With `--limit-usd 50`, searching stops at $45 and collecting at $50, until the next month. So a month with many searches
