@@ -12,7 +12,7 @@ import { spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { restClient, type GitHubClient } from '../lib/gh-issue.ts';
-import { READY_DOCS } from './plan.ts';
+import { READY_DOCS } from './text.ts';
 
 const ROOT = resolve(import.meta.dir, '..', '..');
 const SHA = /^[0-9a-f]{40}$/;

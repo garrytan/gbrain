@@ -48,7 +48,7 @@ const step = (job: Job, name: string) => job.steps!.find(s => s.name === name)!;
 const bash = (script: string, env: Record<string, string>, cwd = root) =>
   spawnSync('bash', ['-c', script], { cwd, encoding: 'utf8', env: { PATH: process.env.PATH, ...env } });
 
-const CHEAP = ['changes', 'cheap-tier', 'dependency-audit', 'enumeration-census-tests', 'executed-receipts', 'gitleaks', 'security-regressions', 'stress-changed-tests', 'typecheck', 'unit-suite-gate', 'verify'];
+const CHEAP = ['changes', 'cheap-tier', 'dependency-audit', 'enumeration-census-tests', 'executed-receipts', 'gitleaks', 'pull-request-receipts', 'security-regressions', 'stress-changed-tests', 'typecheck', 'unit-suite-gate', 'verify'];
 const FULL_ONLY = ['serial-tests', 'slow-brainbench-e2e', 'brainbench', 'slow-entity-resolve-perf', 'test', 'admin-browser',
   'shared-skills-compatibility', 'coverage-report', 'test-status', 'full-suite'];
 
@@ -93,7 +93,7 @@ describe('full CI on pull requests', () => {
   // waits for its other needs to succeed.
   test('Dynamic CI skips a gated pull-request lane only on an exact false verdict and never filters another event', () => {
     const gated = Object.keys(unit.jobs['dynamic-ci']!.outputs!).sort();
-    expect(gated).toEqual(['enumeration-census-tests', 'native-locks', 'security-regressions', 'stress-changed-tests']);
+    expect(gated).toEqual(['enumeration-census-tests', 'native-locks', 'security-regressions']);
     const selected = { 'native-scope': 'primary', convergence: 'run' };
     const all = runs(unit, { event: 'pull_request', outputs: selected });
     for (const verdict of ['', 'true']) {
@@ -119,10 +119,10 @@ describe('full CI on pull requests', () => {
     const step = filter.steps!.find(s => s.uses?.startsWith('trunk-io/dynamic-ci@'))!;
     const rawKeys = String(step.with!['job-keys']!);
     const smokeKeys = template(rawKeys, { event: 'pull_request', outputs: { 'native-scope': 'smoke' } }).split(',');
-    expect(smokeKeys).toEqual(['security-regressions', 'stress-changed-tests', 'enumeration-census-tests']);
+    expect(smokeKeys).toEqual(['security-regressions', 'enumeration-census-tests']);
     for (const scope of ['primary', 'full', '']) {
       const keptKeys = template(rawKeys, { event: 'pull_request', outputs: { 'native-scope': scope } }).split(',');
-      expect(keptKeys, scope || 'empty').toEqual(['security-regressions', 'native-locks', 'stress-changed-tests', 'enumeration-census-tests']);
+      expect(keptKeys, scope || 'empty').toEqual(['security-regressions', 'native-locks', 'enumeration-census-tests']);
     }
     // With native-locks omitted from job-keys (empty verdict), changes alone still skips native-locks on smoke PRs.
     expect(runs(unit, { event: 'pull_request', outputs: { 'native-scope': 'smoke', convergence: 'skip' }, verdicts: {} })).not.toContain('native-locks');
@@ -548,15 +548,20 @@ describe('full CI on pull requests', () => {
       expect(aggregate({ ...green, PERSISTENCE: 'cancelled' }).status).toBe(1);
     });
 
-    test.each([['SECURITY', 'DCI_SECURITY', {}], ['STRESS', 'DCI_STRESS', {}], ['NATIVE', 'DCI_NATIVE', { NATIVE_SCOPE: 'primary' }]] as const)('%s may skip only when Trunk Dynamic CI said false', (lane, verdict, selected) => {
+    test.each([['SECURITY', 'DCI_SECURITY', {}], ['NATIVE', 'DCI_NATIVE', { NATIVE_SCOPE: 'primary' }]] as const)('%s may skip only when Trunk Dynamic CI said false', (lane, verdict, selected) => {
       expect(aggregate({ ...green, ...selected, [lane]: 'skipped', [verdict]: 'false' }).status).toBe(0);
       for (const other of ['', 'true']) expect(aggregate({ ...green, ...selected, [lane]: 'skipped', [verdict]: other }).status, other).toBe(1);
       expect(aggregate({ ...green, ...selected, [lane]: 'failure', [verdict]: 'false' }).status).toBe(1);
     });
 
+    test('the stress gate waits for no other job, so a skipped one fails the tier', () => {
+      expect(unit.jobs['stress-changed-tests']!.needs).toBeUndefined();
+      expect(aggregate({ ...green, STRESS: 'skipped' }).status).toBe(1);
+    });
+
     test('a failed changes job fails the tier even when Trunk said false for every gated lane', () => {
       expect(aggregate({ ...green, CHANGES: 'failure', NATIVE: 'skipped', NATIVE_SCOPE: '', PERSISTENCE: 'skipped', CONVERGENCE: '',
-        DCI_NATIVE: 'false', SECURITY: 'skipped', DCI_SECURITY: 'false', STRESS: 'skipped', DCI_STRESS: 'false' }).status).toBe(1);
+        DCI_NATIVE: 'false', SECURITY: 'skipped', DCI_SECURITY: 'false' }).status).toBe(1);
     });
   });
 });

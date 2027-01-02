@@ -6,7 +6,7 @@
  *
  *   bun run test:stress [files…] [--iterations N] [--base <ref>] [--head <ref>]
  *                       [--postgres] [--seed N] [--first-iteration N] [--randomize]
- *                       [--work <json>] [--out <dir>] [--dry-run]
+ *                       [--work <json>] [--out <dir>] [--dry-run] [--workers N]
  *
  * Files default to the test files changed versus the merge base with
  * origin/master (plus direct importers of changed test/helpers/ files, by the
@@ -19,6 +19,11 @@
  * docker-compose.ci.yml (the ci:local service); databases and containers it
  * creates are tracked under .context/test-stress/owned/ and removed on exit,
  * on Ctrl-C and by the next run after a crash.
+ *
+ * --workers N runs N iterations at the same time; files that scripts/serial-files.tsv
+ * calls exclusive run alone after them. Transaction ids, roles and sessions belong to the
+ * whole server, so a server never has two files at once: as many database files run at the
+ * same time as GBRAIN_STRESS_ADMIN_URL names servers, separated by commas.
  *
  * Every iteration writes an executed-test receipt (JUnit) and must execute the
  * same tests as the first; zero executed tests or an unexpected skip fails the
@@ -44,12 +49,12 @@ const ITERATION_CAP_MS = Number(process.env.GBRAIN_STRESS_ITERATION_TIMEOUT_MS ?
 
 export interface Args {
   files: string[]; iterations: number; firstIteration: number; base: string; head?: string;
-  postgres: boolean; seed?: number; randomize: boolean; out: string; dryRun: boolean;
+  postgres: boolean; seed?: number; randomize: boolean; out: string; dryRun: boolean; workers: number;
   work?: Array<{ file: string; first: number; count: number; spares?: string[] }>;
 }
 
 export function parseArgs(argv: string[]): Args | string {
-  const a: Args = { files: [], iterations: DEFAULT_ITERATIONS, firstIteration: 1, base: 'origin/master', postgres: false, randomize: false, out: '.context/test-stress', dryRun: false };
+  const a: Args = { files: [], iterations: DEFAULT_ITERATIONS, firstIteration: 1, base: 'origin/master', postgres: false, randomize: false, out: '.context/test-stress', dryRun: false, workers: 1 };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
     const value = () => { const v = argv[++i]; if (v === undefined) throw new Error(`${arg} needs a value`); return v; };
@@ -62,6 +67,7 @@ export function parseArgs(argv: string[]): Args | string {
         case '--seed': a.seed = Number(value()); break;
         case '--out': a.out = value(); break;
         case '--work': a.work = JSON.parse(value()); break;
+        case '--workers': a.workers = Number(value()); break;
         case '--postgres': a.postgres = true; break;
         case '--randomize': a.randomize = true; break;
         case '--dry-run': a.dryRun = true; break;
@@ -74,6 +80,7 @@ export function parseArgs(argv: string[]): Args | string {
   }
   if (!Number.isInteger(a.iterations) || a.iterations < 1) return '--iterations must be a positive integer';
   if (!Number.isInteger(a.firstIteration) || a.firstIteration < 1) return '--first-iteration must be a positive integer';
+  if (!Number.isInteger(a.workers) || a.workers < 1) return '--workers must be a positive integer';
   if (a.seed !== undefined && (!Number.isInteger(a.seed) || a.seed < 0)) return '--seed must be a non-negative integer';
   if (!validRef(a.base) || (a.head && !validRef(a.head))) return '--base/--head must be a 40-hex SHA or a valid ref name';
   const bad = parseFileList(a.files.join(' ')).invalid;
@@ -95,7 +102,8 @@ const OWNED_DIR = join(ROOT, '.context', 'test-stress', 'owned');
 class PgServer {
   readonly tag = `${process.pid}_${randomBytes(2).toString('hex')}`;
   private owned: Owned;
-  private template = '';
+  private template?: Promise<string>;
+  private created = 0;
   constructor(readonly adminUrl: string, readonly origin: string, compose?: string) {
     const u = new URL(adminUrl);
     this.owned = { pid: process.pid, server: `${u.hostname}:${u.port || '5432'}`, databases: [], compose };
@@ -116,15 +124,16 @@ class PgServer {
       throw e;
     } finally { await sql.end({ timeout: 5 }).catch(() => {}); }
   }
-  async create(index: number): Promise<string> {
-    if (!this.template) {
-      this.template = `gbrain_stress_${this.tag}_tmpl_test`;
-      this.owned.databases.push(this.template); this.save();
-      await this.sql(sql => sql.unsafe(`CREATE DATABASE "${this.template}"`));
-    }
-    const name = `gbrain_stress_${this.tag}_i${index}_test`;
+  async create(): Promise<string> {
+    const template = await (this.template ??= (async () => {
+      const name = `gbrain_stress_${this.tag}_tmpl_test`;
+      this.owned.databases.push(name); this.save();
+      await this.sql(sql => sql.unsafe(`CREATE DATABASE "${name}"`));
+      return name;
+    })());
+    const name = `gbrain_stress_${this.tag}_i${++this.created}_test`;
     this.owned.databases.push(name); this.save();
-    await this.sql(sql => sql.unsafe(`CREATE DATABASE "${name}" TEMPLATE "${this.template}"`));
+    await this.sql(sql => sql.unsafe(`CREATE DATABASE "${name}" TEMPLATE "${template}"`));
     return name;
   }
   /**
@@ -186,15 +195,16 @@ async function freePort(): Promise<number> {
   return new Promise((res, rej) => { const s = createServer(); s.once('error', rej); s.listen(0, '127.0.0.1', () => { const port = (s.address() as { port: number }).port; s.close(() => res(port)); }); });
 }
 
-async function provisionPostgres(): Promise<PgServer> {
-  const explicit = process.env.GBRAIN_STRESS_ADMIN_URL || process.env.DATABASE_URL;
-  if (explicit) {
-    if (!testShaped(explicit)) {
-      throw new Error(`refusing ${redact(explicit)}: the admin database name must carry a "test" segment (e.g. gbrain_test). Why: stress databases are created and dropped on that server. Fix: point GBRAIN_STRESS_ADMIN_URL at a disposable test server, or unset DATABASE_URL to let --postgres start a container`);
+async function provisionPostgres(): Promise<PgServer[]> {
+  const named = process.env.GBRAIN_STRESS_ADMIN_URL?.split(',') ?? [];
+  const explicit = named[0] ? named : process.env.DATABASE_URL ? [process.env.DATABASE_URL] : [];
+  for (const url of explicit) {
+    if (!testShaped(url)) {
+      throw new Error(`refusing ${redact(url)}: the admin database name must carry a "test" segment (e.g. gbrain_test). Why: stress databases are created and dropped on that server. Fix: point GBRAIN_STRESS_ADMIN_URL at a disposable test server, or unset DATABASE_URL to let --postgres start a container`);
     }
-    await sweepOwned(explicit);
-    return new PgServer(explicit, process.env.GBRAIN_STRESS_ADMIN_URL ? 'GBRAIN_STRESS_ADMIN_URL' : 'DATABASE_URL');
+    await sweepOwned(url);
   }
+  if (explicit.length) return explicit.map(url => new PgServer(url, process.env.GBRAIN_STRESS_ADMIN_URL ? 'GBRAIN_STRESS_ADMIN_URL' : 'DATABASE_URL'));
   if (spawnSync('docker', ['info'], { stdio: 'ignore' }).status !== 0) {
     throw new Error('--postgres needs a database server: Docker is not available and neither GBRAIN_STRESS_ADMIN_URL nor DATABASE_URL is set. Fix: start Docker (the run uses docker-compose.ci.yml postgres-1), or export GBRAIN_STRESS_ADMIN_URL=postgres://postgres:postgres@localhost:5434/gbrain_test');
   }
@@ -207,7 +217,7 @@ async function provisionPostgres(): Promise<PgServer> {
   const up = spawnSync('docker', [...compose, 'up', '-d', 'postgres-1'], { env, encoding: 'utf8' });
   if (up.status !== 0) { await server.close(); throw new Error(`docker compose up postgres-1 failed: ${up.stderr.trim().split('\n').pop()}. Fix: check Docker, or set GBRAIN_STRESS_ADMIN_URL`); }
   for (let i = 0; i < 60; i++) {
-    if (spawnSync('docker', [...compose, 'exec', '-T', 'postgres-1', 'pg_isready', '-U', 'postgres', '-d', 'gbrain_test'], { env, stdio: 'ignore' }).status === 0) return server;
+    if (spawnSync('docker', [...compose, 'exec', '-T', 'postgres-1', 'pg_isready', '-U', 'postgres', '-d', 'gbrain_test'], { env, stdio: 'ignore' }).status === 0) return [server];
     await Bun.sleep(1000);
   }
   await server.close();
@@ -248,7 +258,7 @@ export function readReport(xml: string): { cases: TestCase[]; messages: string[]
 
 const slug = (file: string) => file.replace(/^test\//, '').replace(/[^\w.-]+/g, '_');
 
-interface RunContext { args: Args; sha: string; bun: string; pg?: PgServer; snapshot?: string; oldBinary?: string; out: string; child?: ReturnType<typeof spawn> }
+interface RunContext { args: Args; sha: string; bun: string; pg?: PgServer; snapshot?: string; oldBinary?: string; out: string; children: Set<ReturnType<typeof spawn>> }
 
 function childEnv(ctx: RunContext, profile: Profile, seed: number): Record<string, string> {
   const env: Record<string, string> = {};
@@ -267,7 +277,7 @@ async function runIteration(ctx: RunContext, file: string, profile: Profile, ind
   const env = childEnv(ctx, profile, seed);
   let db = '';
   if (withDatabase) {
-    db = await ctx.pg!.create(index);
+    db = await ctx.pg!.create();
     env.DATABASE_URL = ctx.pg!.urlFor(db);
     env.GBRAIN_TEST_ALLOW_DATABASE_URL = '1';
   }
@@ -288,12 +298,12 @@ async function runIteration(ctx: RunContext, file: string, profile: Profile, ind
   let timedOut = false;
   const exit = await new Promise<number>(res => {
     const child = spawn(cmd[0]!, cmd.slice(1), { cwd: ROOT, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
-    ctx.child = child;
+    ctx.children.add(child);
     const chunks: Buffer[] = [];
     child.stdout!.on('data', c => chunks.push(c));
     child.stderr!.on('data', c => chunks.push(c));
     const timer = setTimeout(() => { timedOut = true; killTree(child.pid!); }, ITERATION_CAP_MS);
-    child.on('close', code => { clearTimeout(timer); ctx.child = undefined; writeFileSync(log, redact(Buffer.concat(chunks).toString('utf8'))); res(code ?? 1); });
+    child.on('close', code => { clearTimeout(timer); ctx.children.delete(child); writeFileSync(log, redact(Buffer.concat(chunks).toString('utf8'))); res(code ?? 1); });
   });
   const durationMs = Date.now() - started;
   const databaseActivity = db ? await ctx.pg!.activity(db).catch(() => 0) : -1;
@@ -480,12 +490,17 @@ async function stressItem(ctx: RunContext, file: string, profile: Profile, first
   return results;
 }
 
+/** Files that may share the machine with nothing else (class `exclusive` in scripts/serial-files.tsv). */
+function exclusiveFiles(): Set<string> {
+  return new Set(readFileSync(join(ROOT, 'scripts/serial-files.tsv'), 'utf8').split('\n').map(l => l.split('\t')).filter(c => c[1] === 'exclusive').map(c => c[0]!));
+}
+
 const log = (line: string) => console.log(line);
 
 // ── Main ──────────────────────────────────────────────────────────────────────
 
 const USAGE = `usage: bun run test:stress [files…] [--iterations N] [--base <ref>] [--head <ref>] [--postgres]
-                         [--seed N] [--first-iteration N] [--randomize] [--work <json>] [--out <dir>] [--dry-run]
+                         [--seed N] [--first-iteration N] [--randomize] [--work <json>] [--workers N] [--out <dir>] [--dry-run]
 Docs: ${STRESS_DOCS}`;
 
 export interface Selection { files: string[]; changedTests?: string[]; helpers: HelperExpansion[]; mergeBase?: string; error?: string }
@@ -545,14 +560,16 @@ async function main(argv: string[]): Promise<number> {
 
   const out = resolve(ROOT, args.out);
   mkdirSync(out, { recursive: true });
-  const ctx: RunContext = { args, sha, bun, out };
+  const ctx: RunContext = { args, sha, bun, out, children: new Set() };
+  let servers: PgServer[] = [];
+  const closeServers = () => Promise.all(servers.map(s => s.close().catch(() => {})));
   let cancelled = 0;
   const onSignal = (code: number) => async () => {
     if (cancelled) return;
     cancelled = code;
-    log(`\ntest:stress: interrupted; stopping the running file and removing owned databases and containers`);
-    if (ctx.child?.pid) killTree(ctx.child.pid);
-    await ctx.pg?.close().catch(() => {});
+    log(`\ntest:stress: interrupted; stopping the running files and removing owned databases and containers`);
+    for (const child of ctx.children) if (child.pid) killTree(child.pid);
+    await closeServers();
     process.exit(code);
   };
   process.on('SIGINT', onSignal(130));
@@ -566,8 +583,9 @@ async function main(argv: string[]): Promise<number> {
       if (!args.postgres) {
         for (const p of needsDb) p.reason = p.reason ?? 'needs Postgres; re-run with --postgres; not stressed';
       } else {
-        ctx.pg = await provisionPostgres();
-        log(`  postgres: ${ctx.pg.origin}, a fresh database per iteration (CREATE DATABASE … TEMPLATE)`);
+        servers = await provisionPostgres();
+        ctx.pg = servers[0];
+        log(`  postgres: ${servers[0]!.origin}${servers.length > 1 ? ` (${servers.length} servers)` : ''}, a fresh database per iteration (CREATE DATABASE … TEMPLATE)`);
       }
     }
     if (spawnSync('bun', ['run', 'build:pglite-snapshot'], { cwd: ROOT, stdio: 'ignore' }).status === 0) ctx.snapshot = join(ROOT, 'test/fixtures/pglite-snapshot.tar');
@@ -579,11 +597,20 @@ async function main(argv: string[]): Promise<number> {
     }
     setupMs = Date.now() - setupStarted;
     log(`  setup ${(setupMs / 1000).toFixed(1)}s`);
+    const tasks: Array<{ file: string; database: boolean; run: (on: RunContext) => Promise<FileResult[]> }> = [];
     for (const p of plan) {
       if (p.reason) { results.push({ file: p.file, profile: p.profile.name, env: p.profile.env, arm: p.profile.arm, status: 'not-stressed', reason: p.reason, seedBase: 0, firstIteration: 1, iterations: [], reproduce: '' }); continue; }
       const items = args.work ? args.work.filter(w => w.file === p.file) : [{ file: p.file, first: args.firstIteration, count: args.iterations }];
-      for (const item of items) results.push(...await stressItem(ctx, p.file, p.profile, item.first, item.count, spares.get(p.file) ?? [], used));
+      for (const item of items) tasks.push({ file: p.file, database: p.profile.env === 'database' || !!spares.get(p.file)?.length, run: on => stressItem(on, p.file, p.profile, item.first, item.count, spares.get(p.file) ?? [], used) });
     }
+    const alone = args.workers > 1 ? exclusiveFiles() : new Set<string>();
+    const queue = tasks.filter(t => !alone.has(t.file));
+    await Promise.all(Array.from({ length: Math.min(args.workers, queue.length) }, async (_, worker) => {
+      const mine = (t: { database: boolean }) => !t.database || !servers.length || !!servers[worker];
+      const next = () => { const i = queue.findIndex(mine); return i < 0 ? undefined : queue.splice(i, 1)[0]; };
+      for (let t = next(); t; t = next()) results.push(...await t.run({ ...ctx, pg: servers[worker] }));
+    }));
+    for (const t of tasks) if (alone.has(t.file)) results.push(...await t.run(ctx));
     const runMs = Date.now() - runStarted;
     const manifest = writeManifest(ctx, results, selection, setupMs, runMs);
     return summarize(results, manifest, setupMs, runMs);
@@ -592,7 +619,8 @@ async function main(argv: string[]): Promise<number> {
     if (results.length) writeManifest(ctx, results, selection, setupMs, Date.now() - runStarted);
     return 2;
   } finally {
-    await ctx.pg?.close().catch(() => {});
+    for (const child of ctx.children) if (child.pid) killTree(child.pid);
+    await closeServers();
   }
 }
 

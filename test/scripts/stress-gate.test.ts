@@ -5,7 +5,7 @@
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { load as parseYaml } from 'js-yaml';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -136,13 +136,52 @@ describe('gate plan', () => {
     expect(workflow).not.toMatch(/run:[^\n]*\$\{\{\s*inputs\./);
   });
 
-  test('Stress plan uses treeless partial clone with fetch-depth 0 on primary and retry checkouts', () => {
-    type Wf = { jobs: { plan: { steps: Array<{ uses?: string; with?: Record<string, unknown> }> } } };
+  test('Stress plan uses treeless partial clone: a pull request fetches the history of its own two commits, every other event all of it', () => {
+    type Wf = { jobs: { plan: { steps: Array<{ name?: string; if?: string; run?: string; uses?: string; with?: Record<string, unknown> }> } } };
     const parsed = parseYaml(readFileSync(join(REPO, '.github/workflows/stress.yml'), 'utf8')) as Wf;
     const checkouts = parsed.jobs.plan.steps.filter(s => s.uses?.startsWith('actions/checkout@'));
     expect(checkouts.length).toBe(2);
     for (const s of checkouts) {
-      expect(s.with).toEqual({ ref: '${{ inputs.ref }}', 'fetch-depth': 0, filter: 'tree:0' });
+      expect(s.with).toEqual({ ref: '${{ inputs.ref }}', 'fetch-depth': "${{ github.event_name == 'pull_request' && 1 || 0 }}", filter: "${{ github.event_name != 'pull_request' && 'tree:0' || '' }}" });
+    }
+    const history = parsed.jobs.plan.steps.find(s => s.name?.startsWith('Fetch the history'))!;
+    expect(history.if).toBe("github.event_name == 'pull_request'");
+    expect(history.run).toContain('--filter=tree:0 --unshallow origin "$BASE_SHA" "$HEAD_SHA"');
+  });
+});
+
+describe('the gate answers within 120 seconds of a pull-request push', () => {
+  type Step = { name?: string; run?: string; uses?: string; with?: Record<string, string>; env?: Record<string, string> };
+  const jobs = (parseYaml(readFileSync(join(REPO, '.github/workflows/stress.yml'), 'utf8')) as { jobs: Record<string, { env?: Record<string, string>; steps: Step[] }> }).jobs;
+
+  test('a pull-request shard holds 6 minutes of tests and runs eight files at a time; the merge queue keeps 12 minutes, one at a time', () => {
+    const files = Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`test/slow-${i}.test.ts`, "import { test } from 'bun:test';\ntest('a', () => {});\n"]));
+    const { root, base } = repo({ 'src/a.ts': '1\n' });
+    const head = commit(root, files);
+    const slow = weights(); for (const f of Object.keys(files)) slow.unit.set(f, 100_000);
+    const push = isPlan(planGate(root, { event: 'pull_request', baseSha: base, headSha: head }, slow));
+    expect(push.budgetMs).toBe(6 * 60_000);
+    expect(push.shards.flatMap(s => s.items.map(w => w.file)).sort()).toEqual(Object.keys(files).sort());
+    expect(isPlan(planGate(root, { event: 'merge_group', baseSha: base, headSha: head }, slow)).budgetMs).toBe(12 * 60_000);
+    const run = jobs.shards!.steps.find(s => s.name === 'Run planned iterations')!;
+    expect(jobs.shards!.env!.STRESS_WORKERS).toBe("${{ inputs.mode == 'gate' && github.event_name == 'pull_request' && 8 || 1 }}");
+    expect(run.run).toContain('--workers "$STRESS_WORKERS"');
+    for (const script of [jobs.shards!.steps.find(s => s.name === 'Start Postgres')!.run, run.run]) expect(script).toContain('for (( n = 1; n <= STRESS_WORKERS; n++ )); do');
+  });
+
+  test('the result job installs no package: the files it checks out hold everything its programs import', () => {
+    const steps = jobs.result!.steps;
+    expect(steps.filter(s => s.run?.includes('install'))).toEqual([]);
+    const lists = steps.filter(s => s.uses?.startsWith('actions/checkout@')).map(s => s.with!['sparse-checkout']!.trim().split('\n'));
+    expect(lists).toHaveLength(2);
+    expect(lists[1]).toEqual(lists[0]!);
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-stress-result-'));
+    dirs.push(dir);
+    for (const path of lists[0]!) cpSync(join(REPO, path), join(dir, path), { recursive: true });
+    for (const program of ['scripts/stress/report.ts', 'scripts/ci-shard-weights.ts']) {
+      expect(steps.some(s => s.run?.includes(`bun ${program} `)), program).toBe(true);
+      const r = spawnSync(process.execPath, ['-e', `await import(${JSON.stringify(join(dir, program))}); console.log('loaded');`], { cwd: dir, encoding: 'utf8' });
+      expect(r.stdout.trim(), `${program}: ${r.stderr}`).toBe('loaded');
     }
   });
 });

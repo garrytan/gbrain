@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -17,8 +17,10 @@ const REPO = join(import.meta.dir, '../..');
 const text = readFileSync(join(REPO, '.github/workflows/harness-check.yml'), 'utf8');
 const wf = load(text) as Workflow;
 const steps = wf.jobs.keyless.steps;
+const early = steps.find(s => s.id === 'early')!;
+const build = steps.find(s => /build-gbrain-image\.sh/.test(s.run ?? ''))!;
 
-describe('harness-check workflow public base-image cache safety invariants', () => {
+describe('harness-check workflow invariants', () => {
   test('never sets workflow-level paths/paths-ignore on required keyless check, grants pull-requests: read, and gates all heavy steps on gate + scope', () => {
     expect(wf.on?.pull_request?.['paths-ignore']).toBeUndefined();
     expect(wf.on?.pull_request?.paths).toBeUndefined();
@@ -28,60 +30,64 @@ describe('harness-check workflow public base-image cache safety invariants', () 
     const gateIdx = steps.findIndex(s => s.id === 'gate');
     const scopeIdx = steps.findIndex(s => s.id === 'scope');
     expect(gateIdx).toBe(0);
-    expect(scopeIdx).toBe(1);
+    expect(steps[1]!.id).toBe('early');
+    expect(scopeIdx).toBe(2);
     expect(steps[0]!.run).toContain('if [ "$HEAD_REPO" != "$REPO" ]');
     expect(steps[1]!.if).toBe("steps.gate.outputs.run == 'true'");
-    for (let i = 2; i < steps.length; i++) {
+    expect(steps[2]!.if).toBe("steps.gate.outputs.run == 'true'");
+    for (let i = 3; i < steps.length; i++) {
       const cond = steps[i]!.if ?? '';
       expect(cond.includes("steps.gate.outputs.run == 'true'"), steps[i]!.name ?? String(i)).toBe(true);
       expect(cond.includes("steps.scope.outputs.run == 'true'"), steps[i]!.name ?? String(i)).toBe(true);
     }
   });
 
-  test('non-cone sparse-checkout lists scripts/ci-bun-install.ts and every relative import it needs', () => {
-    const checkouts = steps.filter(s => s.uses?.startsWith('actions/checkout@'));
-    expect(checkouts).toHaveLength(2);
+  test('takes scripts/ci-bun-install.ts and every relative import it needs from the commit it checks', () => {
     const bunInstallSrc = readFileSync(join(REPO, 'scripts/ci-bun-install.ts'), 'utf8');
     const relImports = [...bunInstallSrc.matchAll(/from\s+['"]\.\/([^'"]+)['"]/g)].map(m => `scripts/${m[1]}`);
-    const requiredFiles = ['scripts/ci-bun-install.ts', ...relImports].sort();
-    for (const step of checkouts) {
-      expect(step.with?.['fetch-depth']).toBe(1);
-      expect(step.with?.['sparse-checkout-cone-mode']).toBe(false);
-      const entries = String(step.with?.['sparse-checkout'] ?? '')
-        .split(/\r?\n/)
-        .map(s => s.trim())
-        .filter(Boolean)
-        .sort();
-      expect(entries).toEqual(requiredFiles);
-    }
+    const taken = /checkout -q "\$GBRAIN_SHA" -- ([^;]+);/.exec(build.run!)?.[1]?.split(' ').sort();
+    expect(taken).toEqual(['scripts/ci-bun-install.ts', ...relImports].sort());
+    expect(steps.filter(s => s.uses?.startsWith('actions/checkout@'))).toHaveLength(0);
   });
 
-  test('public base-image cache uses an exact content-hash key with zero restore-keys, runs before image build, and never caches private files or PGLite brains', () => {
-    const restoreIdx = steps.findIndex(s => s.uses?.startsWith('actions/cache/restore@'));
-    const saveIdx = steps.findIndex(s => s.uses?.startsWith('actions/cache/save@'));
-    const buildIdx = steps.findIndex(s => /build-gbrain-image\.sh/.test(s.run ?? ''));
-    expect(restoreIdx).toBeGreaterThan(0);
-    expect(saveIdx).toBeGreaterThan(restoreIdx);
-    expect(buildIdx).toBeGreaterThan(saveIdx);
+  test('reads no secret and puts nothing into or out of the Actions cache', () => {
+    expect(text).not.toContain('secrets.');
+    expect(steps.filter(s => s.uses?.startsWith('actions/cache'))).toHaveLength(0);
+  });
 
-    const restore = steps[restoreIdx]!;
-    const save = steps[saveIdx]!;
-    expect(restore.with?.['restore-keys']).toBeUndefined();
-    expect(save.with?.['restore-keys']).toBeUndefined();
-    expect(String(restore.with?.key)).toContain('harness-check-public-base-images-v1-');
-    expect(String(save.with?.key)).toBe(String(restore.with?.key));
-    expect(String(restore.with?.path)).toBe(String(save.with?.path));
-    expect(String(restore.with?.path)).not.toMatch(/harness-evals|brain|gbrain-build|install/i);
+  test('every fetch, image and install that runs beside the others is waited for, so a failed one fails the job', () => {
+    for (const [step, jobs] of [[early, ['gbrain', 'images', 'fake']], [build, ['deps']]] as const) {
+      expect(step.run!).toStartWith('set -euo pipefail');
+      for (const job of jobs) expect(step.run!, job).toMatch(new RegExp(`& ${job}=[\\s\\S]*wait "?\\$${job}"?`));
+    }
+    expect(early.run!.match(/& \w+=/g)).toHaveLength(4);
+    expect(build.run!.match(/& \w+=/g)).toHaveLength(1);
+  });
 
-    const prepStep = steps.find(s => /docker save/.test(s.run ?? ''));
-    expect(prepStep).toBeDefined();
-    expect(steps.indexOf(prepStep!)).toBeLessThan(buildIdx);
-    const resolveStep = steps.find(s => s.id === 'base-images');
-    expect(resolveStep).toBeDefined();
-    expect(resolveStep!.run).toContain('^(oven/bun|debian):');
-    expect(prepStep!.run).not.toContain('harness-eval/gbrain');
-    expect(prepStep!.run).not.toContain('harness-eval/fake');
-    expect(prepStep!.run).not.toContain('/brains');
+  test('the build step ends with the fetches that started before the scope was read: with their log, and red when one failed', () => {
+    for (const [broken, green] of [['', true], ['gbrain', false], ['harness-evals', false], ['fake', false], ['tools', false]] as const) {
+      const dir = mkdtempSync(join(tmpdir(), 'harness-early-'));
+      try {
+        mkdirSync(join(dir, 'bin'));
+        const stub = (name: string, body: string) => writeFileSync(join(dir, 'bin', name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
+        for (const name of ['sudo', 'sleep', 'bun']) stub(name, name === 'sleep' ? '[ "$1" = 15 ] || /bin/sleep "$1"' : 'exit 0');
+        stub('git', `case "$*" in
+          "init "*) mkdir -p "\${@: -1}/scripts"; echo 1 > "\${@: -1}/VERSION"; printf '#!/bin/bash\\necho built >> "$RUNNER_TEMP/built"\\n' > "\${@: -1}/scripts/build-gbrain-image.sh"; chmod +x "\${@: -1}/scripts/build-gbrain-image.sh" ;;
+          *"/${broken || 'none'} fetch"*) exit 1 ;;
+          *show*) echo "FROM some/base:1" ;;
+        esac`);
+        stub('docker', `case "$*" in *"${broken === 'fake' ? 'fake:dev' : broken === 'tools' ? '--target tools' : 'nothing'}"*) exit 1 ;; esac`);
+        const env = { PATH: `${join(dir, 'bin')}:${process.env.PATH}`, RUNNER_TEMP: dir, GBRAIN_SHA: 'a'.repeat(40), PIN: 'b'.repeat(40) };
+        const run = (script: string) => spawnSync('bash', ['-e', '-c', script], { cwd: dir, env, encoding: 'utf8', timeout: 20_000 });
+        expect(run(early.run!).status, broken).toBe(0);
+        const res = run(build.run!);
+        expect(res.stdout, broken).toContain(broken === 'gbrain' ? 'trying again' : broken === '' ? 'first image layers built' : '');
+        expect(res.status === 0, `${broken}: ${res.stdout}${res.stderr}`).toBe(green);
+        expect(existsSync(join(dir, 'built')), broken).toBe(green);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
   });
 
   test('pins HARNESS_EVALS_PIN to a post-keyword-keyless SHA and builds/checks matching -keyless image in order', () => {
@@ -173,65 +179,23 @@ describe('harness-check workflow public base-image cache safety invariants', () 
     });
   });
 
-  describe('base-images step executes cleanly on fixture Dockerfiles and rejects non-allowlisted refs', () => {
-    const resolveStep = steps.find(s => s.id === 'base-images')!;
-    const runResolve = (gbrainDockerfile: string, fakeDockerfile: string) => {
-      const dir = mkdtempSync(join(tmpdir(), 'harness-base-imgs-'));
-      try {
-        const he = join(dir, 'harness-evals');
-        mkdirSync(join(he, 'gbrain'), { recursive: true });
-        mkdirSync(join(he, 'harnesses', '_fake'), { recursive: true });
-        writeFileSync(join(he, 'gbrain', 'Dockerfile'), gbrainDockerfile);
-        writeFileSync(join(he, 'harnesses', '_fake', 'Dockerfile'), fakeDockerfile);
-        const ghOut = join(dir, 'github-output.txt');
-        writeFileSync(ghOut, '');
-        const res = spawnSync('bash', ['-e', '-c', resolveStep.run!], {
-          cwd: dir,
-          encoding: 'utf8',
-          env: { PATH: process.env.PATH!, RUNNER_TEMP: dir, GITHUB_OUTPUT: ghOut },
-        });
-        const outputs = Object.fromEntries(
-          readFileSync(ghOut, 'utf8')
-            .split(/\r?\n/)
-            .filter(Boolean)
-            .map(line => {
-              const eq = line.indexOf('=');
-              return [line.slice(0, eq), line.slice(eq + 1)];
-            }),
-        );
-        return { status: res.status, stdout: res.stdout, stderr: res.stderr, outputs };
-      } finally {
-        rmSync(dir, { recursive: true, force: true });
-      }
-    };
-
-    test('resolves tagged public oven/bun and debian FROM refs and emits a 16-hex hash', () => {
-      const res = runResolve('FROM oven/bun:1.4.4-debian AS base\nRUN echo ok\n', 'FROM debian:bookworm-slim\n');
-      expect(res.status, res.stderr).toBe(0);
-      expect(res.outputs.gbrain_base).toBe('oven/bun:1.4.4-debian');
-      expect(res.outputs.fake_base).toBe('debian:bookworm-slim');
-      expect(res.outputs.hash).toMatch(/^[0-9a-f]{16}$/);
-    });
-
-    test('resolves digest-pinned public oven/bun and debian FROM refs', () => {
-      const d1 = 'a'.repeat(64);
-      const d2 = 'b'.repeat(64);
-      const res = runResolve(`FROM oven/bun:1.4.4-debian@sha256:${d1} AS base\n`, `FROM debian:bookworm-slim@sha256:${d2}\n`);
-      expect(res.status, res.stderr).toBe(0);
-      expect(res.outputs.gbrain_base).toBe(`oven/bun:1.4.4-debian@sha256:${d1}`);
-      expect(res.outputs.fake_base).toBe(`debian:bookworm-slim@sha256:${d2}`);
-    });
-
-    test('rejects private or non-allowlisted registry FROM refs', () => {
-      const res = runResolve('FROM ghcr.io/org/private-image:latest\n', 'FROM debian:bookworm-slim\n');
-      expect(res.status).not.toBe(0);
-      expect(res.stdout + res.stderr).toContain('unexpected public base image refs');
-    });
-
-    test('rejects malformed or missing FROM lines', () => {
-      const res = runResolve('RUN echo no-from\n', 'FROM debian:bookworm-slim\n');
-      expect(res.status).not.toBe(0);
-    });
+  test('reads each base image from the pinned Dockerfiles, whatever their tag or digest', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'harness-base-imgs-'));
+    try {
+      const git = (...args: string[]) => expect(spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: dir }).status).toBe(0);
+      git('init', '-q');
+      mkdirSync(join(dir, 'a'));
+      writeFileSync(join(dir, 'a', 'Dockerfile'), `# FROM x:1\nFROM scratch AS input\nFROM oven/bun:1.4.4-debian@sha256:${'a'.repeat(64)} AS tools\nFROM tools AS base\n`);
+      writeFileSync(join(dir, 'Dockerfile'), 'FROM debian:bookworm-slim\n');
+      git('add', '.');
+      git('commit', '-qm', 'x');
+      git('fetch', '-q', '.', 'HEAD');
+      const baseOf = early.run!.split('\n').find(l => l.startsWith('base_of()'))!;
+      const res = spawnSync('bash', ['-ec', `he=.\n${baseOf}\nbase_of a/Dockerfile\nbase_of Dockerfile`], { cwd: dir, encoding: 'utf8' });
+      expect(res.stdout.split('\n').slice(0, 2)).toEqual([`oven/bun:1.4.4-debian@sha256:${'a'.repeat(64)}`, 'debian:bookworm-slim']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   describe('in-job scope step skips non-runtime PRs quickly and fails open on runtime changes or API errors', () => {

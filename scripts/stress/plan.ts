@@ -14,11 +14,9 @@ import { dirname, join, normalize, relative } from 'node:path';
 import { postgresArm, postgresLanes } from '../check-postgres-lane-coverage.ts';
 import { defaultWeightsPath } from '../sharding.ts';
 
-export const STRESS_DOCS = 'docs/TESTING.md#stress-gate';
-export const READY_DOCS = 'scripts/stress/README.md#ready-check';
-export const RACE_HUNT_DOCS = 'docs/TESTING.md#race-hunt';
+export * from './text.ts';
+
 export const TEST_PATH_RE = /^test\/[\w./-]+\.test\.ts$/;
-export const DEFAULT_ITERATIONS = 10;
 /** Helpers with more direct test importers than this are sampled (Eng fan-in rule). */
 export const HELPER_FAN_IN_LIMIT = 25;
 export const HELPER_SAMPLE = 10;
@@ -98,28 +96,6 @@ export function armMode(root: string, file: string): { armed: boolean; wrapper?:
   lanes ??= postgresLanes();
   const lane = lanes.get(file);
   return lane?.startsWith('test/e2e/') ? { armed: false, wrapper: lane } : { armed: true };
-}
-
-/** Database URLs and tokens never reach a printed line. */
-export function redact(text: string): string {
-  return text
-    .replace(/\b(postgres(?:ql)?:\/\/[^:/@\s]+):[^@\s]*@/gi, '$1:***@')
-    .replace(/\b(PGPASSWORD|[A-Z_]*(?:TOKEN|API_KEY|SECRET))=\S+/g, '$1=***');
-}
-
-export interface ReproduceInput {
-  file: string; iterations: number; firstIteration: number; seed: number;
-  postgres: boolean; randomize?: boolean;
-}
-
-/** The exact local command that replays a stress context. Never carries a credential. */
-export function reproduceLine(r: ReproduceInput): string {
-  const parts = ['bun run test:stress', r.file, '--iterations', String(r.iterations)];
-  if (r.firstIteration !== 1) parts.push('--first-iteration', String(r.firstIteration));
-  parts.push('--seed', String(r.seed));
-  if (r.postgres) parts.push('--postgres');
-  if (r.randomize) parts.push('--randomize');
-  return redact(parts.join(' '));
 }
 
 /** Deterministic base seed for a file at a commit, so a replay without --seed repeats the CI seeds. */

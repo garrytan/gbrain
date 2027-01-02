@@ -53,12 +53,13 @@ Ubicloud API token.
 
 | Workload | Runner | Capacity |
 | --- | --- | --- |
-| PgBouncer/RLS deployment matrix, unit shards, slow and eval jobs, BrainBench, admin browser, shared-skills compatibility, read latency, native Linux cells, OpenClaw startup, JSONB parity, PR serial pool, E2E backend matrix, Tier 2 and coverage reports; TLA+, convergence, `rust-next` | `ubicloud-standard-4-ubuntu-2404` | 4 vCPU, 16 GB RAM |
-| Coverage serial pool, `verify`, E2E graduation, PGLite crash robot, scale tier | `ubicloud-standard-8-ubuntu-2404` | 8 vCPU, 32 GB RAM |
+| PgBouncer/RLS deployment matrix, unit shards, slow and eval jobs, BrainBench, admin browser, shared-skills compatibility, read latency, native Linux cells, OpenClaw startup, JSONB parity, PR serial pool, E2E backend matrix, Tier 2 and coverage reports; gitleaks, the stress plan and result; TLA+, convergence, `rust-next` | `ubicloud-standard-4-ubuntu-2404` | 4 vCPU, 16 GB RAM |
+| Coverage serial pool, E2E graduation, PGLite crash robot, scale tier | `ubicloud-standard-8-ubuntu-2404` | 8 vCPU, 32 GB RAM |
 | E2E Tier 1 (its CLI `init` spawns exceed their timeouts on 4 vCPUs), production soak cells (the 601k-page Postgres search speed gate needs 16 vCPUs to stay under 3 s p95), label-gated and nightly heavy-tests jobs | `ubicloud-standard-16-ubuntu-2404` | 16 vCPU, 64 GB RAM |
 | Label-gated heavy test suite | `ubicloud-standard-30-ubuntu-2404` | 30 vCPU, 120 GB RAM |
 | Native ARM64 glibc and musl tests | `ubicloud-standard-4-arm-ubuntu-2404` | 4 vCPU |
-| Selected E2E (one Bun process each), persistence soak, reconciliation crashes, planning, status aggregation, dependency audit, gitleaks, security regressions; own-branch Semgrep, Scale plan, `contributor-gate`, `keyless`, closeout; actionlint, README | `ubicloud-standard-2-ubuntu-2404` | 2 vCPU, 8 GB RAM |
+| Selected E2E (one Bun process each), persistence soak, reconciliation crashes, planning, status aggregation, dependency audit, security regressions; own-branch Semgrep, Scale plan, `contributor-gate`, closeout; actionlint, README | `ubicloud-standard-2-ubuntu-2404` | 2 vCPU, 8 GB RAM |
+| `verify` (its parts run side by side), pull-request stress shards (eight files at a time), own-branch `keyless` (builds an image and four brains, then runs eight containers at once) | `ubicloud-premium-16-ubuntu-2404` | 16 faster vCPU, 64 GB RAM |
 | Other jobs with secrets or write access, watchers, soak plan, forks | `ubuntu-latest` | GitHub-hosted |
 
 macOS and Windows matrices stay on GitHub-hosted runners. Release building and
@@ -213,7 +214,8 @@ name), `skip` or `job`; otherwise the tool prints the exact row to add. New
 tests need no row. `--fail-on-additions` compares two baseline runs for
 stability. Both workflows upload `receipts-<lane>` artifacts, and the
 report-only `executed-receipts` job writes the ledger table to the step
-summary.
+summary ([on a pull request](ci-event-parity.md#executed-receipts) the
+required check of that name covers `verify`'s receipts).
 
 Failure reporting rides the same machinery. `scripts/capture-test-log.ts`
 adds the last 50 failures to a red job's step summary (file, test, backend
@@ -337,7 +339,7 @@ bad row; its `ALLOWLIST` names each arm left out on purpose, with a reason
 and TODO.
 ### Stress gate
 
-`stress-changed-tests` (in `test-status`) runs each touched test file once per pull-request push on fresh databases. The [READY check](../scripts/stress/README.md#ready-check) runs them 10x, plus 60 minutes of related tests, before a merge. Local twin: `bun run test:stress`. Details: [scripts/stress/README.md](../scripts/stress/README.md).
+`stress-changed-tests` (in `test-status`) runs each touched test file once per pull-request push on fresh databases, eight files at a time on one 16-core machine. The [READY check](../scripts/stress/README.md#ready-check) runs them 10x, plus 60 minutes of related tests, before a merge. Local twin: `bun run test:stress`. Details: [scripts/stress/README.md](../scripts/stress/README.md).
 
 ### Race hunt
 
