@@ -7,14 +7,16 @@
 // has passed are ever selected; legacy untagged names, owner-tagged names without
 // an expiry and names ubi-runner did not make are never selected, whoever
 // owns them. Dry run is the default and destroys nothing; --apply destroys
-// through ubi-runner.sh down; more expired VMs than --max refuse the whole run.
+// through ubi-runner.sh down; more expired VMs than --max refuse the whole run;
+// an owner on the keep list with a future `until` is left alone, and a missing or
+// unreadable keep list destroys nothing (exit 4).
 // Fails when: a selection rule loosens, the dry run sends a destroy, the plan
 // or owner notice stops naming owner, age, expiry and action, or the gate's
 // name helper makes a name the reaper cannot read back.
 // Network: none. The end-to-end cases use the in-process mock Ubicloud API.
 
 import { afterEach, describe, expect, it } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expiringVmName, ownerNotices, parseVmName, planReap, renderPlan } from "../../scripts/ubicloud/reap-expired.ts";
@@ -143,7 +145,9 @@ describe("planReap over both grammars", () => {
     const dir = mkdtempSync(join(tmpdir(), "reap-expired-ttl-"));
     const mock = startMockUbicloud({ seed: rows });
     try {
-      const proc = Bun.spawn(["bun", SCRIPT, "--apply", "--now", String(NOW)], {
+      const keepList = join(dir, "keep.md");
+      writeFileSync(keepList, "## Entries\n");
+      const proc = Bun.spawn(["bun", SCRIPT, "--apply", "--now", String(NOW), "--keep-list", keepList], {
         env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: dir, UBICLOUD_API_TOKEN: "test-token", UBICLOUD_API_URL: mock.url, UBI_RUNNER_STATE: join(dir, "state"), UBI_POLL_SECONDS: "0.2" },
         stdout: "pipe",
         stderr: "pipe",
@@ -165,11 +169,19 @@ describe("reap-expired CLI against the mock Ubicloud API", () => {
     mock?.stop();
     mock = null;
     if (dir) rmSync(dir, { recursive: true, force: true });
+    dir = "";
   });
 
-  async function cli(args: string[]) {
+  const iso = (epoch: number) => `${new Date(epoch * 1000).toISOString().slice(0, 16)}Z`;
+  const entry = (owner: string, until: string) => `- owner=${owner} | thread=GBRA-1 | until=${until} | added=2026-10-01 | reason=long measurement | with a pipe`;
+  const keepFile = (...entries: string[]) => `# Keep list\n\n- owner=<tag> | thread=<code> | until=<YYYY-MM-DDTHH:MMZ> | added=<YYYY-MM-DD> | reason=<text>\n\n## Entries\n${entries.join("\n")}\n`;
+
+  async function cli(args: string[], keep: string | null = keepFile()) {
     dir ||= mkdtempSync(join(tmpdir(), "reap-expired-"));
-    const proc = Bun.spawn(["bun", SCRIPT, ...args, "--now", String(NOW)], {
+    const keepList = join(dir, "keep.md");
+    rmSync(keepList, { force: true });
+    if (keep !== null) writeFileSync(keepList, keep);
+    const proc = Bun.spawn(["bun", SCRIPT, ...args, "--now", String(NOW), "--keep-list", keepList], {
       env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: dir, UBICLOUD_API_TOKEN: "test-token", UBICLOUD_API_URL: mock!.url, UBI_RUNNER_STATE: join(dir, "state"), UBI_POLL_SECONDS: "0.2" },
       stdout: "pipe",
       stderr: "pipe",
@@ -204,5 +216,47 @@ describe("reap-expired CLI against the mock Ubicloud API", () => {
     expect(r.code).toBe(3);
     expect(r.stderr).toContain("2 expired VMs exceed --max 1");
     expect(mock.events.filter((e) => e.startsWith("destroy "))).toEqual([]);
+  });
+
+  it("leaves the VMs of an owner with a future `until` on the keep list alone, in the dry run and with --apply", async () => {
+    mock = startMockUbicloud({ seed: FIXTURE });
+    const keep = keepFile(entry("gbra135", iso(NOW - H)), entry("gbra135", iso(NOW + H)));
+    for (const args of [[], ["--apply", "--max", "0"]]) {
+      const r = await cli(args, keep);
+      expect(r.code).toBe(0);
+      expect(r.stdout).toMatch(new RegExp(`gbra135\\s+kept until ${iso(NOW + H)}\\s+5h00m\\s+expired 3h00m ago\\s+${LOC}/${expired}`));
+      expect(r.stdout).toContain("1 kept by the keep list");
+      expect(r.stdout).toContain("no expired VMs");
+    }
+    expect(mock.events).toEqual([]);
+  });
+
+  it("an `until` in the past, and an entry for another owner, keep nothing", async () => {
+    mock = startMockUbicloud({ seed: FIXTURE });
+    const r = await cli(["--apply"], keepFile(entry("gbra135", iso(NOW)), entry("gbra13", iso(NOW + H))));
+    expect(r.code).toBe(0);
+    expect(r.stdout).not.toContain("kept until");
+    expect(mock.events).toEqual([`destroy ${expired}`, `removed ${expired}`]);
+  });
+
+  it.each([
+    ["a missing file", null],
+    ["a file without an Entries section", "# Keep list\n"],
+    ["an entry with an unreadable time", keepFile(entry("gbra135", "tomorrow"))],
+    ["an entry with a date that does not exist", keepFile(entry("gbra135", "2026-02-30T00:00Z"))],
+    ["an entry whose owner is a thread code", keepFile(entry("GBRA-135", iso(NOW + H)))],
+    ["a line that is not an entry", keepFile("owner=gbra135 until further notice")],
+  ])("%s destroys nothing, says so on stderr and exits 4, dry run too", async (_label, keep) => {
+    mock = startMockUbicloud({ seed: FIXTURE });
+    for (const args of [[], ["--apply"]]) {
+      const r = await cli(args, keep);
+      expect(r.code).toBe(4);
+      expect(r.stderr).toContain("keep list");
+      expect(r.stderr).toContain("nothing was destroyed");
+      expect(r.stdout).toMatch(new RegExp(`gbra135\\s+held: keep list unreadable\\s+.*${LOC}/${expired}`));
+      expect(r.stdout).not.toContain("would destroy ");
+      expect(r.stdout).toContain("1 held");
+    }
+    expect(mock.events).toEqual([]);
   });
 });
