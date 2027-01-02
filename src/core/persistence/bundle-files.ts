@@ -5,6 +5,7 @@ import { OperationError, opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import type { Action } from '../agent-output.ts';
 import { sha256 } from './digest.ts';
+import { openInPlaceOf } from '../atomic-write.ts';
 import { replaceFile } from '../replace-file.ts';
 import type { BundleRecoveryRecord, FileRecoveryRecord, WriteRequest } from './model.ts';
 import type { WorktreeBinding } from './ownership.ts';
@@ -176,7 +177,7 @@ export function stageBundleFile(file: MutationFile, record: FileRecoveryRecord):
   if (!stage || isStreamedContent(file.content)) throw unsafe();
   const content = typeof file.content === 'string' ? Buffer.from(file.content) : file.content;
   if (content.byteLength !== stage.bytes || sha256(content) !== stage.hash) throw unsafe();
-  const fd = openSync(stage.path, 'wx', record.mode ?? 0o644);
+  const fd = openInPlaceOf(record.path, stage.path, record.mode);
   try {
     let offset = 0;
     while (offset < content.byteLength) {

@@ -24,6 +24,7 @@ import {
   constants,
   existsSync,
   fchmodSync,
+  fchownSync,
   fstatSync,
   fsyncSync,
   ftruncateSync,
@@ -40,8 +41,10 @@ import {
   unlinkSync,
   writeFileSync,
   writeSync,
+  type Stats,
 } from 'fs';
 import { createHash, randomUUID } from 'crypto';
+import { copyRules } from './custody/libc.ts';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'path';
 import { assertManagedFilesystemWrite } from './persistence/filesystem-guard.ts';
 import { flushDirectory } from './fs-durable.ts';
@@ -131,6 +134,43 @@ export function validateAtomicStagingPath(filePath: string, stagingPath: string)
   }
 }
 
+/** Gives a new file the group of the one it replaces. False when the system doesn't let this user do that: the group it has then may do no more than everybody. */
+function sameGroup(fd: number, gid: number): boolean {
+  if (fstatSync(fd).gid === gid) return true;
+  try { fchownSync(fd, -1, gid); return true; } catch { return false; } // silent-read-ok: the caller then takes away what was the other group's
+}
+
+/** An open file that will take the place of `target` can be used by those who can use `target` and by nobody else. `mode` replaces the target's own. */
+export function usableAs(target: string, fd: number, mode?: number | null, old = statSync(target)): void {
+  let wanted = mode ?? old.mode & 0o7777;
+  if (!sameGroup(fd, old.gid)) wanted = wanted & ~0o070 | (wanted >> 3 & wanted & 7) << 3;
+  const kept = copyRules(target, fd);
+  fchmodSync(fd, kept ? wanted : wanted & 0o700);
+  if (!kept) process.stderr.write(`[gbrain] ${target}: who may open it could not be carried over, so only its owner can open it now. Give others their access back if they need it.\n`);
+}
+
+/**
+ * Creates `staged`, which will take the place of `target`, and opens it to write; it is `usableAs` the target before it
+ * holds anything. A file that is new there gets `mode`, else 0644 & ~umask. open(2) masks a mode by the umask, which can
+ * silently drop group-write bits, so the descriptor is fchmod-ed to the exact one; a path chmod could follow a swapped stage.
+ */
+export function openInPlaceOf(target: string, staged: string, mode?: number | null): number {
+  let old: Stats | undefined;
+  try { old = statSync(target, { throwIfNoEntry: false }); } catch { /* silent-read-ok: no file there that could be asked */ }
+  const fd = openSync(staged, 'wx', old ? 0o600 : mode ?? 0o644);
+  try {
+    if (old) usableAs(target, fd, mode, old); else if (mode != null) fchmodSync(fd, mode);
+    return fd;
+  } catch (error) { closeSync(fd); rmSync(staged, { force: true }); throw error; }
+}
+
+/** Writes `text` to `staged`, which will take the place of `target` (`openInPlaceOf`). What a stopped run left under that name goes. */
+export function writeInPlaceOf(target: string, staged: string, text: string | Uint8Array): void {
+  rmSync(staged, { force: true });
+  const fd = openInPlaceOf(target, staged);
+  try { writeFileSync(fd, text); } finally { closeSync(fd); }
+}
+
 export function atomicWriteFileSync(filePath: string, content: string | Uint8Array, opts?: AtomicWriteOpts): void {
   assertManagedFilesystemWrite(filePath);
   assertNotLossyRewrite(filePath, content);
@@ -139,22 +179,9 @@ export function atomicWriteFileSync(filePath: string, content: string | Uint8Arr
   const buf = typeof content === 'string' ? Buffer.from(content, 'utf-8') : Buffer.from(content);
   let created: ReturnType<typeof fstatSync> | undefined;
 
-  // Preserve the target's mode across the rename (a fresh tmp file gets the
-  // process umask, which can silently drop e.g. group-write bits). open(2)'s
-  // mode argument is masked by the umask, so the descriptor is fchmod-ed to
-  // the exact mode; a path chmod could follow a swapped stage.
-  let mode: number | null = null;
   try {
-    if (existsSync(filePath)) mode = statSync(filePath).mode & 0o7777;
-  } catch {
-    /* stat raced a delete — fall through with default mode */
-  }
-
-  const finalMode = opts?.mode ?? mode;
-  try {
-    const fd = openSync(tmpPath, 'wx', finalMode ?? 0o644);
+    const fd = openInPlaceOf(filePath, tmpPath, opts?.mode);
     try {
-      if (finalMode !== null) fchmodSync(fd, finalMode);
       created = fstatSync(fd);
       // Loop until every byte lands: writeSync may legally return a short
       // count under disk pressure/quotas, and a silent short write that
@@ -457,8 +484,9 @@ export function replaceUnchangedFileSync(filePath: string, was: Uint8Array, next
       return keepAs;
     } catch { return aside; } // silent-read-ok: another filesystem or no permission; the file stays beside the new one and is named there
   };
-  atomicWriteFileSync(staged, next, { mode: statSync(filePath).mode & 0o7777 });
   try {
+    const fd = openInPlaceOf(filePath, staged);
+    try { writeFileSync(fd, next); fsyncSync(fd); } finally { closeSync(fd); }
     renameSync(filePath, aside);
     try {
       const edited = lstatSync(aside).isSymbolicLink() || !readFileSync(aside).equals(was);
@@ -476,7 +504,7 @@ export function replaceUnchangedFileSync(filePath: string, was: Uint8Array, next
       throw err;
     }
   } finally {
-    unlinkSync(staged);
+    rmSync(staged, { force: true });
     flushDirectory(dirname(filePath), { bestEffort: true });
   }
 }

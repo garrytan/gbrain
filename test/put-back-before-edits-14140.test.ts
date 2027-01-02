@@ -4,7 +4,7 @@
  * Seams: none; real Git folders, the real CLI, and gbrain's own note of the killed update.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { extractFromBackup } from '../src/core/backup/archive.ts';
@@ -54,6 +54,30 @@ describe('a command that changes notes, after an update that was killed', () => 
     expect(text, `${ran.stdout}\n${ran.stderr}`).toContain(LAST);
     expect(text).not.toContain('from the');
     expect(text, `${ran.stdout}\n${ran.stderr}`).not.toBe(`${was}\n${LAST}\n`);
+  }, 180_000);
+});
+
+describe('a note that only the killed update brought', () => {
+  const BROKEN = '---\ntitle: "Ann "the gardener" Example"\ntype: note\n---\n\nAnn likes tea.\n';
+  function killedWithNew() {
+    const home = mkdtempSync(join(base, 'case-')), root = join(home, 'brain');
+    mkdirSync(root); git(root, 'init', '-q', '-b', 'main');
+    const from = commitFile(root, 'people/ann.md', BROKEN), to = commitFile(root, 'people/new.md', BROKEN);
+    git(root, 'reset', '-q', '--hard', from);
+    noteOfKilled(root, to);
+    writeFileSync(join(root, 'people/new.md'), BROKEN);
+    return { home, root };
+  }
+  test('frontmatter validate --fix repairs the other notes', async () => {
+    const { home, root } = killedWithNew(), ran = await runCli(['frontmatter', 'validate', 'people', '--fix', '--yes'], { home, cwd: root, timeoutMs: 120_000 });
+    expect(ran.exitCode, ran.stderr).toBe(0);
+    expect([existsSync(join(root, 'people/new.md')), readFileSync(join(root, 'people/ann.md'), 'utf8') === BROKEN]).toEqual([false, false]);
+  }, 180_000);
+  for (const args of [['frontmatter', 'validate', 'people/new.md', '--fix', '--yes'], ['frontmatter', 'generate', 'people/new.md', '--fix'], ['lint', 'people/new.md', '--fix']]) test(`${args[0]} ${args[1]} says that the named note is gone`, async () => {
+    const { home, root } = killedWithNew(), ran = await runCli(args, { home, cwd: root, timeoutMs: 120_000 });
+    expect(ran.exitCode).not.toBe(0);
+    expect(`${ran.stdout}${ran.stderr}`).toMatch(/not found/i);
+    expect(`${ran.stdout}${ran.stderr}`).not.toContain('ENOENT');
   }, 180_000);
 });
 

@@ -16,7 +16,8 @@
  * `decide_proposal`), whose publication makes the file and database one unit.
  */
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { writeInPlaceOf } from '../atomic-write.ts';
 import { replaceFile, writePageFileDirect } from '../replace-file.ts';
 import { sha256 } from '../persistence/digest.ts';
 import type { BrainEngine } from '../engine.ts';
@@ -336,7 +337,7 @@ function publishFile(filePath: string, body: string, expected: string, slug: str
   if (lossyRewriteRefusal(filePath, body)) throw new ProposalFileDrift(proposalDrift(slug, sourceId, 'before'));
   const tmp = `${filePath}.tmp`;
   assertSourceFilesystemActive();
-  writeFileSync(tmp, body, 'utf-8');
+  writeInPlaceOf(filePath, tmp, body);
   if (parseFactsFenceFor(readFileSync(tmp, 'utf-8'), { slug }).warnings.length > 0) {
     rmSync(tmp, { force: true });
     throw new ProposalConflictError('the rewritten facts fence failed validation');

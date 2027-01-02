@@ -1130,6 +1130,7 @@ export async function runLintCore(opts: LintOpts): Promise<LintResult> {
   }
 
   if (opts.fix && !opts.dryRun) await (await import('../core/git/put-back.ts')).putBackBeforeEdits(opts.target, opts.signal);
+  if (!existsSync(opts.target)) throw new Error(`Not found: ${opts.target}`);
   const isSingleFile = statSync(opts.target).isFile();
   const owner = opts.engine
     ? await findRegisteredSourceRoot(opts.engine, isSingleFile ? dirname(opts.target) : opts.target, opts.sourceId, managed)

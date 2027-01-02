@@ -55,7 +55,8 @@
  *   durability-hardened checkout commits the file.
  * A page that fails is reported in `failed_pages`; the others still fence.
  */
-import { existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs';
+import { writeInPlaceOf } from '../atomic-write.ts';
 
 import { replaceFile } from '../replace-file.ts';
 import { sha256 } from '../persistence/digest.ts';
@@ -815,7 +816,7 @@ async function fenceFilePage(engine: BrainEngine, sourceId: string, entitySlug: 
       const preParsed = parseFactsFence(fence.body);
       if (preParsed.warnings.length > 0) {
         assertSourceFilesystemActive();
-        writeFileSync(tmpPath, fence.body, 'utf-8');
+        writeInPlaceOf(filePath, tmpPath, fence.body);
         outcome.failed_pages.push(`${entitySlug} (${preParsed.warnings.join('; ')})`);
         return;
       }
@@ -860,7 +861,7 @@ async function fenceFilePage(engine: BrainEngine, sourceId: string, entitySlug: 
     let tmpBody: string;
     try {
       assertSourceFilesystemActive();
-      writeFileSync(tmpPath, fence.body, 'utf-8');
+      writeInPlaceOf(filePath, tmpPath, fence.body);
       tmpBody = readFileSync(tmpPath, 'utf-8');
     } catch (err) {
       rmSync(tmpPath, { force: true });

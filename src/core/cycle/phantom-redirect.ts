@@ -35,6 +35,7 @@
 
 import type { Action } from '../agent-output.ts';
 import * as fs from 'node:fs';
+import { writeInPlaceOf } from '../atomic-write.ts';
 import * as path from 'node:path';
 import { sha256 } from '../persistence/digest.ts';
 import { replaceFile, writePageFileDirect } from '../replace-file.ts';
@@ -389,7 +390,7 @@ async function mergeIntoCanonicalFile(
     throw err;
   }
   const tmpPath = path.join(realCanonicalDir, `${path.basename(canonicalPath)}.tmp`);
-  fs.writeFileSync(tmpPath, newBody, 'utf-8');
+  writeInPlaceOf(canonicalPath, tmpPath, newBody);
   const reparsed = parseFactsFence(newBody);
   if (reparsed.warnings.length > 0) {
     // Leave .tmp as quarantine evidence; do NOT rename.

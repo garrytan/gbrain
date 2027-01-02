@@ -7,12 +7,12 @@
  * (`stageBeforeCopy`, model.ts) instead of embedding its bytes.
  */
 import { createHash } from 'node:crypto';
-import { closeSync, constants, copyFileSync, existsSync, fchmodSync, fstatSync, fsyncSync, lstatSync, openSync, readSync, renameSync, unlinkSync, writeSync } from 'node:fs';
+import { closeSync, constants, copyFileSync, existsSync, fstatSync, fsyncSync, lstatSync, openSync, readSync, renameSync, unlinkSync, writeSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import { SEGMENT_MAX_BYTES } from '../page-body/limits.ts';
-import { atomicStagingPath, validateAtomicStagingPath } from '../atomic-write.ts';
+import { atomicStagingPath, openInPlaceOf, usableAs, validateAtomicStagingPath } from '../atomic-write.ts';
 import { flushDirectory } from '../fs-durable.ts';
 import { OperationError, opError } from '../ops/contract.ts';
 import { assertManagedFilesystemWrite } from './filesystem-guard.ts';
@@ -167,11 +167,10 @@ export async function stageStreamedContent(engine: BrainEngine, path: string, co
   assertManagedFilesystemWrite(path);
   validateAtomicStagingPath(path, stage.path);
   const streaming = streamingStagePath(stage.path);
-  const fd = openSync(streaming, 'wx', mode ?? 0o644);
+  const fd = openInPlaceOf(path, streaming, mode);
   let staged = false;
   try {
     try {
-      if (mode !== null) fchmodSync(fd, mode);
       const hash = createHash('sha256');
       let bytes = 0;
       for await (const piece of content.pieces(engine)) {
@@ -209,11 +208,12 @@ export async function stageBeforeCopy(path: string, stage: RecoveryStagingFile, 
   const copying = beforeStageCopyPath(stage.path);
   let staged = false;
   try {
-    copyFileSync(path, copying, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
+    closeSync(openInPlaceOf(path, copying, mode));
+    copyFileSync(path, copying, constants.COPYFILE_FICLONE);
     await boundary?.('stage_copying');
     const fd = openSync(copying, constants.O_RDWR | (constants.O_NOFOLLOW ?? 0));
     try {
-      if (mode !== null) fchmodSync(fd, mode);
+      usableAs(path, fd, mode); // macOS puts a clone in the place of the file
       const copy = hashDescriptor(fd);
       largeFileWork.bytesCopied += copy.bytes;
       if (copy.bytes !== stage.bytes || copy.hash !== stage.hash) return false;
