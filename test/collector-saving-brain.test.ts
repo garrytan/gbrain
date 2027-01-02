@@ -75,7 +75,9 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
 
     test('a sync says what it did, and --full reads from the start', async () => {
       const { source } = await open();
-      expect(await sync(source, save(pageOf('1', 'One.')), { dryRun: true })).toMatchObject({ status: 'dry_run' });
+      const preview = sync(source, save(pageOf('1', 'One.')), { dryRun: true });
+      if (managed) await expect(preview).rejects.toMatchObject({ code: 'invalid_params' });
+      else expect(await preview).toMatchObject({ status: 'dry_run' });
       expect(await pages(source)).toEqual({});
       expect(await sync(source, save(pageOf('1', 'One.'), pageOf('2', 'Two.')))).toMatchObject({ status: 'synced', added: 2, modified: 0 });
       expect(await sync(source, save(pageOf('1', 'One.'), pageOf('2', 'Two, edited.')))).toMatchObject({ status: 'synced', added: 0, modified: 1 });
