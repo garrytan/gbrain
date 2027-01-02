@@ -67,7 +67,7 @@ import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { withEngineScope } from '../engine-scope.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
 import { withoutCallerAccess } from '../search/private-visibility.ts';
-import { heldWidenings } from '../trust/fence-guard.ts';
+import { askToWiden, endedHolds, heldWidenings, holdOfRow, restatedPrivateRows, returnEndedHolds, rowsOpenBefore, type EndedHold } from '../trust/fence-guard.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { withWriteTrust } from '../persistence/context.ts';
 import { deriveTrust, recordTaintEdges } from '../trust/taint.ts';
@@ -107,7 +107,7 @@ import { waitingFactPages } from '../trust/deleted-lines.ts';
 import { placeReturnedReadings } from '../facts/figure-series.ts';
 import { listReusedSlugPages } from '../engine-sql/old-slug-facts.ts';
 import { classifyRunStop, upsertExtractRollup } from '../extract/rollup-writer.ts';
-import { factsFenceView } from '../facts-fence.ts';
+import { factsFenceView, type ParsedFact } from '../facts-fence.ts';
 import { clearFenceHold, fenceOwnerKey, fenceReadOf, listFenceHolds, publishFenceGeneration, readFenceBlocks, FACT_FENCE_KIND, type FenceRead } from '../generations/fence.ts';
 import { factsFenceHeld, moveKeptRows } from '../generations/fence-evidence.ts';
 import type { BodyStorage } from '../page-body/types.ts';
@@ -250,7 +250,9 @@ async function refuseDestructiveReconcileOnStaleCache(
  * tier capped at operator_curated (the caller's write scope) and pass the
  * write gate at it (an owner page never runs it). Held rows go to
  * write_gate_holds, rejected rows are skipped; inserted rows get input edges
- * and flag receipts.
+ * and flag receipts. A row that restates a more trusted private fact is saved
+ * private and the owner is asked, as on a page write (trust/fence-guard.ts),
+ * unless its fact was open before it ended.
  */
 type ReconcileRow = Parameters<BrainEngine['insertFacts']>[0][number] & Pick<FenceExtractedFact, 'claim_origin'>;
 async function insertReconciledFacts<F extends ReconcileRow>(
@@ -261,9 +263,12 @@ async function insertReconciledFacts<F extends ReconcileRow>(
   for (const d of decisions) if (d.action !== 'insert') await applyGateDecision(tx, d, { table: 'facts', sourceId }, async () => null, tally);
   const allowed = inserts.filter((_, i) => decisions[i].action === 'insert');
   const flags = decisions.filter(d => d.action === 'insert');
+  const restated = await restatedPrivateRows(tx, sourceId, slug, allowed);
+  for (const row of await rowsOpenBefore(tx, sourceId, slug, allowed.filter(f => restated.has(f.row_num)))) restated.delete(row);
   const inserted = allowed.length === 0 ? { inserted: 0, ids: [] as number[] }
-    : await tx.insertFacts(allowed.map(f => ({ ...f, superseded_by_row: undefined })), { source_id: sourceId }); // gbrain-allow-direct-insert: extract_facts cycle phase reconciles fence → DB
+    : await tx.insertFacts(allowed.map(f => ({ ...f, ...(restated.has(f.row_num) ? { visibility: restated.get(f.row_num)!.from as ReconcileRow['visibility'] } : {}), superseded_by_row: undefined })), { source_id: sourceId }); // gbrain-allow-direct-insert: extract_facts cycle phase reconciles fence → DB
   await stampClaimOrigins(tx, inserted.ids, allowed, () => derivation.trust);
+  await askToWiden(tx, sourceId, slug, restated);
   await placeReturnedReadings(tx, sourceId, slug, inserted.ids);
   for (const [i, id] of inserted.ids.entries()) {
     await recordTaintEdges(tx, { table: 'facts', id, sourceId }, derivation.inputs);
@@ -327,7 +332,7 @@ async function listExistingFactsForPage(
   return withoutCallerAccess(() => withEngineScope(engine, () => engine.executeRaw<ExistingPageFact>(
     `SELECT id, fact, source, row_num, superseded_by, expired_at, kind, visibility, notability, context,
             valid_from, valid_until, confidence, claim_metric, claim_value, claim_unit, claim_period,
-            embedding IS NOT NULL AS has_embedding,
+            trust_tier, embedding IS NOT NULL AS has_embedding,
             (NOT ${REDERIVE_READABLE_SQL} OR EXISTS (SELECT 1 FROM needs_rederive nr WHERE nr.derived_table = 'facts' AND nr.derived_id = facts.id::text AND nr.reason <> 'input_lowered')) AS needs_rederive
        FROM facts
       WHERE source_id = $1
@@ -480,6 +485,10 @@ interface FenceReconcilePlan {
   stale: ExistingPageFact[];
   updates: FenceExtractedFact[];
   toInsert: FenceExtractedFact[];
+  /** Rows whose held fact ended as a repeat and comes back as it was saved (fence-guard.ts endedHolds). */
+  returning: FenceExtractedFact[];
+  /** Open facts that were saved in place of such a held fact; they end when it comes back. */
+  replaced: ExistingPageFact[];
   /** #8819: stored rows with a row number no fence of the page ever held: never retired, moved when a new fence row claims their number. */
   kept: number[];
   chain: SupersessionChain;
@@ -497,7 +506,8 @@ interface FenceReconcilePlan {
  * row no fence of the page ever held is not drift to wipe but a fact nobody withdrew; an unmanaged brain's reconcile
  * keeps treating rows its fence lacks as drift.
  */
-async function planFenceReconcile(db: BrainEngine, page: PageFenceInput, slug: string, sourceId: string, warnings: string[], managed: boolean): Promise<FenceReconcilePlan | null> {
+async function planFenceReconcile(db: BrainEngine, page: PageFenceInput, slug: string, sourceId: string, warnings: string[], managed: boolean,
+  ended?: readonly EndedHold[]): Promise<FenceReconcilePlan | null> {
   // A segmented page's view and fence text come from its fences rows: only runs changed since their row was written are read.
   const segmented = isSegmentedPage(page) ? await incrementalFactsFence(db, page) : null;
   const view = segmented?.view ?? factsFenceView({ ...page, slug });
@@ -545,7 +555,9 @@ async function planFenceReconcile(db: BrainEngine, page: PageFenceInput, slug: s
   // page states; a creation or fallback date is when the page was made or imported.
   const pageEffectiveDate = page.effective_date && FACT_DATE_SOURCES.has(page.effective_date_source ?? '') ? new Date(page.effective_date) : null;
   // #1781: duplicate ACTIVE rows (same claim and source) index once.
-  const duplicates = repeatedFenceRows(parsed.facts);
+  const existing = await listExistingFactsForPage(db, slug, sourceId);
+  const holds = ended ?? await endedHolds(db, sourceId, slug);
+  const duplicates = await repeatsWithoutOwnFact(db, sourceId, slug, parsed.facts, existing, holds);
   const extracted = await filterPurgedExtractedFacts(
     db,
     sourceId,
@@ -557,7 +569,6 @@ async function planFenceReconcile(db: BrainEngine, page: PageFenceInput, slug: s
   // (row_num, claim) is still in the fence keeps its id and has its other
   // cells updated in place; a row whose number disappeared or whose claim
   // was rewritten is expired and detached (row_num NULL), never deleted.
-  const existing = await listExistingFactsForPage(db, slug, sourceId);
   const desiredByRow = new Map(extracted.map(f => [f.row_num, f]));
   const matched = new Map<number, ExistingPageFact>();
   const stale: ExistingPageFact[] = [];
@@ -565,6 +576,13 @@ async function planFenceReconcile(db: BrainEngine, page: PageFenceInput, slug: s
     const desired = fact.row_num == null ? undefined : desiredByRow.get(Number(fact.row_num));
     if (desired && desired.fact === fact.fact) matched.set(desired.row_num, fact);
     else stale.push(fact);
+  }
+  const replaced: ExistingPageFact[] = [];
+  for (const f of holds.length ? extracted : []) {
+    const fact = matched.get(f.row_num);
+    if (!fact || fact.needs_rederive === true || holdOfRow(holds, f)?.opened !== Number(fact.id)) continue;
+    matched.delete(f.row_num);
+    replaced.push(fact);
   }
   // GST-2511: a contested row whose widening the owner has not accepted keeps its visibility; the fence's world cell is
   // the lower-tier writer's request, which only the owner's accept applies (trust/fence-guard.ts). A private row that came
@@ -583,12 +601,14 @@ async function planFenceReconcile(db: BrainEngine, page: PageFenceInput, slug: s
     if (fact?.needs_rederive === true) return false;
     return fact !== undefined && factCellsDiffer(fact, f);
   });
-  const toInsert = await filterRederiveHiddenInserts(
+  const unmatched = await filterRederiveHiddenInserts(
     db,
     sourceId,
     slug,
     extracted.filter(f => !matched.has(f.row_num)),
   );
+  const returning = unmatched.filter(f => holdOfRow(holds, f));
+  const toInsert = unmatched.filter(f => !returning.includes(f));
   // #8819: on a managed brain, a stale row whose number and claim no fence of the page ever held was never in the fence,
   // so no edit of it withdrew the row: it stays active, and a new fence row claiming its number takes that position. A
   // row whose claim the fence states, at any number or visibility, still retires, so no wider copy of it stays active.
@@ -600,7 +620,7 @@ async function planFenceReconcile(db: BrainEngine, page: PageFenceInput, slug: s
   const retired = stale.filter(fact => !kept.includes(Number(fact.id)));
   const chain = supersessionChainOf(extracted, slug);
   let inSync = false;
-  if (retired.length === 0 && updates.length === 0 && toInsert.length === 0) {
+  if (retired.length === 0 && updates.length === 0 && toInsert.length === 0 && returning.length === 0 && replaced.length === 0) {
     const byRow = new Map([...matched].map(([row, fact]) => [row, { id: Number(fact.id), struck: fact.expired_at != null }]));
     const storedOf = (row: number) => { const raw = matched.get(row)?.superseded_by; return raw == null ? null : Number(raw); };
     const links = withCrossPageLinks(chain, extracted, storedOf);
@@ -608,7 +628,28 @@ async function planFenceReconcile(db: BrainEngine, page: PageFenceInput, slug: s
   }
   const read: FenceRead = segmented ? fenceReadOf(segmented.blocks) : readFenceBlocks(page, 'facts');
   const copies = retired.flatMap(f => f.row_num == null || !duplicates.has(Number(f.row_num)) ? [] : [{ id: Number(f.id), of: duplicates.get(Number(f.row_num))! }]);
-  return { fenceRows: parsed.facts.length, copies, read, extracted, matched, stale: retired, updates, toInsert, kept, chain, inSync };
+  return { fenceRows: parsed.facts.length, copies, read, extracted, matched, stale: retired, updates, toInsert, returning, replaced, kept, chain, inSync };
+}
+
+/**
+ * The rows of a facts table that repeat another (`repeatedFenceRows`) and have no fact of their own to keep. Two kinds of row stay:
+ * one the owner confirmed for everyone, and one whose fact stands below a row that says `world` while its fact is held narrower,
+ * because what somebody told for everyone is no repeat of what nobody else can read. So does such a row whose open fact an older version ended.
+ */
+async function repeatsWithoutOwnFact(db: BrainEngine, sourceId: string, slug: string, rows: ParsedFact[], existing: readonly ExistingPageFact[], holds: readonly EndedHold[]): Promise<Map<number, number>> {
+  const repeats = repeatedFenceRows(rows);
+  if (!repeats.size) return repeats;
+  const involved = new Map(rows.filter(r => repeats.has(r.rowNum) || [...repeats.values()].includes(r.rowNum)).map(r => [r.rowNum, r]));
+  const live = new Map(existing.filter(f => f.expired_at == null && involved.get(Number(f.row_num))?.claim === f.fact).map(f => [Number(f.row_num), f]));
+  const ended = new Set([...involved.values()].filter(r => holdOfRow(holds, { row_num: r.rowNum, fact: r.claim, visibility: r.visibility })).map(r => r.rowNum));
+  const narrower = [...live].filter(([row, f]) => f.visibility !== 'world' && involved.get(row)!.visibility === 'world');
+  const held = await heldWidenings(db, sourceId, narrower.map(([, f]) => Number(f.id)));
+  const waiting = new Set([...ended, ...narrower.filter(([, f]) => held.has(Number(f.id))).map(([row]) => row)]);
+  const among = waiting.size ? repeatedFenceRows(rows.filter(r => !waiting.has(r.rowNum))) : repeats;
+  const gone = [...repeats.keys()].filter(row => !among.has(row) && !live.has(row) && !ended.has(row) && involved.get(row)!.visibility === 'world');
+  const standing = new Set([...live.keys(), ...ended, ...await rowsOpenBefore(db, sourceId, slug, gone.map(row => ({ row_num: row, fact: involved.get(row)!.claim })))]);
+  const confirmed = (f?: ExistingPageFact) => f?.visibility === 'world' && f.trust_tier === 'user_confirmed';
+  return new Map([...repeats].filter(([row, of]) => (!confirmed(live.get(row)) || confirmed(live.get(of))) && (among.has(row) || !standing.has(row))).map(([row, of]) => [row, among.get(row) ?? of]));
 }
 
 /**
@@ -623,7 +664,7 @@ function reconcileWrites(plan: FenceReconcilePlan, embeddingDeferred = false) {
   const activeClaims = new Set(plan.extracted.filter(f => f.expired_at == null).map(f => `${f.fact}\u0000${f.source}`));
   return {
     deferInserts,
-    detach: deferInserts ? [] : plan.stale,
+    detach: [...(deferInserts ? [] : plan.stale), ...plan.replaced],
     expireInPlace: deferInserts ? plan.stale.filter(f => f.expired_at == null && !activeClaims.has(`${f.fact}\u0000${f.source}`)) : [],
     inserts: deferInserts ? [] : plan.toInsert,
   };
@@ -714,6 +755,7 @@ async function writeFenceReconcile(tx: BrainEngine, sourceId: string, slug: stri
   for (const fact of writes.detach) {
     await tx.expireAndDetachFact(sourceId, fact.id);
   }
+  const returned = await returnEndedHolds(tx, sourceId, slug, plan.returning);
   const appliedUpdates: FenceExtractedFact[] = [];
   for (const f of plan.updates) {
     const matched = plan.matched.get(f.row_num)!;
@@ -734,7 +776,7 @@ async function writeFenceReconcile(tx: BrainEngine, sourceId: string, slug: stri
   await carryFenceCopies(tx, sourceId, slug, plan.copies, writes.detach);
   const linked = await syncSupersession(tx, sourceId, slug, plan.extracted, plan.chain, insertedRows);
   signal?.throwIfAborted();
-  const updated = new Set([...appliedUpdates.map(f => f.row_num), ...linked.changed.filter(row => !insertedRows.has(row))]);
+  const updated = new Set([...returned, ...appliedUpdates.map(f => f.row_num), ...linked.changed.filter(row => !insertedRows.has(row))]);
   return { inserted: inserted.inserted, updated: updated.size, deleted: retiring.length, warnings: linked.warnings, ...(mergeGateTally(tally, undefined) ? { write_gate: tally } : {}) };
   });
 }
@@ -755,12 +797,13 @@ function maintenanceRequestIdFor(parts: unknown[]): string {
  * changed or the request is still pending (the next run retries).
  */
 async function publishFenceReconcile(engine: BrainEngine, authority: MaintenanceAuthority, page: { id: number; knowledge_revision?: string | null },
-  slug: string, toInsert: FenceExtractedFact[], deferEmbedding = false, signal?: AbortSignal): Promise<{ inserted: number; updated: number; deleted: number; deferred: boolean; warnings: string[]; write_gate?: GateTally } | null> {
+  slug: string, { toInsert, returning }: Pick<FenceReconcilePlan, 'toInsert' | 'returning'>, deferEmbedding = false, signal?: AbortSignal): Promise<{ inserted: number; updated: number; deleted: number; deferred: boolean; warnings: string[]; write_gate?: GateTally } | null> {
   const sourceId = authority.writer.sourceId;
   const revision = page.knowledge_revision ?? REVISION_BACKFILL_PENDING;
   const embeddings = toInsert.filter(f => f.embedding).map(f => ({ row_num: f.row_num, fact: f.fact, model: f.embedding_model ?? null, vector: Array.from(f.embedding!) }));
   for (let attempt = 0; ; attempt++) {
-    const requestId = maintenanceRequestIdFor(['extract-facts-fence-v1', authority.writer.sourceIncarnation, sourceId, slug, revision, digest(embeddings), attempt, ...(deferEmbedding ? ['defer-embedding'] : [])]);
+    const requestId = maintenanceRequestIdFor(['extract-facts-fence-v1', authority.writer.sourceIncarnation, sourceId, slug, revision, digest(embeddings), attempt, ...(deferEmbedding ? ['defer-embedding'] : []),
+      ...(returning.length ? [`returning=${returning.map(f => f.row_num).join(',')}`] : [])]);
     const prior = await getWriteRequest(engine, authority.writer.principal, requestId);
     if (prior && isTerminal(prior) && prior.state !== 'committed') continue;
     try {
@@ -1092,6 +1135,8 @@ export async function runExtractFacts(
     slugs = Array.from(allSlugs);
   }
   if (fencedSlugs.length > 0) slugs = Array.from(new Set([...slugs, ...fencedSlugs]));
+  const ended = await endedHolds(engine, sourceId);
+  slugs = Array.from(new Set([...slugs, ...ended.filter(hold => hold.opened !== null).map(hold => hold.slug)]));
   const watermark = !managed && !opts.dryRun;
   const explicit = new Set(slugs);
   if (watermark && opts.drain && opts.slugs !== undefined) {
@@ -1121,7 +1166,7 @@ export async function runExtractFacts(
     revision = page.knowledge_revision ?? null;
     // #6259: a quarantined page projects no fence facts; its existing index is left as it is.
     if (isQuarantined(page.frontmatter as Record<string, unknown> | null)) return 'skipped';
-    const plan = await planFenceReconcile(engine, page, slug, sourceId, result.warnings, managed);
+    const plan = await planFenceReconcile(engine, page, slug, sourceId, result.warnings, managed, ended.filter(hold => hold.slug === slug));
     if (!plan) return 'invalid';
     if (plan.fenceRows > 0) result.pagesWithFacts += 1;
     if (opts.dryRun) return 'skipped';
@@ -1187,7 +1232,7 @@ export async function runExtractFacts(
     type Written = { inserted: number; updated: number; warnings: string[]; deleted?: number; deferred?: boolean; write_gate?: GateTally };
     const apply = async (): Promise<Written | null> => {
       const authority = await managedAuthority();
-      if (authority) return publishFenceReconcile(engine, authority, page, slug, toInsert, vectorless, opts.signal);
+      if (authority) return publishFenceReconcile(engine, authority, page, slug, plan, vectorless, opts.signal);
       try {
         return await withUnmanagedBeliefs(engine, sourceId, [slug], 'extract_facts', run => maintenanceTransaction(engine, tx => run(tx, async () => {
           opts.signal?.throwIfAborted();

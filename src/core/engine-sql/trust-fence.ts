@@ -6,7 +6,7 @@ import {recordSchemaVersionIfKnown,schemaVersionSeen} from '../migrate-pending.t
 import {openedFactRowSql} from '../persistence/context.ts';
 import {factOriginAllowedOnSlugSql} from '../access/member-facts.ts';
 import {withoutCallerAccess} from '../search/private-visibility.ts';
-import {trustRankSql} from '../trust/tier.ts';
+import {trustRankSql,type TrustTier} from '../trust/tier.ts';
 import type {LegacyUnscopedRead} from './brands.ts';
 import {sqlFragment,trustedSql} from './fragment.ts';
 export const WRITER_RANK_SQL = trustRankSql(`COALESCE(NULLIF(current_setting('gbrain.write_trust_tier', true), ''), 'unknown')`);
@@ -39,7 +39,8 @@ const OCCUPIED_ROWS_SQL = 'SELECT row_num FROM facts WHERE source_id = $1 AND so
 
 const LIVE_ROW_AT_SQL = `SELECT id, trust_tier FROM facts WHERE source_id = $1 AND source_markdown_slug = $2 AND row_num = $3 AND expired_at IS NULL`;
 
-export interface FenceRestatement { row_num: number; fact: string; entity: string | null }
+/** `said_by`: the most the row's own note lets it be trusted (facts/claim-origin.ts). A writer that only reads the page doesn't raise it. */
+export interface FenceRestatement { row_num: number; fact: string; entity: string | null; said_by?: TrustTier | null }
 
 export interface TrustedPrivateCopy { row_num: number; id: number; visibility: string; trust_tier: string }
 
@@ -49,12 +50,12 @@ export async function listOccupiedFenceRowNums(raw: Pick<BrainEngine, 'executeRa
 
 export async function listTrustedPrivateCopies(raw: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slug: string, restated: readonly FenceRestatement[]): Promise<TrustedPrivateCopy[]> {
   if (!restated.length) return [];
-  const payload = JSON.stringify(restated.map(r => ({ row_num: r.row_num, fact: r.fact, entity: r.entity ?? null })));
+  const payload = JSON.stringify(restated.map(r => ({ row_num: r.row_num, fact: r.fact, entity: r.entity ?? null, said_by: r.said_by ?? null })));
   const candFrag = renderFragment(sqlFragment`SELECT r.row_num, f.id, f.visibility, f.trust_tier, f.fact, f.entity_slug,
         (f.source_markdown_slug = ${slug}::text) AS same_page
-      FROM jsonb_to_recordset(${payload}::text::jsonb) AS r(row_num integer, fact text, entity text)
+      FROM jsonb_to_recordset(${payload}::text::jsonb) AS r(row_num integer, fact text, entity text, said_by text)
       JOIN facts f ON f.source_id = ${sourceId} AND f.expired_at IS NULL AND (f.source_markdown_slug = ${slug}::text OR f.entity_slug = r.entity)
-        AND f.fact = r.fact AND f.visibility <> 'world' AND ${trustedSql(trustRankSql('f.trust_tier'))} > ${trustedSql(WRITER_RANK_SQL)}
+        AND f.fact = r.fact AND f.visibility <> 'world' AND ${trustedSql(trustRankSql('f.trust_tier'))} > LEAST(${trustedSql(WRITER_RANK_SQL)}, CASE WHEN r.said_by IS NOT NULL THEN ${trustedSql(trustRankSql('r.said_by'))} END)
       WHERE f.source_markdown_slug = ${slug}::text
          OR (f.entity_slug = r.entity AND f.source_markdown_slug IS DISTINCT FROM ${slug}::text AND (f.valid_until IS NULL OR f.valid_until > now()))
       ORDER BY r.row_num, COALESCE(f.source_markdown_slug = ${slug}::text, false) DESC, f.id`);
