@@ -266,6 +266,11 @@ fn is_old(lock: &Path) -> bool {
     let at = fs::metadata(lock).and_then(|m| m.modified());
     at.is_ok_and(|t| t.elapsed().unwrap_or_default() > OLD_LOCK)
 }
+/// What tells a lock from the next one with its name. A file that is made right after another was deleted often gets that one's number.
+fn same_lock(lock: &Path) -> Option<(u64, u64, SystemTime)> {
+    let m = fs::metadata(lock).ok()?;
+    Some((m.dev(), m.ino(), m.modified().ok()?))
+}
 /// A name that isn't UTF-8. Two of them can look the same here, so nothing is done with such a file.
 fn is_odd(path: &str) -> bool {
     path.contains('\u{fffd}')
@@ -1074,10 +1079,10 @@ impl Repo {
                 && !going.is_empty()
                 && self.head()?.is_some_and(|h| h.as_bytes() == going))
         };
-        let lock = at(&head);
+        let lock = same_lock(&head);
         if !is_ours && lock.is_some() && moved()? {
             std::thread::sleep(Duration::from_millis(200));
-            if at(&head) == lock && moved()? {
+            if same_lock(&head) == lock && moved()? {
                 let _ = fs::remove_file(&head);
             }
         }
@@ -1095,14 +1100,13 @@ impl Repo {
     /// A reftable has one lock for all branches, and it's empty whoever took it. Ours is one from the moment in which a pass that didn't end wrote down where the
     /// branch is `going`, if the branch didn't get there since and nobody lets go of the lock. Others go when they're old.
     fn left_in_reftable(&self, going: &str) -> Result<()> {
-        let at = |p: &Path| fs::metadata(p).ok().map(|m| (m.dev(), m.ino()));
         let when = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).ok();
         let began = when(&self.files.own.join("going"));
         // What puts the checkout back as it was locks the branch and leaves it where it is.
         let moved = when(&self.shared.join("reftable/tables.list")) >= began;
         for folder in self.reftables() {
             let lock = folder.join("tables.list.lock");
-            let there = at(&lock);
+            let there = same_lock(&lock);
             let after = (began.zip(when(&lock))).and_then(|(b, l)| l.duration_since(b).ok());
             if after.is_some_and(|t| t < MOMENT)
                 && !going.is_empty()
@@ -1112,7 +1116,7 @@ impl Repo {
                         .is_some_and(|h| h == going || self.is_part_of(going, &h)))
             {
                 std::thread::sleep(Duration::from_millis(500));
-                if at(&lock) == there {
+                if same_lock(&lock) == there {
                     let _ = fs::remove_file(&lock);
                 }
             }

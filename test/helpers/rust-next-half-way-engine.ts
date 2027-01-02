@@ -8,7 +8,7 @@
  * 3. Needs the built program: GBRAIN_TEST_RUST_NEXT_BIN is its absolute path. The brain is PGLite, or the empty database GBRAIN_TEST_COPY_DATABASE_URL names.
  * 4. No production seam: the commands run as their own processes.
  */
-import { afterAll, describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -21,6 +21,8 @@ import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { writeArchiveLedger } from '../../src/core/transcripts/archive-pending.ts';
 import { addThread } from './connector-holds-fixture.ts';
 import { contact, madeUpGoogle } from './made-up-google.ts';
+import { emptyDatabase } from './empty-database.ts';
+import { test } from './rust-next-part.ts';
 
 const PROGRAM = process.env.GBRAIN_TEST_RUST_NEXT_BIN!;
 const url = process.env.GBRAIN_TEST_COPY_DATABASE_URL;
@@ -100,11 +102,7 @@ async function brain({ reftable = false, google = false } = {}): Promise<string>
   homes.push(home);
   mkdirSync(notes(home), { recursive: true });
   writeFileSync(join(home, '.gitconfig'), `[user]\nname = Alice Example\nemail = alice@example.com\n${reftable ? '[init]\ndefaultRefFormat = reftable\n' : ''}`);
-  if (url) {
-    const engine = new PostgresEngine();
-    await engine.connect({ engine: 'postgres', database_url: url });
-    try { await engine.executeRaw('DROP SCHEMA public CASCADE'); await engine.executeRaw('CREATE SCHEMA public'); } finally { await engine.disconnect(); }
-  }
+  if (url) await emptyDatabase(url);
   Bun.spawnSync(['git', 'init', '-q', '--bare', '-b', 'main', join(home, 'remote.git')]);
   git(home, 'init', '-q', '-b', 'main');
   for (const name of ['one', 'two', 'three']) write(home, `people/${name}-example.md`, `---\ntitle: ${name}\ntype: person\n---\n\nTheir owner wrote about ${name}.\n`);

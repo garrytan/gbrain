@@ -8,7 +8,7 @@
  * 3. Needs the built program: GBRAIN_TEST_RUST_NEXT_BIN is its absolute path. The brain is PGLite, or the empty database GBRAIN_TEST_COPY_DATABASE_URL names.
  * 4. No production seam: the commands run as their own processes.
  */
-import { afterAll, describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect } from 'bun:test';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -20,6 +20,8 @@ import { withEngineScope } from '../../src/core/engine-scope.ts';
 import { purgeDeletedPagesCoordinated } from '../../src/core/persistence/purge-deleted.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
+import { emptyDatabase } from './empty-database.ts';
+import { test } from './rust-next-part.ts';
 import { withEnv } from './with-env.ts';
 
 const PROGRAM = process.env.GBRAIN_TEST_RUST_NEXT_BIN!;
@@ -82,11 +84,7 @@ async function brain(): Promise<string> {
   homes.push(home);
   mkdirSync(notes(home), { recursive: true });
   writeFileSync(join(home, '.gitconfig'), '[user]\nname = alice\nemail = alice@example.com\n');
-  if (url) {
-    const engine = new PostgresEngine();
-    await engine.connect({ engine: 'postgres', database_url: url });
-    try { await engine.executeRaw('DROP SCHEMA public CASCADE'); await engine.executeRaw('CREATE SCHEMA public'); } finally { await engine.disconnect(); }
-  }
+  if (url) await emptyDatabase(url);
   Bun.spawnSync(['git', 'init', '-q', '--bare', '-b', 'main', join(home, 'remote.git')]);
   git(home, 'init', '-q', '-b', 'main');
   write(home, 'people/alice-example.md', '---\ntitle: Alice\ntype: person\ndate: 2026-01-02\nscore: 1.0\ntags: [a, b]\n---\n\nAlice works at Acme.\n\n<!-- timeline -->\n\n- 2026-01-01 | Met.\n');
@@ -481,51 +479,49 @@ done | '${PROGRAM}' "$@"
     expect(git(home, 'log', '--format=%H', '--all')).toContain(before.log.split(' ')[0]!);
   }, 300_000);
 
-  test('what somebody took out of the remote stays out, before the move, on the Rust engine and after the way back', async () => {
-    // `elsewhere`: only another worktree of the repository noted what the remote had.
-    for (const when of ['before', 'there', 'unknown', 'elsewhere']) {
-      const code = when === 'unknown' ? 'remote_unknown' : 'remote_replaced';
-      const home = await brain();
-      const { admin_state: state } = JSON.parse(await done(home, ['sources', 'writer', 'status', 'vault', '--json'])) as { admin_state: string };
-      await done(home, ['sources', 'writer', 'git-durability', 'vault', '--enable', '--admin-intent', 'writer_git_durability', '--expected-state', state]);
-      const remote = () => git(home, 'ls-remote', 'origin', 'main').split('\t')[0], pushed = () => remote() === git(home, 'rev-parse', 'HEAD').trim();
-      const takeOut = () => {
-        const old = git(home, 'rev-parse', 'HEAD').trim();
-        git(home, 'push', '-q', '--force', 'origin', `${old}~1:refs/heads/main`);
-        // As if it had happened on another machine.
-        git(home, 'update-ref', 'refs/remotes/origin/main', old);
-      };
-      if (when === 'before') { await put(home, 'notes/gone', '# Gone\n\nTaken out.\n'); await oldCommits(home, () => git(home, 'ls-files').includes('notes/gone.md') && pushed()); takeOut(); }
-      if (when === 'unknown' || when === 'elsewhere') {
-        write(home, 'notes/gone.md', '# Gone\n\nTaken out.\n');
-        commit(home, 'notes/gone.md');
-        const mine = git(home, 'rev-parse', 'HEAD').trim();
-        git(home, 'push', '-q');
-        await sync(home);
-        git(home, 'push', '-q', '--force', 'origin', `${mine}~1:refs/heads/main`);
-        await inOld(home, async e => { await e.executeRaw("UPDATE sources SET config = config - 'upstream_baseline'"); await e.executeRaw('DELETE FROM persistence_worktree_refreshes'); });
-        for (const ref of ['refs/remotes/origin/main', ...git(home, 'for-each-ref', '--format=%(refname)', 'refs/gbrain', 'refs/worktree/gbrain').split('\n').filter(Boolean)]) git(home, 'update-ref', '-d', ref);
-        rmSync(join(notes(home), '.git/logs/refs/remotes/origin'), { recursive: true, force: true });
-        if (when === 'elsewhere') git(home, 'update-ref', 'refs/gbrain/had/origin/main', mine);
-      }
-      let is = remote();
-      expect((await over(home)).code).toBe(0);
-      if (when === 'there') { await put(home, 'notes/gone', '# Gone\n\nTaken out.\n'); await soon(home, () => git(home, 'ls-files').includes('notes/gone.md') && pushed(), 90); takeOut(); is = remote(); }
-      await put(home, 'notes/later', '# Later\n\nSaved since.\n');
-      const status = async () => (await gbrain(home, ['sources', 'status'])).out;
-      for (let i = 0; i < 90 && !(await status()).includes(code); i++) await Bun.sleep(1000);
-      expect(await status()).toContain(code);
-      const doctor = JSON.parse((await gbrain(home, ['doctor', '--json'])).out) as { checks: Array<{ name: string; status: string; message: string }> };
-      expect(doctor.checks.find(c => c.name === 'rust_files')).toMatchObject({ status: 'warn', message: expect.stringContaining(when === 'unknown' ? 'git pull --no-rebase' : 'git rebase --onto') });
-      expect([remote(), await get(home, 'notes/gone')]).toEqual([is, expect.stringContaining('Taken out.')]);
-      if (when === 'there') expect((await back(home, '--discard')).code).toBe(0); else await returns(home);
-      const refused = await gbrain(home, ['sources', 'refresh', 'vault']);
-      expect([refused.code === 0, refused.err + refused.out, remote()]).toEqual([false, expect.stringContaining('its history was rewritten'), is]);
-      await put(home, 'notes/last', '# Last\n\nSaved in the old brain.\n');
-      const waits = () => inOld(home, e => e.executeRaw<Row>("SELECT 1 FROM persistence_effects WHERE kind = 'git' AND (error_code = 'upstream_rewritten' OR data->'parked'->0->>'error_code' = 'upstream_rewritten')"));
-      for (let i = 0; i < 30 && !(await waits()).length; i++) await Bun.sleep(1000);
-      expect([when, (await waits()).length > 0, remote()]).toEqual([when, true, is]);
+  // `elsewhere`: only another worktree of the repository noted what the remote had.
+  for (const when of ['before', 'there', 'unknown', 'elsewhere']) test(`what somebody took out of the remote stays out, before the move, on the Rust engine and after the way back: ${when}`, async () => {
+    const code = when === 'unknown' ? 'remote_unknown' : 'remote_replaced';
+    const home = await brain();
+    const { admin_state: state } = JSON.parse(await done(home, ['sources', 'writer', 'status', 'vault', '--json'])) as { admin_state: string };
+    await done(home, ['sources', 'writer', 'git-durability', 'vault', '--enable', '--admin-intent', 'writer_git_durability', '--expected-state', state]);
+    const remote = () => git(home, 'ls-remote', 'origin', 'main').split('\t')[0], pushed = () => remote() === git(home, 'rev-parse', 'HEAD').trim();
+    const takeOut = () => {
+      const old = git(home, 'rev-parse', 'HEAD').trim();
+      git(home, 'push', '-q', '--force', 'origin', `${old}~1:refs/heads/main`);
+      // As if it had happened on another machine.
+      git(home, 'update-ref', 'refs/remotes/origin/main', old);
+    };
+    if (when === 'before') { await put(home, 'notes/gone', '# Gone\n\nTaken out.\n'); await oldCommits(home, () => git(home, 'ls-files').includes('notes/gone.md') && pushed()); takeOut(); }
+    if (when === 'unknown' || when === 'elsewhere') {
+      write(home, 'notes/gone.md', '# Gone\n\nTaken out.\n');
+      commit(home, 'notes/gone.md');
+      const mine = git(home, 'rev-parse', 'HEAD').trim();
+      git(home, 'push', '-q');
+      await sync(home);
+      git(home, 'push', '-q', '--force', 'origin', `${mine}~1:refs/heads/main`);
+      await inOld(home, async e => { await e.executeRaw("UPDATE sources SET config = config - 'upstream_baseline'"); await e.executeRaw('DELETE FROM persistence_worktree_refreshes'); });
+      for (const ref of ['refs/remotes/origin/main', ...git(home, 'for-each-ref', '--format=%(refname)', 'refs/gbrain', 'refs/worktree/gbrain').split('\n').filter(Boolean)]) git(home, 'update-ref', '-d', ref);
+      rmSync(join(notes(home), '.git/logs/refs/remotes/origin'), { recursive: true, force: true });
+      if (when === 'elsewhere') git(home, 'update-ref', 'refs/gbrain/had/origin/main', mine);
     }
+    let is = remote();
+    expect((await over(home)).code).toBe(0);
+    if (when === 'there') { await put(home, 'notes/gone', '# Gone\n\nTaken out.\n'); await soon(home, () => git(home, 'ls-files').includes('notes/gone.md') && pushed(), 90); takeOut(); is = remote(); }
+    await put(home, 'notes/later', '# Later\n\nSaved since.\n');
+    const status = async () => (await gbrain(home, ['sources', 'status'])).out;
+    for (let i = 0; i < 90 && !(await status()).includes(code); i++) await Bun.sleep(1000);
+    expect(await status()).toContain(code);
+    const doctor = JSON.parse((await gbrain(home, ['doctor', '--json'])).out) as { checks: Array<{ name: string; status: string; message: string }> };
+    expect(doctor.checks.find(c => c.name === 'rust_files')).toMatchObject({ status: 'warn', message: expect.stringContaining(when === 'unknown' ? 'git pull --no-rebase' : 'git rebase --onto') });
+    expect([remote(), await get(home, 'notes/gone')]).toEqual([is, expect.stringContaining('Taken out.')]);
+    if (when === 'there') expect((await back(home, '--discard')).code).toBe(0); else await returns(home);
+    const refused = await gbrain(home, ['sources', 'refresh', 'vault']);
+    expect([refused.code === 0, refused.err + refused.out, remote()]).toEqual([false, expect.stringContaining('its history was rewritten'), is]);
+    await put(home, 'notes/last', '# Last\n\nSaved in the old brain.\n');
+    const waits = () => inOld(home, e => e.executeRaw<Row>("SELECT 1 FROM persistence_effects WHERE kind = 'git' AND (error_code = 'upstream_rewritten' OR data->'parked'->0->>'error_code' = 'upstream_rewritten')"));
+    for (let i = 0; i < 30 && !(await waits()).length; i++) await Bun.sleep(1000);
+    expect([when, (await waits()).length > 0, remote()]).toEqual([when, true, is]);
   }, 900_000);
 
   test('names pages that differ from their file, changes nothing, and takes one rule for all of them', async () => {

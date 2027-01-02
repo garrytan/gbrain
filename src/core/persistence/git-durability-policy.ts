@@ -27,7 +27,7 @@ import { classifyGitCheckout } from '../git-checkout.ts';
 import { belongsToGitCheckout, hasOwnGitFile, isOwnGitCheckoutRoot } from './root-registry.ts';
 export { isOwnGitCheckoutRoot };
 import type { SqlEngine } from './model.ts';
-import type { WorktreeBinding } from './ownership.ts';
+import type { GitDurabilitySetting, WorktreeBinding } from './ownership.ts';
 import { declarePersistenceProtocol, PERSISTENCE_PROTOCOL_PREDICATE } from './protocol.ts';
 import type { BrainEngine } from '../engine.ts';
 
@@ -148,17 +148,29 @@ export async function catchUpEnabledWorktrees(engine: BrainEngine, hostId: strin
     SELECT h.worktree_id::text AS worktree_id,h.local_path,h.git_durability FROM persistence_host_bindings h JOIN persistence_worktrees w ON w.id=h.worktree_id
      WHERE h.host_id=$1::uuid AND w.owner_host_id=$1::uuid AND w.state='active' AND h.git_durability='enabled'`, [hostId], { signal });
   let queued = 0;
-  for (const binding of bindings) {
-    if (!(await gitDurabilityPolicy(binding, binding.local_path)).durable) continue;
-    const plan = await planGitDurabilityCatchUp(engine, binding, signal);
-    if (!plan.length) continue;
-    queued += await engine.transaction(async tx => {
-      await declarePersistenceProtocol(tx); // the brain row before the binding, as the administration commands lock them
-      const [on] = await tx.executeRaw(`SELECT 1 FROM persistence_worktrees w JOIN persistence_host_bindings h ON h.worktree_id=w.id AND h.host_id=w.owner_host_id
-        WHERE w.id=$1::uuid AND w.owner_host_id=$2::uuid AND w.state='active' AND h.git_durability='enabled' FOR SHARE`,
-        [binding.worktree_id, hostId]);
-      return on ? (await requeueGitDurabilityCatchUp(tx, binding, plan.map(effect => effect.id))).length : 0;
-    });
-  }
+  for (const binding of bindings) queued += await catchUpWorktree(engine, hostId, binding, signal);
   return queued;
+}
+async function catchUpWorktree(engine: BrainEngine, hostId: string, binding: { worktree_id: string; local_path: string; git_durability: 'enabled' }, signal?: AbortSignal): Promise<number> {
+  if (!(await gitDurabilityPolicy(binding, binding.local_path)).durable) return 0;
+  const plan = await planGitDurabilityCatchUp(engine, binding, signal);
+  if (!plan.length) return 0;
+  return engine.transaction(async tx => {
+    await declarePersistenceProtocol(tx); // the brain row before the binding, as the administration commands lock them
+    const [on] = await tx.executeRaw(`SELECT 1 FROM persistence_worktrees w JOIN persistence_host_bindings h ON h.worktree_id=w.id AND h.host_id=w.owner_host_id
+      WHERE w.id=$1::uuid AND w.owner_host_id=$2::uuid AND w.state='active' AND h.git_durability='enabled' FOR SHARE`,
+      [binding.worktree_id, hostId]);
+    return on ? (await requeueGitDurabilityCatchUp(tx, binding, plan.map(effect => effect.id))).length : 0;
+  });
+}
+
+/**
+ * For a worker that has recorded effects of this worktree as skipped: the user may have turned Git on after the worker read the setting, and the
+ * command could not catch up what was not recorded yet. The setting is read with a lock, so a command that is under way ends first; one that
+ * starts later sees what was recorded.
+ */
+export async function catchUpIfTurnedOn(engine: BrainEngine, hostId: string, worktreeId: string, signal?: AbortSignal): Promise<number> {
+  const [binding] = await engine.executeRaw<{ worktree_id: string; local_path: string; git_durability: GitDurabilitySetting }>(
+    'SELECT worktree_id::text AS worktree_id,local_path,git_durability FROM persistence_host_bindings WHERE worktree_id=$1::uuid AND host_id=$2::uuid FOR SHARE', [worktreeId, hostId], { signal });
+  return binding?.git_durability === 'enabled' ? catchUpWorktree(engine, hostId, { ...binding, git_durability: 'enabled' }, signal) : 0;
 }

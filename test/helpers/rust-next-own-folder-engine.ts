@@ -6,7 +6,7 @@
  * 3. Needs the built program: GBRAIN_TEST_RUST_NEXT_BIN is its absolute path. The brain is PGLite, or the empty database GBRAIN_TEST_COPY_DATABASE_URL names.
  * 4. No production seam: the commands run as their own processes.
  */
-import { afterAll, describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect } from 'bun:test';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -19,6 +19,8 @@ import { letThrough, readClosed } from '../../src/core/brain-copy/closed.ts';
 import { parseMarkdown } from '../../src/core/markdown.ts';
 import type { OperationContext } from '../../src/core/ops/contract.ts';
 import { admitPageMutation } from '../../src/core/persistence/page-mutations.ts';
+import { emptyDatabase } from './empty-database.ts';
+import { test } from './rust-next-part.ts';
 
 const PROGRAM = process.env.GBRAIN_TEST_RUST_NEXT_BIN!;
 const url = process.env.GBRAIN_TEST_COPY_DATABASE_URL;
@@ -52,11 +54,7 @@ async function empty(...how: string[]): Promise<string> {
   const home = join(root, `h${homes.length + 1}`);
   homes.push(home);
   mkdirSync(home);
-  if (url) {
-    const engine = new PostgresEngine();
-    await engine.connect({ engine: 'postgres', database_url: url });
-    try { await engine.executeRaw('DROP SCHEMA public CASCADE'); await engine.executeRaw('CREATE SCHEMA public'); } finally { await engine.disconnect(); }
-  }
+  if (url) await emptyDatabase(url);
   await done(home, ['init', ...(url ? ['--url', url] : ['--pglite']), '--no-embedding', '--non-interactive', ...how]);
   return home;
 }

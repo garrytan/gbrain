@@ -32,7 +32,7 @@ const said = (command: string, args: string[]) => execFileSync(command, args, { 
 mkdirSync(target, { recursive: true });
 mkdirSync(out, { recursive: true });
 const build = ['build', '--release', '--locked', '--offline', '-p', 'gbrain-query', '--bin', 'gbrain-engine'];
-const settings = { CARGO_TARGET_DIR: target, CARGO_PROFILE_RELEASE_STRIP: 'symbols' };
+const settings = { CARGO_TARGET_DIR: target, CARGO_PROFILE_RELEASE_STRIP: 'symbols', CARGO_PROFILE_RELEASE_LTO: 'thin', CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '1' };
 run('cargo', ['fetch', '--locked']);
 if (process.platform === 'darwin') {
   run('cargo', build, { ...settings, MACOSX_DEPLOYMENT_TARGET: MACOS });

@@ -108,6 +108,23 @@ fn child(what: &str) {
     }
 }
 
+/// Git moves a branch in a reftable and then puts its tables together, under the same lock. Killed there, it leaves the lock, and nobody can tell it from a
+/// person's until it's a minute old. Then the next pass takes it away. One from before the branch was moved has to be gone at once.
+fn a_minute_later(repo: &Path) {
+    let (lock, going) = (
+        repo.join(".git/reftable/tables.list.lock"),
+        repo.join(".git/gbrain/going"),
+    );
+    let when = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let to = std::fs::read_to_string(&going).unwrap_or_default();
+    let is_there = || try_git(repo, &["merge-base", "--is-ancestor", &to, "main"]).is_ok();
+    if lock.exists() && (to.is_empty() || when(&lock) < when(&going) || is_there()) {
+        let f = std::fs::File::options().write(true).open(&lock).unwrap();
+        f.set_modified(std::time::SystemTime::now() - Duration::from_secs(61))
+            .unwrap();
+    }
+}
+
 #[test]
 fn a_person_and_saves_at_the_same_files() {
     if let Ok(what) = std::env::var(CHILD) {
@@ -170,6 +187,7 @@ fn a_person_and_saves_at_the_same_files() {
             }
             did.join().unwrap()
         });
+        a_minute_later(&repo);
         let mut q = Queue::open(&d.0, no_step());
         q.pass();
         git(&repo, &["add", "-A"]);

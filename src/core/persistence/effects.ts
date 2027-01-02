@@ -50,7 +50,7 @@ import { guardEffectSource, recoverEffectPublication, reserveEffectRecovery } fr
 import { commitGitTargets, detachedAt, detachedHead, DURABILITY_NOT_ENABLED, gitHeadFileHash, gitRootAhead, publishGitEffect, pushGitRoot, putBackFile, type GitEffectOwner } from './effect-git.ts';
 import { retryIndexLockParks } from './effect-retry.ts';
 import { assertSegmentedMirrorGate, resumeGatedMirrors } from './segmented-mirror-gate.ts';
-import { gitDurabilityPolicy } from './git-durability-policy.ts';
+import { catchUpIfTurnedOn, gitDurabilityPolicy } from './git-durability-policy.ts';
 import { EFFECT_FAULT_POINTS, faultPoint } from './fault-points.ts';
 import { dispatchFactsBackstopEffect } from './effect-facts.ts';
 import { embedPageFacts } from './effect-page-facts.ts';
@@ -1601,6 +1601,7 @@ async function runEffectPass(engine: BrainEngine, config: GBrainConfig, opts: Ef
     }
     if (!deferred.length) break;
     const groups = deferred.splice(0);
+    const skipping = new Map<string, string>();
     for (let i = 0; i < groups.length; i++) {
       const { effects, binding, hardened } = groups[i]!;
       try {
@@ -1610,6 +1611,7 @@ async function runEffectPass(engine: BrainEngine, config: GBrainConfig, opts: Ef
           continue;
         }
         const durable = probe.durable;
+        if (!durable) skipping.set(binding.worktree_id, binding.local_path!);
         if (durable && singleFileGitEffect(effects[0]!)) await commitGroup(effects, { ...binding, local_path: binding.local_path! });
         else if (singleFileGitEffect(effects[0]!) && effects[0]!.worktree_id) await recordGroup(effects, binding);
         // Coalesced siblings run with their own source's binding (sources can share a worktree).
@@ -1624,6 +1626,8 @@ async function runEffectPass(engine: BrainEngine, config: GBrainConfig, opts: Ef
         throw error;
       }
     }
+    // Queued again, they are claimed in the next round, which reads the setting anew.
+    for (const [worktreeId, root] of skipping) if (await catchUpIfTurnedOn(engine, opts.hostId, worktreeId)) probes.delete(root);
   }
   await pushCommitted(engine, opts, unpushed, takeLock);
   return attempted;
