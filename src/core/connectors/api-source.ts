@@ -361,7 +361,8 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   let keepsFacts = false;
   /** Without what the brain and its owner added, which the save keeps: a page stays private when it was. */
   const isReadAlready = (stored: Page) => {
-    const textOf = (body: string) => withoutOwnText(stripManagedFencesForExtraction(body.replace(/\r\n?/g, '\n'))).trim();
+    // A table above a code block nobody closed leaves its heading and empty lines.
+    const textOf = (body: string) => withoutOwnText(stripManagedFencesForExtraction(body.replace(/\r\n?/g, '\n'))).split('\n').filter(line => line.trim() && !/^## (?:Facts|Takes)\s*$/.test(line)).join('\n');
     const shown = parseMarkdown(page.markdown, relPath);
     return textOf(stored.compiled_truth) === textOf(shown.compiled_truth) && (isPrivacyDerivationPrivate(stored) || !isPrivacyDerivationPrivate(shown));
   };
