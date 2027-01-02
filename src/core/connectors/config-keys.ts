@@ -111,6 +111,8 @@ export async function sourceOfSignIn(engine: BrainEngine, ref: ConnectorRef): Pr
 export async function chooseSourceOfSignIn(engine: BrainEngine, ref: ConnectorRef, sourceId: string): Promise<void> {
   const signIn = ref.includes(':') ? savedMark(ref) : null;
   if (signIn === null || !(await engine.executeRaw('SELECT 1 FROM sources WHERE id=$1', [sourceId])).length) return;
+  // The progress in that source can be another account's, so what this sign-in brings in there first is its whole list.
+  if (await engine.getConfig(ownSourceKey(ref, signIn)) !== sourceId) await engine.setConfig(connectorSourceKey(ref, sourceId, 'watermark_iso'), '');
   await engine.setConfig(ownSourceKey(ref, signIn), sourceId);
   await engine.setConfig(lastSourceKey(ref), sourceId);
 }

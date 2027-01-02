@@ -7,6 +7,7 @@
  * 3. A save that was accepted but not finished is named by the restore, with its text, unless something purged after the
  *    backup may have been in it.
  * 4. The key of the secret store does not travel, and the backup and the restore name it.
+ * 5. The messages of chat apps that are on no page yet do not travel, and both name their file.
  * The real commands run in child processes; the old brain is moved away before the restore.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -18,6 +19,7 @@ import { readBackupManifest } from '../src/core/backup/archive.ts';
 import { checkedSchemaPacks, collectSchemaPacks } from '../src/core/backup/beside-the-database.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { admitWrite } from '../src/core/persistence/journal.ts';
+import { openQueue } from '../src/core/messages/queue.ts';
 import { operations } from '../src/core/operations.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { openRepoBrain } from './helpers/backup-brain.ts';
@@ -61,6 +63,7 @@ beforeAll(async () => {
   });
   mkdirSync(join(home, '.gbrain', 'secret-store', 'spool'), { recursive: true });
   writeFileSync(join(home, '.gbrain', 'secret-store', 'spool', 'ss_0123456789ab.json'), '{}');
+  openQueue('whatsapp', join(home, '.gbrain', 'messages')).close();
   created = await cli(home, 'backup', 'create', '--output', archive);
   pack = readFileSync(join(home, '.gbrain', 'schema-packs', 'field-notes', 'pack.json'), 'utf8');
   renameSync(home, `${home}-computer`);
@@ -171,4 +174,9 @@ test('the key of the secret store and the originals still waiting are named, and
     expect(said).toContain('1 redacted original(s) are not included, because they still wait');
   }
   expect(existsSync(join(restored, '.gbrain', 'secret-store'))).toBe(false);
+});
+
+test('the file with the chat messages that are on no page yet is named', () => {
+  for (const said of [created, reconnect.join('\n')]) expect(said).toContain('.gbrain/messages/whatsapp/queue.sqlite is not included.');
+  expect(existsSync(join(restored, '.gbrain', 'messages'))).toBe(false);
 });

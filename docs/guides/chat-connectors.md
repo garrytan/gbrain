@@ -72,7 +72,9 @@ of it: `gbrain connectors sync` says what is missing, and `auto_sync` and
 The choice belongs to the sign-in, not to its name. When you sign in again under
 the same name, or sign out first, name the source again; `gbrain connectors auth`
 prints the command with the one from before. Each computer that signs in under that
-name is a sign-in of its own, so name the source once on each.
+name is a sign-in of its own, so name the source once on each. The first sync after
+that lists everything again. If two computers use one name for different accounts,
+give them different names: they share the progress of their syncs.
 
 On Postgres, each computer whose worker should sync such a sign-in needs this
 version of GBrain. An older worker leaves these jobs waiting.
