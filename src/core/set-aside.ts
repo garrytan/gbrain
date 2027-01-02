@@ -57,9 +57,15 @@ const PAGE_ERASED = `EXISTS (SELECT 1 FROM unnest(s.page_ids) AS n(id) WHERE NOT
 /** The rows of those of the pages `$1` that are gone, also from the copies. */
 export const SET_ASIDE_OF_ERASED_SQL = `FROM gbrain_repair.set_aside s WHERE s.page_ids && $1::bigint[] AND ${PAGE_ERASED}`;
 
+/** The sources of these pages' rows, worked out again: a page moved, came back from a copy, or has one place less. */
+const sourcesAgain = (tx: Sql, pageIds: readonly number[]) => tx.executeRaw(`UPDATE gbrain_repair.set_aside s SET source_ids = ${SOURCES('s.page_ids')} WHERE s.page_ids && $1::bigint[]`, [[...pageIds]]);
+
 /** Called after every step that erases these pages, or copies of them, for good. */
 export async function dropSetAsideOfErased(tx: Sql, pageIds: readonly number[]): Promise<number> {
-  return pageIds.length && await hasSetAside(tx) ? (await tx.executeRaw(`DELETE ${SET_ASIDE_OF_ERASED_SQL} RETURNING 1`, [[...pageIds]])).length : 0;
+  if (!pageIds.length || !await hasSetAside(tx)) return 0;
+  const gone = (await tx.executeRaw(`DELETE ${SET_ASIDE_OF_ERASED_SQL} RETURNING 1`, [[...pageIds]])).length;
+  await sourcesAgain(tx, pageIds);
+  return gone;
 }
 
 /**
@@ -69,12 +75,14 @@ export async function dropSetAsideOfErased(tx: Sql, pageIds: readonly number[]):
 export async function renumberSetAside(tx: Sql, kept: { id: number; page_id: number }, to: number): Promise<void> {
   if (!await hasSetAside(tx)) return;
   const renumbered = 'array_replace(s.page_ids, $1::bigint, $2::bigint)', rows = 's.page_ids && ARRAY[$1::bigint]';
-  const renumber = `UPDATE gbrain_repair.set_aside s SET page_ids = ${renumbered}, source_ids = ${SOURCES(renumbered)} WHERE ${rows}`;
+  const renumber = `UPDATE gbrain_repair.set_aside s SET page_ids = ${renumbered} WHERE ${rows}`;
   await tx.executeRaw(renumber, [-kept.id, to]);
-  if (!kept.page_id || kept.page_id === to) return;
-  const [{ there }] = await tx.executeRaw<{ there: boolean }>(`SELECT ${PAGE_THERE('$1::bigint')} AS there`, [kept.page_id]) as [{ there: boolean }];
-  await tx.executeRaw(there ? `INSERT INTO gbrain_repair.set_aside (set_aside_at, table_name, why, row_data, copied_by, page_ids, source_ids)
-    SELECT s.set_aside_at, s.table_name, s.why, s.row_data, s.copied_by, ${renumbered}, ${SOURCES(renumbered)} FROM gbrain_repair.set_aside s WHERE ${rows} ORDER BY s.id` : renumber, [kept.page_id, to]);
+  if (kept.page_id && kept.page_id !== to) {
+    const [{ there }] = await tx.executeRaw<{ there: boolean }>(`SELECT ${PAGE_THERE('$1::bigint')} AS there`, [kept.page_id]) as [{ there: boolean }];
+    await tx.executeRaw(there ? `INSERT INTO gbrain_repair.set_aside (set_aside_at, table_name, why, row_data, copied_by, page_ids)
+      SELECT s.set_aside_at, s.table_name, s.why, s.row_data, s.copied_by, ${renumbered} FROM gbrain_repair.set_aside s WHERE ${rows} ORDER BY s.id` : renumber, [kept.page_id, to]);
+  }
+  await sourcesAgain(tx, [kept.page_id, to]);
 }
 
 /** The rows `s` of a source, for the claims purged in it, and those nobody knows the source of. */
@@ -82,7 +90,7 @@ export const setAsideOfSourceSql = (source: string) => `(${source} = ANY(s.sourc
 
 /** Called once a page is in another source: its rows are of that one now. */
 export async function moveSetAside(tx: Sql, pageId: number): Promise<void> {
-  if (await hasSetAside(tx)) await tx.executeRaw(`UPDATE gbrain_repair.set_aside s SET source_ids = ${SOURCES('s.page_ids')} WHERE s.page_ids && ARRAY[$1::bigint]`, [pageId]);
+  if (await hasSetAside(tx)) await sourcesAgain(tx, [pageId]);
 }
 
 /** Called once a source and its pages are gone: it takes its rows along, also those that belong to a page of another source too, as their links do. */

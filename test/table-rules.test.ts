@@ -21,6 +21,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { parseMarkdown } from '../src/core/markdown.ts';
 import { materializeTimeline, prepareCanonicalProjections } from '../src/core/persistence/canonical-projections.ts';
+import { dropKeptPages, putKeptPageBack } from '../src/core/persistence/kept-pages.ts';
 import { rehomeRows } from '../src/core/persistence/page-move-rows.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { purgeConfirmToken } from '../src/core/facts/purge.ts';
@@ -276,6 +277,37 @@ for (const kind of testBackends()) describe(`rules of the main tables (${kind})`
       'moved from one to two: two', 'moved from two to one: one', 'link of a page that moved away: one, two', 'of two: two', 'no page, of one: one', 'nobody knows: ']);
     expect(await deleteSourceRow(engine, 'one')).toBe(true);
     expect((await rows<{ what: string }>("SELECT row_data->>'context' AS what FROM gbrain_repair.set_aside ORDER BY id")).map(row => row.what)).toEqual(['moved from one to two', 'of two', 'nobody knows']);
+  }, 60_000);
+
+  test('a row set aside follows its page to the source of the copy that came back, and of the copy that is left', async () => {
+    for (const id of ['one', 'two']) await rows('INSERT INTO sources (id, name) VALUES ($1, $1)', [id]);
+    // A page that was in `one`, then in `two`, and is now only a copy from each.
+    const twice = async (slug: string) => {
+      const page = await engine.putPage(slug, { type: 'note', title: 'Widget', compiled_truth: 'The plan.' }, { sourceId: 'one' }), id = Number(page.id), copies: number[] = [];
+      for (const source of ['one', 'two']) {
+        const [copy] = await rows<{ id: number }>('INSERT INTO kept_pages (source_id, slug, page_id, deleted_at) VALUES ($1, $2, $3, now()) RETURNING id', [source, slug, id]);
+        copies.push(Number(copy!.id));
+        await rows("INSERT INTO kept_page_rows (kept_id, tbl, data) SELECT $1, 'pages', to_jsonb(p) || jsonb_build_object('source_id', $3::text) FROM pages p WHERE p.id = $2", [copies.at(-1), id, source]);
+      }
+      await rows('DELETE FROM pages WHERE id = $1', [id]);
+      await engine.transaction(async tx => {
+        await openSetAside(tx);
+        await tx.executeRaw("INSERT INTO gbrain_repair.set_aside (table_name, why, row_data) VALUES ('links', 'missing_parent', jsonb_build_object('context', $1::text, 'page_id', $2::int))", [slug, id]);
+        await nameSetAsidePages(tx);
+      });
+      return { id, copies: copies as [number, number] };
+    };
+    const at = () => rows("SELECT row_data->>'context' AS of, source_ids FROM gbrain_repair.set_aside ORDER BY id");
+    const back = await twice('notes/back'), left = await twice('notes/left');
+    expect(await at()).toEqual([{ of: 'notes/back', source_ids: ['two'] }, { of: 'notes/left', source_ids: ['two'] }]);
+    expect((await engine.transaction(async tx => putKeptPageBack(tx, back.copies[0], 'notes/back'))).page_id).toBe(back.id);
+    expect(await at()).toEqual([{ of: 'notes/back', source_ids: ['one'] }, { of: 'notes/left', source_ids: ['two'] }]);
+    await engine.transaction(async tx => dropKeptPages(tx, 'two', { ids: [left.copies[1]] }));
+    expect(await at()).toEqual([{ of: 'notes/back', source_ids: ['one'] }, { of: 'notes/left', source_ids: ['one'] }]);
+    expect(await deleteSourceRow(engine, 'two')).toBe(true);
+    expect(await at()).toHaveLength(2);
+    expect(await deleteSourceRow(engine, 'one')).toBe(true);
+    expect(await at()).toEqual([]);
   }, 60_000);
 
   test('a fact purged after the repair is gone from the rows the repair set aside too', async () => {
