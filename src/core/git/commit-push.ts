@@ -31,7 +31,7 @@ import { loadWorkspaceAllowlist } from '../secret-scan-allowlist.ts';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { literalPathspecs } from '../git-env.ts';
 import { git, gitOk, type GitRun } from './git-run.ts';
-import { assertNoneCutShort, clearUnfinished, hasUnfinishedMove, undoUnfinishedMove, unfinishedSince } from './unfinished-move.ts';
+import { assertNoneCutShort, clearUnfinished, hasUnfinishedMove, keepWritten, undoUnfinishedMove } from './unfinished-move.ts';
 import { blockedFiles, blockedReason, behindTarget, FAST_FORWARD, moveKeepingLocalFiles, type Behind, type BlockedFiles } from './fast-forward.ts';
 import { absGitPath, indexEntries, restoreIndex, restoreRemoved, sleeper, withIndexRetry } from './index-restore.ts';
 export type { SkippedPath } from './skipped-paths.ts';
@@ -698,7 +698,7 @@ export interface PendingWriteThrough { path: string; since: string }
 
 const PENDING_NOTED = new Set(['commit_lock_busy', 'git_index_locked', 'git_index_stale', 'git_unavailable', 'git_hook_refused', 'git_command_stopped', 'git_operation_in_progress', 'commit_paths_unmerged', 'storage_error']);
 
-function readPendingFile(file: string, into: Map<string, string>, wins = (since: string, known: string) => since < known): void {
+function readPendingFile(file: string, into: Map<string, string>): void {
   let text: string;
   try { text = readFileSync(file, 'utf8'); } catch { return; }
   for (const line of text.split('\n')) {
@@ -707,7 +707,7 @@ function readPendingFile(file: string, into: Map<string, string>, wins = (since:
     let path: unknown;
     try { path = JSON.parse(line.slice(tab + 1)); } catch { continue; }
     const since = line.slice(0, tab);
-    if (typeof path === 'string' && path && (!into.has(path) || wins(since, into.get(path)!))) into.set(path, since);
+    if (typeof path === 'string' && path && (!into.has(path) || since < into.get(path)!)) into.set(path, since);
   }
 }
 
@@ -722,15 +722,6 @@ export function readPendingWriteThrough(repo: string): PendingWriteThrough[] {
   } catch {
     return [];
   }
-}
-
-/** #14140: the listed files gbrain wrote after an update of the checkout stopped. One listed before that may hold what the update left, cut short. */
-function pendingSinceStop(root: string): string[] {
-  const stopped = unfinishedSince(root);
-  if (stopped === null) return [];
-  const file = absGitPath(root, PENDING_NAME), newest = new Map<string, string>();
-  for (const at of [`${file}.settle`, file]) readPendingFile(at, newest, (since, known) => since > known);
-  return [...newest].filter(([, since]) => Date.parse(since) > stopped).map(([path]) => path);
 }
 
 /** The pending ledger's files that still differ from HEAD (doctor's `dirty_age`); the others were committed since. */
@@ -748,6 +739,7 @@ export function pendingWriteThroughStillDirty(repo: string): PendingWriteThrough
  * it (#8073), so a crash before its commit leaves the file for the next locked commit to sweep.
  */
 export function notePending(root: string, paths: string[]): void {
+  try { keepWritten(root, paths); } catch { /* silent-read-ok: best-effort, as below */ }
   try { appendFileSync(absGitPath(root, PENDING_NAME), paths.map(p => `${new Date().toISOString()}\t${JSON.stringify(p)}\n`).join('')); } catch { /* best-effort */ }
 }
 
@@ -813,11 +805,10 @@ export function commitPathsLocked(repo: string, rel: string[], message: string, 
   try { assertNoOperationInProgress(root); lock = acquireCommitLock(root, opts.lockWaitMs); } catch (e) { note(e); throw e; }
   try {
     if (opts.beforeCommit) { clearUnfinished(root, path => paths.includes(path)); opts.beforeCommit(); changed = true; }
-    const written = [...paths, ...pendingSinceStop(root)];
-    assertNoneCutShort(root, paths, written);
+    assertNoneCutShort(root, paths, paths);
     const waiting = readPendingWriteThrough(root).map(e => e.path).filter(p => !paths.includes(p) && insideSourceRoots(p, roots));
     const pending = withoutUnmergedPaths(root, (() => { try { return [...dirtyPaths(root, waiting)]; } catch { return []; } })());
-    const scope = { roots, lockPath: lock.lockPath, markHeld: false, written };
+    const scope = { roots, lockPath: lock.lockPath, markHeld: false, written: paths };
     let commit: ReturnType<typeof commitPaths>;
     try {
       commit = commitPaths(root, [...paths, ...pending], pending.length ? `${message} (+${pending.length} pending write-through file(s))` : message, scope);
@@ -1551,7 +1542,7 @@ export function commitAndPush(opts: CommitPushOptions): CommitPushResult {
     const lock = acquireCommitLock(root, opts.lockWaitMs);
     try {
       assertNoOperationInProgress(root);
-      if (rel.length) ({ sha: committed, skipped } = commitPaths(root, rel, opts.message!.trim(), { roots: opts.allowOutsideSourceRoot ? [''] : roots, lockPath: lock.lockPath, markHeld: true, bases: scopeBases(root, opts, rel), written: opts.pending ? pendingSinceStop(root) : opts.written ? rel : [],
+      if (rel.length) ({ sha: committed, skipped } = commitPaths(root, rel, opts.message!.trim(), { roots: opts.allowOutsideSourceRoot ? [''] : roots, lockPath: lock.lockPath, markHeld: true, bases: scopeBases(root, opts, rel), written: opts.written ? rel : [],
         ...(opts.assertAllowedPaths ? { assertAllowedPaths: opts.assertAllowedPaths } : {}), ...(opts.untrack ? { untrack: managed ? { dbOnly: managed, pages: opts.untrackPages } : 'any' as const } : {}) }));
       settlePending(root);
     } finally {

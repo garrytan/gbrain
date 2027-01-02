@@ -19,6 +19,8 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { performSync } from '../src/commands/sync.ts';
 import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import { deletePageThrough, writePageThrough } from '../src/core/write-through.ts';
+import { writePageFile } from '../src/core/replace-file.ts';
+import { writeTimelineEntryThrough } from '../src/core/timeline-write-through.ts';
 import { assertSafeE2eDatabaseUrl } from './helpers/db-guard.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -327,7 +329,7 @@ ${script}`);
 
   test('a note gbrain shortened after the kill and could not commit then is committed as it wrote it', async () => {
     for (const how of ['along', 'alone'] as const) {
-      killed(); unlock(); truncateSync(at('long.md'), 5_000); listed(new Date(Date.now() + 1_000).toISOString());
+      killed(); unlock(); writePageFile(at('long.md'), files['long.md'].slice(0, 5_000), null); listed(new Date().toISOString());
       if (how === 'along') expect(inGbrain(ownNote()).status).toBe(0); else await pendingOnes();
       expect(git(reader, 'log', '--format=%s', '--no-merges', '-1', '--', 'long.md')).toBe(how === 'along' ? 'from gbrain (+1 pending write-through file(s))' : 'what waited');
       git(reader, 'reset', '-q', '--hard', 'HEAD~1');
@@ -880,3 +882,44 @@ test('the list of files to commit stays and grows while Git cannot read the stat
   expect([onRemote('a.md'), onRemote('mine.md'), onRemote('other.md')]).toEqual(['New note.\n', 'Mine.\n', null]);
   expect(readPendingWriteThrough(reader)).toEqual([]);
 }, 60_000);
+
+for (const databaseUrl of engines.length > 1 ? [undefined, url] : [undefined]) describe(`${databaseUrl ? 'Postgres' : 'PGLite'}: pages gbrain changes after an update was killed`, () => {
+  const source = 'after-kill-14140';
+  const withKilled = async (run: (engine: BrainEngine) => Promise<void>) => {
+    const { engine, close } = await isolatedSharedSkillsEngine(databaseUrl);
+    try {
+      await allowed(async () => {
+        await engine.executeRaw(`INSERT INTO sources (id, name, local_path) VALUES ($1, $1, $2)`, [source, reader]);
+        await performSync(engine, { sourceId: source, repoPath: reader, noPull: true, noEmbed: true, noExtract: true });
+        store(`kill -9 $(ps -o ppid= -p $PPID) $PPID; cat`);
+        expect(pullInChild('shared').signal).toBe('SIGKILL');
+        store('cat');
+        writeFileSync(join(reader, '.git', 'index.lock'), '');
+        await run(engine);
+      });
+    } finally { await disposePersistenceConsumer(engine); await close(); }
+  };
+  const unlock = () => rmSync(join(reader, '.git', 'index.lock'), { force: true });
+
+  for (const commits of [true, false]) test(`a page it deletes stays deleted, ${commits ? 'where it commits' : 'where it does not commit'}, also with the clock set back`, () => withKilled(async engine => {
+    if (commits) hardened();
+    const later = Date.now() / 1000 + 3_600;
+    utimesSync(join(reader, '.git', 'gbrain-unfinished-move.json'), later, later);
+    expect(read('a.md')).toBe(incoming['a.md']);
+    expect((await deletePageThrough(engine, 'a', { sourceId: source })).removed).toBe(true);
+    unlock();
+    await putBackUnfinished(reader, () => true);
+    expect([read('a.md'), read('long.md')]).toEqual([null, files['long.md']]);
+    commitPathsLocked(reader, ['mine.md'], 'from gbrain', { lockWaitMs: 1000, beforeCommit: () => put(reader, 'mine.md', 'Mine.\n') });
+    if (!commits) commitPathsLocked(reader, ['a.md'], 'from gbrain', { lockWaitMs: 1000 });
+    expect(read('a.md')).toBe(null);
+    expect(git(reader, 'log', '--format=', '--name-status', '--no-merges', '-1', '--', 'a.md')).toBe('D\ta.md');
+  }), 120_000);
+
+  test('an entry goes into the whole note, not into what the update left of it', () => withKilled(async engine => {
+    unlock(); truncateSync(at('long.md'), 5_000);
+    expect((await writeTimelineEntryThrough(engine, 'long', source, { date: '2026-12-30', source: 'test', summary: 'Planted bulbs.', detail: '' })).handled).toBe(true);
+    expect(read('long.md')).toContain(LONG.trimEnd());
+    expect(read('long.md')).toContain('Planted bulbs.');
+  }), 120_000);
+});

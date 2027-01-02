@@ -14,7 +14,7 @@
  * all the same, because committing a cut-off file deletes text, but gbrain says so, and a commit that names it is refused
  * once instead of finding nothing to commit.
  */
-import { existsSync, lstatSync, readFileSync, readlinkSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readlinkSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { gitChildEnv } from '../git-env.ts';
 import { GIT_ENV } from '../git-transport.ts';
@@ -22,13 +22,12 @@ import { noLazyFetchEnv } from '../hardened-git.ts';
 import { opError } from '../ops/contract.ts';
 import { sha256 } from '../persistence/digest.ts';
 import { hashFile } from '../persistence/large-file.ts';
-import { replaceFile } from '../replace-file.ts';
+import { swapFile } from '../replace-file.ts';
 import { execFileSync } from '../spawn.ts';
 import { git } from './git-run.ts';
 import { absGitPath, assertIndexFree } from './index-restore.ts';
 import { validGitDir } from './skipped-paths.ts';
-
-const NOTE = 'gbrain-unfinished-move.json';
+import { forgetWritten, rememberWritten, UNFINISHED_NOTE, writtenSinceStop } from './written-since-stop.ts';
 
 /**
  * A move from commit `from` to `to`; `own`: incoming files that already differed from `from` when it started; `gone`: those
@@ -139,7 +138,7 @@ function leftovers(top: string, files: Changed[], inGit: (held: Buffer, file: Ch
 /** Where the note of a move is. Every sync asks, so a folder that has its own `.git` is read without starting Git. */
 function noteAt(root: string): string {
   const own = validGitDir(join(root, '.git'));
-  return own ? join(own, NOTE) : absGitPath(root, NOTE);
+  return own ? join(own, UNFINISHED_NOTE) : absGitPath(root, UNFINISHED_NOTE);
 }
 
 function readNote(root: string): Move | null {
@@ -154,13 +153,13 @@ function writeNote(root: string, move: Move): void {
   try { writeFileSync(staged, JSON.stringify(move), { mode: 0o600, flush: true }); renameSync(staged, note); } catch (error) { rmSync(staged, { force: true }); throw error; }
 }
 
-const dropNote = (root: string) => rmSync(noteAt(root), { force: true });
+const dropNote = (root: string) => { rmSync(noteAt(root), { force: true }); forgetWritten(dirname(noteAt(root))); };
 
 /** Put these files back as HEAD has them, except `gone` ones, which only go; those Git could not write (the disk is still full, the filter still fails) are returned. */
 function putBack(top: string, files: Leftover[], gone: Set<string>): string[] {
   for (const file of files) {
     if (!file.read || !sameCopy(file.read, statHere(top, file.path))) continue; // written since it was read: not Git's leftover
-    replaceFile(join(top, file.path), null, file.sha);
+    swapFile(join(top, file.path), null, file.sha);
     for (let dir = dirname(file.path); file.added && dir !== '.'; dir = dirname(dir)) try { rmdirSync(join(top, dir)); } catch { break; }
   }
   // Without `-u`, so that it needs no lock: a git that locks the index only now cannot leave these files missing.
@@ -177,7 +176,7 @@ function putBack(top: string, files: Leftover[], gone: Set<string>): string[] {
     if (held) { // written by the attempt that failed, whole or cut short, or by somebody since
       const whole = versionOf(held, top, at, path);
       if (!whole || whole.length === held.length) return false;
-      replaceFile(join(top, path), null, sha256(held));
+      swapFile(join(top, path), null, sha256(held));
     }
     return !write([path]);
   });
@@ -207,8 +206,9 @@ function undo(root: string, top: string, move: Move, mine: (path: string) => boo
   const since = at === move.from ? null : git(top, ['log', '-m', '-z', '--format=', '--name-only', '--no-renames', '--root', move.from === nothing(top) ? at : `${move.from}..${at}`]);
   if (since && since.code !== 0) return null;
   const own = new Set(move.own), gone = new Set(move.gone), waiting = move.waiting && new Set(move.waiting), committed = new Set(lines(since?.stdout ?? ''));
+  const written = writtenSinceStop(dirname(noteAt(root))), stillGbrains = (path: string) => written.has(path) && (statHere(top, path) ? hashHere(top, path) : null) === written.get(path);
   const maybe = (file: Changed) => waiting ? waiting.has(file.path) : gone.has(file.path) ? !file.missing : !own.has(file.path);
-  const open = changed.filter(file => maybe(file) && !committed.has(file.path) && !mine(file.path)), unnamed = open.filter(file => file.unnamed).map(file => file.path);
+  const open = changed.filter(file => maybe(file) && !committed.has(file.path) && !mine(file.path) && !stillGbrains(file.path)), unnamed = open.filter(file => file.unnamed).map(file => file.path);
   const gits = leftovers(top, open.filter(file => !file.unnamed),
     (held, file) => {
       const arriving = versionOf(held, top, move.to, file.arriving ?? file.path);
@@ -272,9 +272,11 @@ export function assertNoneCutShort(root: string, paths: string[], written: reado
   throw stopped(`${wasPutBack(top, mine)} Nothing was committed.`, `${ifYours(mine)} Then run the same command again.`);
 }
 
-/** When the move that did not finish began, in milliseconds; null without one. */
-export function unfinishedSince(root: string): number | null {
-  return statSync(noteAt(root), { throwIfNoEntry: false })?.mtimeMs ?? null;
+/** These files hold what gbrain wrote, also where it did so without `replaceFile`. */
+export function keepWritten(root: string, paths: string[]): void {
+  if (!hasUnfinishedMove(root)) return;
+  const top = topOf(root);
+  for (const path of paths) rememberWritten(dirname(noteAt(root)), path, () => statHere(top, path) ? hashHere(top, path) : null);
 }
 
 export const hasUnfinishedMove = (root: string) => existsSync(noteAt(root));
@@ -304,7 +306,7 @@ export function startMove(root: string, target: string): () => Unfinished | null
   if (!changed) return () => null;
   const waiting = new Set([...left, ...readNote(root)?.waiting ?? []]), mine = changed.filter(file => !waiting.has(file.path)), deleted = (file: Changed) => file.missing && !file.removed;
   const move: Move = { from, to, own: mine.filter(file => !deleted(file)).map(file => file.path), gone: mine.filter(deleted).map(file => file.path) };
-  try { writeNote(root, move); } catch (error) {
+  try { writeNote(root, move); forgetWritten(dirname(noteAt(root))); } catch (error) {
     throw stopped(`gbrain could not write in the Git folder of ${top} (${(error as Error).message}), so it did not start to update the files there. Nothing was changed.`,
       'Make room on the disk (or fix what keeps gbrain from writing there), then run the same command again.');
   }
