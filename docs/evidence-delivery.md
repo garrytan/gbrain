@@ -292,7 +292,7 @@ extra query and no model call:
 
 1. **Page type** is one of `conversation` (what `gbrain transcripts ingest` and
    the chat connectors write), `transcript`, `chat`, `meeting`, `slack`,
-   `slack-dm-day`, `slack-thread`, `imessage` or `imessage-daily`
+   `slack-dm-day`, `slack-thread`, `imessage`, `imessage-daily`, `whatsapp` or `signal`
    (case-insensitive). Reason: `conversation_type`.
 2. Otherwise the **slug** starts with `chat/` (chat imports and the LongMemEval
    adapter) or `conversations/` (the transcripts and connectors ingest
@@ -544,7 +544,7 @@ A hit whose chunk cannot be located is listed in `unmapped_chunk_ids` instead.
 A row of third-party text is returned as a quoted excerpt (#7600, #8042,
 `search/transcript-quote.ts`): a page whose type holds someone else's words
 (`conversation`, `meeting`, `slack`, `slack-dm-day`, `slack-thread`,
-`email`, `email-digest`, `imessage`, `imessage-daily`, `transcript`, `chat`)
+`email`, `email-digest`, `imessage`, `imessage-daily`, `whatsapp`, `signal`, `transcript`, `chat`)
 or a fact row taken from one (marker `fact <id>`): `facts.source`
 `cli:extract-conversation-facts…`, or a fact whose `source_markdown_slug`,
 `derivation_inputs` or backstop `source_session` page (`sync:<slug>`,
