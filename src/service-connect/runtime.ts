@@ -24,6 +24,7 @@ import { VERSION } from '../version.ts';
 import { neverSent, serviceFetch } from './address.ts';
 import { grantedServices, readRules, slotOf, type GrantedService, type Principal } from './grants.ts';
 import { noteUse } from './last-used.ts';
+import { documentedFor, notReading } from './reading.ts';
 import { agentRefusal, ownerRefusal } from './refusal.ts';
 import { secretFor, type ServiceAccount } from './tokens.ts';
 
@@ -124,6 +125,8 @@ async function connected<T>(service: ServiceAccount, secret: string, { withinMs 
         tools.push(...answer.tools);
         cursor = answer.nextCursor;
       }
+      // The documented names count only while no tool is marked, which half a list can't show.
+      if (cursor && documentedFor(service.url)) throw new Error('the tool list is not complete');
     } catch (e) {
       if (e instanceof StreamableHTTPError && e.code === 401) throw new Rejected();
       if (neverSent(e)) throw ownerRefusal('service_address_refused', `GBrain can't safely reach ${service.name}, so nothing was sent: ${(e as Error).message}.`, `Ask the owner to check the address of ${service.name}.`);
@@ -162,8 +165,6 @@ export function createServiceServer(who: Principal, deps: { vault?: CredentialVa
 
   const grants = () => grantedServices(who, deps.grantsPath);
 
-  const readable = (service: GrantedService, tool: Tool) => service.tools.has(tool.name) && tool.annotations?.readOnlyHint === true;
-
   /** The agent doesn't wait for this, and a call that worked stays one that worked. */
   function used(service: GrantedService): void {
     pending++;
@@ -175,7 +176,7 @@ export function createServiceServer(who: Principal, deps: { vault?: CredentialVa
   async function list(service: GrantedService, signal: AbortSignal): Promise<Tool[]> {
     try {
       const listed = withService(vault, service, async (_client, tools, secret) =>
-        withoutSecret(tools.filter(t => readable(service, t)).map(t => ({ ...t, name: `${service.name}${SEPARATOR}${t.name}` })), secret), { withinMs: LIST_TIMEOUT_MS, signal });
+        withoutSecret(tools.filter(t => service.tools.has(t.name) && notReading(service.url, tools, t) === null).map(t => ({ ...t, name: `${service.name}${SEPARATOR}${t.name}` })), secret), { withinMs: LIST_TIMEOUT_MS, signal });
       // A login that is being renewed can take longer than the connection. It is still saved after the list has gone out.
       const late = Bun.sleep(LIST_TIMEOUT_MS).then(() => { throw agentRefusal('service_unavailable', `${service.name} did not answer in time.`, 'List the tools again.'); });
       return await Promise.race([listed, late]);
@@ -199,7 +200,9 @@ export function createServiceServer(who: Principal, deps: { vault?: CredentialVa
     return withService(vault, service, async (client, tools, secret) => {
       const tool = tools.find(t => t.name === toolName);
       if (!tool) throw agentRefusal('service_tool_unknown', `${service.name} has no tool named ${toolName}.`, 'List the tools again.');
-      if (!readable(service, tool)) throw ownerRefusal('service_tool_not_read_only', `${fullName} can change data, and only reading is supported.`, 'Ask the owner to make the change in the service itself.');
+      const why = notReading(service.url, tools, tool);
+      if (why === 'not_listed') throw ownerRefusal('service_tool_not_read_only', `${service.name} doesn't mark which of its tools only read, and ${toolName} isn't one its help page calls reading.`, 'Use another tool of this service, or ask the owner to look it up in the service itself.');
+      if (why) throw ownerRefusal('service_tool_not_read_only', `${fullName} can change data, and only reading is supported.`, 'Ask the owner to make the change in the service itself.');
       try {
         const answer = withoutSecret(await client.callTool({ name: toolName, arguments: args }, undefined, { timeout: CALL_TIMEOUT_MS, signal }) as CallToolResult, secret);
         used(service);
