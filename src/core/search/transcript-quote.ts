@@ -54,10 +54,10 @@ import { TRANSCRIPT_QUOTE_MARKER_SUFFIX } from '../context/pack-headings.ts';
 /**
  * Page types whose text is someone else's words: every concrete type the
  * conversation-facts pipeline reads (facts/conversation-types.ts, collector
- * aliases included), plus the `transcript` and `chat` types evidence
- * delivery reads as conversations.
+ * aliases included), plus the `transcript`, `chat`, `whatsapp` and `signal`
+ * types evidence delivery reads as conversations.
  */
-const QUOTED_PAGE_TYPES: ReadonlySet<string> = new Set([...Object.values(ALLOWED_TYPE_ALIASES).flat(), 'transcript', 'chat']);
+const QUOTED_PAGE_TYPES: ReadonlySet<string> = new Set([...Object.values(ALLOWED_TYPE_ALIASES).flat(), 'transcript', 'chat', 'whatsapp', 'signal']);
 /** The line evidence delivery puts between non-adjacent windows (evidence-delivery.ts EVIDENCE_OMISSION). */
 const OMISSION = '\n\n[…]\n\n';
 const ANCHOR = BUILTIN_PATTERNS.find(p => p.id === 'imessage-slack');

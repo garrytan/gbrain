@@ -316,7 +316,7 @@ async function runContentSanity(ctx: DoctorContext): Promise<Check[]> {
     // #1871: engine.executeRaw, not the dead-on-PGLite postgres singleton.
     const rows = scanLimit
       ? await engine.executeRaw(
-          `SELECT p.slug, p.source_id, p.title,
+          `SELECT p.slug, p.source_id, p.type, p.title,
                   LEFT(p.compiled_truth, 2048) AS body_head,
                   LEFT(COALESCE(p.timeline, ''), 1024) AS tl_head,
                   p.frontmatter
@@ -327,7 +327,7 @@ async function runContentSanity(ctx: DoctorContext): Promise<Check[]> {
           [scanLimit],
         )
       : await engine.executeRaw(
-          `SELECT p.slug, p.source_id, p.title,
+          `SELECT p.slug, p.source_id, p.type, p.title,
                   LEFT(p.compiled_truth, 2048) AS body_head,
                   LEFT(COALESCE(p.timeline, ''), 1024) AS tl_head,
                   p.frontmatter
@@ -335,7 +335,7 @@ async function runContentSanity(ctx: DoctorContext): Promise<Check[]> {
             WHERE p.deleted_at IS NULL`,
         );
     const hits: Array<{ slug: string; matched: string[] }> = [];
-    const scanRows = rows as unknown as Array<{ slug: string; source_id: string; title: string; body_head: string; tl_head: string; frontmatter: Record<string, unknown> | null }>;
+    const scanRows = rows as unknown as Array<{ slug: string; source_id: string; type: string; title: string; body_head: string; tl_head: string; frontmatter: Record<string, unknown> | null }>;
     // Decision #10: a segmented row's body heads are NULL, so only its title was assessed (LIMIT NULL is the full audit).
     const [segmentedRow] = await engine.executeRaw<{ n: number }>(`SELECT COUNT(*)::int AS n FROM (SELECT p.body_storage FROM pages p
        WHERE p.deleted_at IS NULL ORDER BY p.updated_at DESC LIMIT $1) s WHERE s.body_storage = 'segmented'`, [scanLimit]).catch((e: unknown) => {
@@ -348,6 +348,7 @@ async function runContentSanity(ctx: DoctorContext): Promise<Check[]> {
         compiled_truth: r.body_head ?? '',
         timeline: r.tl_head ?? '',
         title: r.title ?? '',
+        page_kind: r.type,
         bytes_warn: Number.MAX_SAFE_INTEGER, // we ONLY care about junk-pattern hits here
         bytes_block: Number.MAX_SAFE_INTEGER,
         extra_literals: literals,
