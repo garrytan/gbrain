@@ -199,6 +199,29 @@ describe('what changes at X', () => {
     expect(w.pages()['posts/2026-06-14']!.match(/Post \d+$/gm)).toHaveLength(420);
   });
 
+  test('a part that is set aside and no longer needed is never taken away without a page for what somebody wrote on it', async () => {
+    const w = world();
+    w.fake.posts.push(...many(620, T('2026-06-14T23:00:00Z'), 60_000, OWNER, 'Post'));
+    await w.run();
+    w.fake.posts.splice(0, 200);
+    const withAccount = MemoryCollectorStore.prototype.withAccount;
+    const dropped: Array<string | undefined> = [];
+    // At first the brain accepts the emptied page and then can't write it, which the collector only learns from `aside`.
+    for (const isLost of [true, false]) {
+      w.clock.now += DAY;
+      w.store.withAccount = (source, work) => withAccount.call(w.store, source, run => work({ ...run, deletePage: async (item, proof, instead) => {
+        dropped.push(instead?.markdown);
+        if (!isLost) return run.deletePage(item, proof, instead);
+        await run.setAside({ item, part: 'posts' }, new Error('The brain could not write it.'));
+        return { status: 'kept', slug: 'x' };
+      } })) as never;
+      await w.run();
+    }
+    expect(dropped).toHaveLength(2);
+    for (const markdown of dropped) expect(markdown).toContain('What was written here stays');
+    expect(await w.aside()).toEqual([]);
+  });
+
   test('every part of a day set aside waits as long as the day', async () => {
     const w = world({ problems: {} });
     const posts = many(620, T('2026-06-14T23:00:00Z'), 60_000, OWNER, 'Post');

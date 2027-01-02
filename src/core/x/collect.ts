@@ -418,13 +418,18 @@ class XRun {
     this.at.get(s)!.days[day]!.isOpen = true;
   }
 
-  /** False when the brain didn't take one away, which is then set aside. One that somebody wrote on stays with that alone. */
+  /** One that somebody wrote on stays with that alone. */
+  private dropPage(s: XStream, day: string, part: number) {
+    const { item, path, markdown } = emptiedXPage(this.account, s, day, this.days(s), part);
+    return this.run.deletePage(item, 'read_empty', { item, path, markdown, private: true, part: s });
+  }
+
+  /** False when the brain didn't take one away, which is then set aside. */
   private async dropPages(s: XStream, day: string, first: number, last: number): Promise<boolean> {
     let isDone = true;
     for (let i = first; i <= last; i++) {
       const item = xDayItem(s, day, i);
-      const { path, markdown } = emptiedXPage(this.account, s, day, this.days(s), i);
-      const gone = await this.run.deletePage(item, 'read_empty', { item, path, markdown, private: true, part: s });
+      const gone = await this.dropPage(s, day, i);
       this.settled.add(item);
       if (gone.status !== 'refused') continue;
       isDone = false;
@@ -464,7 +469,7 @@ class XRun {
       const isMade = await this.readDayAgain(s, day);
       // Every part waits as long as its day, or the day would be read again with each run.
       for (const { item, code, message } of parts) if (!this.settled.has(item)) {
-        if (isMade && (await this.run.deletePage(item, 'read_empty')).status !== 'refused') continue;
+        if (isMade && (await this.dropPage(s, day, Number(item.split('/')[2] ?? 1))).status !== 'refused') continue;
         await this.run.setAside({ item, part: s }, codeError(code, message));
       }
     }
