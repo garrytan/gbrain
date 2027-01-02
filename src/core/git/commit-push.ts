@@ -752,13 +752,13 @@ function asGbrainLeftIt(root: string, entry: PendingWriteThrough): boolean {
   return !stat || stat.mtimeMs <= Date.parse(entry.since) + 2_000 || hasUnfinishedMove(root);
 }
 
-/** The pending ledger's files that still differ from HEAD (doctor's `dirty_age`), without those somebody edited since; the others were committed since. */
+/** The pending ledger's files that still differ from HEAD (doctor's `dirty_age`); the others were committed since. */
 export function pendingWriteThroughStillDirty(repo: string): PendingWriteThrough[] {
   const pending = readPendingWriteThrough(repo);
   if (!pending.length) return [];
   let dirty: Set<string>;
   try { dirty = dirtyPaths(checkoutRoot(repo), pending.map(e => e.path)); } catch { return pending; }
-  return pending.filter(e => dirty.has(e.path) && (!e.left.length || asGbrainLeftIt(checkoutRoot(repo), e)));
+  return pending.filter(e => dirty.has(e.path));
 }
 
 /**
@@ -833,7 +833,12 @@ export function commitPathsLocked(repo: string, rel: string[], message: string, 
   // Only what gbrain has changed waits for a later commit: until `beforeCommit` ran, a file can be what a stopped update left, cut short.
   const held = () => opts.noQueue ? [] : paths.map(p => holds(root, p));
   let left = opts.beforeCommit ? null : held();
-  const note = (e: unknown) => { if (!opts.noQueue && left && PENDING_NOTED.has((e as { code?: string }).code ?? '')) notePending(root, paths, left); };
+  const note = (e: unknown) => {
+    const code = (e as { code?: string }).code ?? '';
+    if (opts.noQueue || !left || !PENDING_NOTED.has(code)) return;
+    notePending(root, paths, left);
+    if (code === 'git_hook_refused') notePending(root, paths); // a hook that formats a file refuses the commit once
+  };
   let lock: CommitLock;
   try { assertNoOperationInProgress(root); lock = acquireCommitLock(root, opts.lockWaitMs); } catch (e) { note(e); throw e; }
   try {

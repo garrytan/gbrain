@@ -478,6 +478,10 @@ describe('where it starts and where it goes on', () => {
     const s = shelf();
     await run(fake, s, { settings: { timezone: 'America/Los_Angeles' } });
     expect([...s.pages.keys()]).toEqual([page('DALICE0001', 2)]);
+    expect(s.pages.get(page('DALICE0001', 2))).toContain('(America/Los_Angeles, message times in UTC)');
+    const utc = shelf();
+    await run(workspace(), utc, {});
+    expect([...utc.pages.values()].join('\n')).not.toContain('message times');
   });
 });
 

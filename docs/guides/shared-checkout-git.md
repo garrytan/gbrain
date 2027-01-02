@@ -433,7 +433,7 @@ pending files with its own, and `gbrain git commit-push --pending` commits and
 pushes them on demand. Both take a file only while it still holds what gbrain
 wrote: a page edited since is yours to commit, by name. `--pending` names it on
 stderr. `gbrain doctor` reports pending files older than 30 minutes as
-`dirty_age`, without those edited since. A file that git can't store doesn't
+`dirty_age`. A file that git can't store doesn't
 hold up the others: they're committed and pushed, and `--pending` then fails
 `commit_paths_skipped` naming the one that's left.
 A file flagged assume-unchanged or skip-worktree that differs from HEAD stays
