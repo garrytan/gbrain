@@ -231,6 +231,10 @@
       },
       {
         "category": "ops",
+        "name": "chat_apps"
+      },
+      {
+        "category": "ops",
         "name": "mount_path_boundary"
       },
       {

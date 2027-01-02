@@ -24,6 +24,7 @@ export interface InternalConfigState {
 }
 
 export const INTERNAL_CONFIG_STATE: readonly InternalConfigState[] = [
+  { key: 'messages.made.', prefix: true, reason: 'one mark per source the brain ever made for a chat app (messages/source.ts), so that a source the owner removed is told from one a restored brain never had' },
   { key: 'restore.', prefix: true, reason: 'what each backup restore detached (backup/quarantine.ts), one record per restore; backup/restored-sources.ts reads the settings an older restore dropped from a skills source' },
   { key: 'dedupe.exa_spent_usd', reason: 'the running total gbrain dedupe --exa has paid Exa (entities/evidence/exa.ts); the total cap dedupe.exa_total_cap_usd is checked against it' },
   { key: 'dedupe.exa_cache.', prefix: true, reason: 'one cached Exa answer per query hash (entities/evidence/exa.ts), so a query is never paid for twice' },
@@ -113,6 +114,7 @@ export const INTERNAL_CONFIG_STATE: readonly InternalConfigState[] = [
 export const ENUMERATED_TEMPLATE_PREFIXES: readonly { prefix: string; reason: string }[] = [
   { prefix: 'shared_skills.inventory.', reason: 'inventoryLimitKey(name): the four shared_skills.inventory.* leaves are registered' },
   { prefix: 'propose.minutes_per_unit.', reason: 'minutesKey(signal): one leaf per PROPOSE_SIGNALS entry is registered in config-runtime-keys.ts' },
+  { prefix: 'messages.', reason: 'messages.<app>.groups is registered for each chat app that is collected, and messages.made. is internal state (messages/source.ts)' },
 ];
 
 export interface UnresolvedConfigRead {
