@@ -2012,7 +2012,6 @@ transcripts --dir
 repair --from
 sources --token
 doctor --days
-git --missing-ok
 repair-jsonb --source
 jobs --saver
 identity --explain
@@ -3698,7 +3697,6 @@ sources --name-only
 bootstrap --pull
 features --retry-held
 profile --event
-doctor --missing-ok
 trust --timings
 maintain --no-embed
 jobs --no-auto-embed
