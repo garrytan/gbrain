@@ -8,7 +8,8 @@ name: Publish OpenClaw plugin
 #    version's release tag. ClawHub accepts a keyless publish only from a
 #    workflow_dispatch run on the commit it publishes.
 # 2. That run packs the plugin from its own commit, asks again, and hands the
-#    archive to ClawHub's reusable workflow.
+#    archive to ClawHub's reusable workflow. `confirm` then waits until
+#    ClawHub's scan is through and the version is public.
 #
 # The promotion has ended before any of this starts, so nothing here can stop,
 # delay or fail it. The next stable check tries a failed version again; to do
@@ -132,3 +133,27 @@ jobs:
       source_ref: ${{ github.ref }}
       source_path: packages/openclaw-plugin
       dry_run: ${{ inputs.dry_run }}
+      # Its own wait fails after every publish that is scanned first: ClawHub gives no second token to read the status with.
+      wait_for_publication: false
+
+  confirm:
+    needs: publish
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        with:
+          bun-version: 1.4.4
+          no-cache: true
+      - name: Install dependencies (bounded, retried once)
+        timeout-minutes: 8
+        run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
+      - name: Wait until ClawHub shows this version from this commit
+        run: bun scripts/openclaw-publish.ts confirm

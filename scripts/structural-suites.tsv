@@ -444,7 +444,7 @@ test/scripts/nightly-issue.test.ts	nightly-watch incidents	6	readFileSync
 test/scripts/nightly-issue.test.ts	nightly-watch routing and guard	9	readFileSync
 test/scripts/nightly-issue.test.ts	operator messages carry docs anchors that resolve	1	readFileSync
 test/scripts/openclaw-cell-receipts.test.ts	(file-level)	2	readFileSync
-test/scripts/openclaw-publish.test.ts	publish-openclaw.yml	3	readFileSync
+test/scripts/openclaw-publish.test.ts	publish-openclaw.yml	4	readFileSync
 test/scripts/openclaw-publish.test.ts	what is published	4	readFileSync
 test/scripts/postgres-lane-coverage.test.ts	check-postgres-lane-coverage.ts	9	readFileSync
 test/scripts/postgres-unit-arms.test.ts	postgres-unit-arms list	14	readFileSync
