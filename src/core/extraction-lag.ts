@@ -55,16 +55,19 @@ const DEFAULT_LAG_TIMEOUT_MS = 10_000;
 const DEADLINE_REPORT_RESERVE_MS = 250;
 const USER_CANCEL_RE = /due to user request/i;
 
-function resolveLagTimeoutMs(opts: { timeoutMs?: number; deadlineAt?: number }): number {
+/** `noBudget`: the run asked for no deadline (`doctor --budget-ms 0`); only the connection's own statement_timeout bounds the reads. */
+export interface LagReadBounds { timeoutMs?: number; deadlineAt?: number; noBudget?: boolean }
+
+function resolveLagTimeoutMs(opts: LagReadBounds): number | undefined {
   if (opts.timeoutMs !== undefined) return opts.timeoutMs;
-  if (opts.deadlineAt === undefined) return DEFAULT_LAG_TIMEOUT_MS;
+  if (opts.deadlineAt === undefined) return opts.noBudget ? undefined : DEFAULT_LAG_TIMEOUT_MS;
   const remaining = opts.deadlineAt - Date.now();
   if (remaining <= 0) throw new StatementDeadlineError(0);
   const reserve = Math.min(DEADLINE_REPORT_RESERVE_MS, Math.floor(remaining / 4));
   return Math.max(1, remaining - reserve);
 }
 
-export async function readExtractionLag(engine: BrainEngine, opts: { sourceId?: string; timeoutMs?: number; deadlineAt?: number } = {}): Promise<ExtractionLag> {
+export async function readExtractionLag(engine: BrainEngine, opts: { sourceId?: string } & LagReadBounds = {}): Promise<ExtractionLag> {
   return withRequestConfigSnapshot(engine, async () => {
     const [row, mention] = await Promise.all([readLagRow(engine, opts),
       readMentionPolicy(engine).then(policy => policy.enabled ? previewMentionPass(engine, opts.sourceId) : null)]);
@@ -73,7 +76,7 @@ export async function readExtractionLag(engine: BrainEngine, opts: { sourceId?: 
   });
 }
 
-async function readLagRow(engine: BrainEngine, opts: { sourceId?: string; timeoutMs?: number; deadlineAt?: number }) {
+async function readLagRow(engine: BrainEngine, opts: { sourceId?: string } & LagReadBounds) {
   // #9295: count the wanted rows the configured sweep re-resolves (a managed or frontmatter sweep: every producer). The
   // managed-mode read needs no config, so it goes out with the config read rather than one round trip before the count.
   const startedAt = Date.now();
@@ -83,8 +86,8 @@ async function readLagRow(engine: BrainEngine, opts: { sourceId?: string; timeou
     const { text, params } = extractionLagStatement({ sourceId: opts.sourceId, versionTs, attendance, held, guests, wantedProducers });
     const callStartedAt = Date.now();
     const timeoutMs = resolveLagTimeoutMs(opts);
-    const effectiveDeadlineAt = opts.deadlineAt !== undefined ? Math.min(opts.deadlineAt, callStartedAt + timeoutMs) : undefined;
-    const slackMs = Math.min(100, Math.floor(timeoutMs / 2));
+    const effectiveDeadlineAt = opts.deadlineAt !== undefined && timeoutMs !== undefined ? Math.min(opts.deadlineAt, callStartedAt + timeoutMs) : undefined;
+    const slackMs = Math.min(100, Math.floor((timeoutMs ?? 0) / 2));
     try {
       return (await engine.executeRaw<{ total: number; stale: number; attendance_blocked: number; held: number }>(text, params, { timeoutMs, jitOff: true }))[0];
     } catch (error) {
@@ -120,10 +123,10 @@ async function readLagRow(engine: BrainEngine, opts: { sourceId?: string; timeou
  * `LINK_HOLD_THRESHOLD_RUNS` runs in a row), naming the first five with their codes, and the fix that retries them
  * (`gbrain extract --stale [--source-id <id>] --retry-held`). Empty note and no fix when nothing is held.
  */
-export async function heldExtractionReport(engine: BrainEngine, held: number, sourceId?: string): Promise<{ note: string; fix?: Action }> {
+export async function heldExtractionReport(engine: BrainEngine, held: number, sourceId?: string, bounds: LagReadBounds = {}): Promise<{ note: string; fix?: Action }> {
   if (!held) return { note: '' };
   const { text, params } = heldLinkExtractionStatement({ sourceId, versionTs: await effectiveLinkExtractorWatermark(engine), limit: 5 });
-  const sample = (await engine.executeRaw<{ slug: string; source_id: string; code: string }>(text, params, { timeoutMs: 10_000, jitOff: true }))
+  const sample = (await engine.executeRaw<{ slug: string; source_id: string; code: string }>(text, params, { timeoutMs: resolveLagTimeoutMs(bounds), jitOff: true }))
     .map(row => `${row.source_id}:${row.slug} (${row.code})`);
   const fix = linkExtractionRetryFix(sourceId, true);
   return { fix, note: `. ${held} page(s) failed link extraction ${LINK_HOLD_THRESHOLD_RUNS} runs in a row and are held (${sample.join(', ')}${held > sample.length ? ', ...' : ''}); `
