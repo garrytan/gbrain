@@ -2,7 +2,7 @@
  * types.ts — the chat-connectors contract surface.
  *
  * A connector fetches a user's OWN conversation history from a hosted AI
- * assistant (ChatGPT, Claude) using the user's own session credential, then
+ * assistant (ChatGPT, Claude, Perplexity) using the user's own session credential, then
  * spools it in the provider's NATIVE EXPORT shape so the existing
  * `src/core/transcripts/` adapters ingest it with zero pipeline changes. This
  * is the LIVE front-end to the export-file lane the `conversation-archive`
@@ -24,8 +24,8 @@ import type { HostSpecTarget } from '../bootstrap/host-specs.ts';
 import type { TranscriptFormat } from '../transcripts/types.ts';
 import type { ConnectorClient } from './client.ts';
 
-/** Providers with a live connector in v1. Perplexity stays manual-only (no adapter). */
-export type ConnectorProviderName = 'chatgpt' | 'claude';
+/** Providers with a live connector. */
+export type ConnectorProviderName = 'chatgpt' | 'claude' | 'perplexity';
 
 /** API-token providers that back a source kind (`meetings`, `slack`), captured with `gbrain connectors auth <p> --token -`. */
 export type TokenProviderName = 'fireflies' | 'slack';
@@ -98,8 +98,10 @@ export interface ConversationStub {
   /** ISO 8601 UTC last-update time — the axis the watermark compares against. */
   updatedAt: string;
   createdAt?: string;
-  /** The organization that listed it, for providers that route detail fetches by org (claude). */
+  /** What a detail fetch needs besides the id: the organization that listed it (claude), or the name in its link (perplexity). */
   orgId?: string;
+  /** What else the provider calls it: an older export may name it by any of these ids. */
+  otherIds?: readonly string[];
 }
 
 /** Verdict from a provider `probe()` — did the credential reach history? */
@@ -123,6 +125,10 @@ export interface ChatHistoryProvider {
   strategies: AuthStrategyKind[];
   /** Dated, provisional — these are host formats gbrain does not control. */
   specTarget: HostSpecTarget;
+  /** What its owner has to know before they connect it. */
+  notice?: string;
+  /** How its conversations come in when it refuses the sync. Without one: the official export. */
+  whenBlocked?: string;
   /** OAuth config, present iff `strategies` includes 'oauth-pkce'. */
   oauth?: OAuthPkceConfig;
   /** Compile-time base origin; overridable in tests via `baseUrlOverride`. */

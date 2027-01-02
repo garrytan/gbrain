@@ -107,7 +107,7 @@ function unlinkCredentialFile(target: string): boolean {
 /** The sign-in a service has when nobody named one. */
 export const DEFAULT_ACCOUNT = 'default';
 /** Every service whose sign-in is kept here. */
-export const SIGN_IN_PROVIDERS: readonly CredentialProviderName[] = ['chatgpt', 'claude', ...TOKEN_PROVIDER_NAMES, 'imessage'];
+export const SIGN_IN_PROVIDERS: readonly CredentialProviderName[] = ['chatgpt', 'claude', 'perplexity', ...TOKEN_PROVIDER_NAMES, 'imessage'];
 export const isSignInProvider = (name: string): name is CredentialProviderName => (SIGN_IN_PROVIDERS as readonly string[]).includes(name);
 
 /** The name of one of several sign-ins, as it is saved. */
@@ -363,6 +363,7 @@ function requireReadableStore(provider: CredentialProviderName, gbrainHome?: str
 
 export function saveCredential(cred: ConnectorCredential, gbrainHome?: string): void {
   requireReadableStore(cred.provider, gbrainHome);
+  if (ENCRYPTED_ONLY.has(cred.provider)) throw new CredentialError('creds_internal', ' (this sign-in has to go through the encrypted store)');
   ensureDir(gbrainHome);
   const target = credentialPath(cred.provider, gbrainHome);
   assertSecretFileUncommitted(target);
@@ -375,6 +376,17 @@ export function saveCredential(cred: ConnectorCredential, gbrainHome?: string): 
 /** Saves a sign-in whatever was saved before. */
 export async function saveCredentialAsync(cred: ConnectorCredential, opts?: { gbrainHome?: string; waitMs?: number }): Promise<void> {
   await commitConnectorCredentialAsync(cred, opts);
+}
+
+/** Perplexity's sign-in opens everything of the account and its terms rule automatic reading out, so it is only ever kept encrypted. */
+const ENCRYPTED_ONLY: ReadonlySet<CredentialProviderName> = new Set(['perplexity']);
+
+export const savedOnlyEncrypted = (provider: CredentialProviderName): boolean => ENCRYPTED_ONLY.has(provider);
+
+/** Throws when this sign-in may only be kept encrypted and nothing is set up here for that. */
+export async function requireEncryption(provider: CredentialProviderName, gbrainHome?: string): Promise<void> {
+  if (savedOnlyEncrypted(provider) && !await new FileVaultBackend(vaultPath(gbrainHome)).encrypted())
+    throw new CredentialError('creds_input_invalid', ` (GBrain keeps the sign-in of ${provider} only encrypted, and encryption isn't set up on this computer; set it up once with gbrain custody init --recovery-out <new file>, then sign in again)`);
 }
 
 /**
@@ -390,6 +402,7 @@ export async function commitConnectorCredentialAsync(
   const { provider } = cred, gbrainHome = opts?.gbrainHome, account = signInAccount(cred.account), id = idOf(provider, account);
   const target = credentialPath(provider, gbrainHome), vault = new FileVaultBackend(vaultPath(gbrainHome));
   ensureDir(gbrainHome);
+  if (!opts?.preserveGeneration) await requireEncryption(provider, gbrainHome);
   const saved = await withVaultLockAsync(target, async (assertHeld) => {
     const found = find(provider, account, gbrainHome), existing = found.used, unencrypted = account === DEFAULT_ACCOUNT && damagedUnencrypted(gbrainHome);
     if (!unencrypted) requireOpen(found);

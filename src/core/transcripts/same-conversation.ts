@@ -40,7 +40,7 @@ function linesWithCode(text: string): Array<{ raw: string; code: boolean }> {
   });
 }
 
-export interface ComparableMessage { role: TranscriptMessage['role']; /** The message as saved and as sent: a page may have either. */ texts: readonly string[] }
+export interface ComparableMessage { role: TranscriptMessage['role']; /** The message as saved and as sent: a page may have either. */ texts: readonly string[]; /** It only lists these links, the sources of the answer before it. */ sources?: readonly string[] }
 
 /** A text to compare prose with, and the same one to compare code with. */
 interface Words { prose: string; code: string }

@@ -4107,6 +4107,7 @@ doctor --git-path
 relay --branch
 doctor --mode
 repos --require-clean
+imessage-attachment --recovery-out
 google --status
 eval --refresh-cache
 sync --params
@@ -4887,6 +4888,7 @@ maintain --no-abbrev
 edge-proposals --full
 sync --include-frontmatter
 google --git
+doctor --recovery-out
 orphans --force
 backup --confirm-backup-compatible
 capture --voice-ref
@@ -7212,6 +7214,7 @@ repos --full
 skillpack --schema-pack
 init --redact-paths
 google --recovery-out
+connectors --recovery-out
 notability-eval --embedding-dimensions
 jobs --use-existing
 db-repair --locks

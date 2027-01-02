@@ -1,4 +1,4 @@
-# Chat Connectors — live sync of ChatGPT + Claude history
+# Chat Connectors — live sync of ChatGPT, Claude and Perplexity history
 
 Chat connectors sync your own AI-assistant conversation history into the brain
 using your own session credential, incrementally and (opt-in) on a schedule.
@@ -11,9 +11,9 @@ Agent sessions on this machine (Claude Code, Codex, OpenClaw, Hermes, Grok) need
 no connector: the [conversation archive](conversation-archive.md) keeps them,
 on by default on a personal brain.
 
-Live providers: **ChatGPT** and **Claude**. Perplexity has no live
-connector yet (no transcript adapter) — use the conversation-archive manual
-conversion for it.
+Live providers: **ChatGPT**, **Claude** and **Perplexity**. Read
+[Perplexity](#perplexity) before you connect it: its terms don't allow this, and
+it may be blocked.
 
 ## Quick start
 
@@ -328,7 +328,7 @@ The server of `gbrain serve --http` offers the same import to its admin page (`f
 
 | Call | What it does |
 |---|---|
-| `GET /admin/api/v1/conversations` | For each service: its sign-in, the daily sync, the unsure conversations, and the last run with its progress |
+| `GET /admin/api/v1/conversations` | For each service: its sign-in, a `notice` its owner reads before connecting (Perplexity has one), the daily sync, the unsure conversations, and the last run with its progress |
 | `POST /admin/api/v1/conversations/<provider>/run` `{"kind": "preview" \| "sample" \| "all"}` | Starts a run and answers at once. `sample` fetches up to 5 conversations |
 | `POST .../<provider>/stop` | Stops within seconds. What is saved stays, and `all` goes on from there. A sync that was started elsewhere, for example in a terminal, has to be stopped there: then this answers 409 |
 | `POST .../<provider>/decide` `{"same": [ids], "as_new": [ids]}` | The owner's answer about unsure conversations, like `--same` and `--as-new`. The next `all` acts on it |
@@ -414,6 +414,121 @@ with a server error or no response stop it as `partial` (`stopReason:
 consecutive_fetch_failures`). If server-side fetch is reliably blocked in your environment, prefer
 the export-file lane (`conversation-archive`) — it always works.
 
+## Perplexity
+
+<a id="perplexity"></a>
+
+```bash
+gbrain custody init --recovery-out <new file>   # once per computer, if you haven't
+gbrain connectors auth perplexity --cookie -    # paste `__Secure-next-auth.session-token=<value>`, Ctrl-D
+gbrain connectors sync perplexity --dry-run     # then --limit 5, then --full
+```
+
+**Before you connect it:**
+
+- Perplexity offers no official way to read your threads, and its
+  [terms](https://www.perplexity.ai/hub/legal/terms-of-service) (§5.2) forbid reading its
+  site with automatic tools. Whether you do it with your own account is your decision;
+  Perplexity could close the session or the account. An agent tells you this and waits for
+  your answer.
+- The cookie gives full access to your Perplexity account, so GBrain saves it only
+  encrypted. Without `gbrain custody`, `connectors auth perplexity` saves nothing and says so.
+- This connector was written from what public tools show of Perplexity's answers, not tried
+  on a live account. If Perplexity changed something, a sync stops and says so. It never
+  takes a shorter answer for your whole history.
+
+**What is saved:** your own threads from the library, one page each under
+`conversations/perplexity/`, with every follow-up. After an answer comes a message
+"Sources:" with the name and link of each source the answer cites by number (all of them
+when it cites none). The page's `transcript_import` keeps the thread's link and its Space.
+Threads of other people in a shared Space are not read. Files and pictures are not saved.
+
+**Older pages:** a link to a thread ends in 22 characters or in a long ID with hyphens. Both
+stand for the same thread, so a page another program saved is found by either one. If such a
+page has an answer but not its sources, GBrain saves the sources on a page of its own and
+leaves the older one as it is ([more](#conversations-another-program-already-saved)).
+
+**When it stops:**
+
+| You see | Meaning | What to do |
+|---|---|---|
+| `auth_required` | the session has run out or was signed out | copy the cookie again |
+| `forbidden` | Perplexity's bot protection (Cloudflare) refuses requests that don't come from a browser | save the threads from your browser, below |
+| an error with "shape drift" | Perplexity changed its answers | update GBrain, or report it; nothing was skipped silently |
+| single threads stay "not archived yet" | Perplexity no longer hands out some old or expired threads | nothing; the next syncs try them again |
+
+### Save the threads from your browser
+
+This needs no saved cookie, and the requests come from your own browser, so the bot
+protection normally lets them through. The same terms apply.
+Open [perplexity.ai](https://www.perplexity.ai) where you are signed in, open the
+developer tools, paste this into the console and wait. It asks for one thread per second and
+saves files named `perplexity-threads-1.json`, `-2.json` and so on, with up to 200 threads
+each. Allow several downloads if the browser asks.
+
+```js
+(async () => {
+  const api = 'version=2.18&source=default', blocks = ['markdown_block', 'sources_mode_block', 'web_result_block', 'plan_block'];
+  const ask = async (path, body) => {
+    await new Promise(done => setTimeout(done, 1000));
+    const answer = await fetch(path, body && { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    if (!answer.ok) throw new Error(`HTTP ${answer.status}`);
+    return answer.json();
+  };
+  const names = new Set(), failed = [];
+  for (let offset = 0; ;) {
+    const answer = await ask(`/rest/thread/list_ask_threads?${api}`, { limit: 100, offset, ascending: false, search_term: '', exclude_asi: false });
+    const rows = Array.isArray(answer) ? answer : answer.threads, before = names.size;
+    if (!rows.length) break;
+    for (const row of rows) names.add(row.slug ?? row.uuid);
+    if (names.size === before) { console.warn('The list repeats itself. Some threads may be missing.'); break; }
+    offset += rows.length;
+  }
+  let threads = [], files = 0, done = 0;
+  const save = () => {
+    if (!threads.length) return;
+    // Leaves out access tokens and everything GBrain doesn't read.
+    const text = JSON.stringify(threads, (key, value) => (/token/i.test(key) || (key.endsWith('_block') && !blocks.includes(key)) ? undefined : value));
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+    link.download = `perplexity-threads-${++files}.json`;
+    link.click();
+    threads = [];
+  };
+  for (const name of names) {
+    try {
+      let thread = null, next = 'offset=0';
+      const entries = new Map();
+      for (;;) {
+        const answer = await ask(`/rest/thread/${encodeURIComponent(name)}?${api}&with_parent_info=true&with_schematized_response=true&from_first=true&limit=100&${next}`), before = entries.size;
+        thread ??= answer;
+        for (const entry of answer.entries) entries.set(entry.backend_uuid ?? entry.uuid, entry);
+        if (!answer.has_next_page) break;
+        if (entries.size === before) throw new Error('the thread does not go on');
+        next = answer.next_cursor ? `cursor=${encodeURIComponent(answer.next_cursor)}` : `offset=${entries.size}`;
+      }
+      threads.push({ ...thread, entries: [...entries.values()] });
+    } catch (error) { failed.push(`${name}: ${error.message}`); }
+    if (++done % 20 === 0) console.log(`${done} of ${names.size}`);
+    if (threads.length === 200) save();
+  }
+  save();
+  console.log(`Saved ${names.size - failed.length} of ${names.size} threads in ${files} file(s).`, failed.length ? `Not saved:\n${failed.join('\n')}` : '');
+})();
+```
+
+Then import the files. Importing them again, or syncing later, makes no second copies:
+
+```bash
+gbrain transcripts ingest ~/Downloads/perplexity-threads-*.json --dry-run
+gbrain transcripts ingest ~/Downloads/perplexity-threads-*.json
+```
+
+**The official export** is at [Account → Export my data](https://www.perplexity.ai/account/details).
+Perplexity doesn't say what is in it, so GBrain doesn't read it yet. If you have one, an
+[issue](https://github.com/garrytan/gbrain/issues) with the names of its files and fields
+(without their content) helps to add it.
+
 ## Troubleshooting
 
 <a id="chat-connectors-troubleshooting"></a>
@@ -434,6 +549,5 @@ the export-file lane (`conversation-archive`) — it always works.
 
 ## v2 roadmap
 
-Perplexity live client (+ a native `perplexity` transcript adapter), an advisor
-collector for connector health, attachment/image
+An advisor collector for connector health, attachment/image
 capture, export-ZIP auto-unwrap, and a nightly spec-target drift probe.

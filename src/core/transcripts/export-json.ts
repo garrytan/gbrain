@@ -13,7 +13,7 @@ import { TRANSCRIPT_EXPORT_JSON_HARD_CAP } from './types.ts';
 /** Load an extracted conversations.json: returns the top-level array. */
 export function loadExportConversations(
   path: string,
-  opts: { maxBytes?: number; label: string },
+  opts: { maxBytes?: number; label: string; /** One conversation on its own is a file of this format too. */ one?: (data: object) => boolean },
 ): { data: unknown[]; bytes: number } {
   const cap = opts.maxBytes ?? TRANSCRIPT_EXPORT_JSON_HARD_CAP;
   const size = statSync(path).size;
@@ -30,6 +30,7 @@ export function loadExportConversations(
       `not an extracted conversations.json (unzip the export first): ${String(err)}`,
     );
   }
+  if (typeof data === 'object' && data !== null && opts.one?.(data)) data = [data];
   if (!Array.isArray(data)) {
     throw new Error(
       'not an extracted conversations.json (expected a top-level array) — unzip the export first',

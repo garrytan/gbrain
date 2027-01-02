@@ -6,7 +6,7 @@
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { parseMarkdown } from '../markdown.ts';
-import { CHAT_ID_IN_TEXT, chatIdsIn, partNames, partOf, uuidOf } from '../transcripts/chat-id.ts';
+import { CHAT_ID_IN_TEXT, chatIdsIn, foundChatId, idsOfChat, partNames, partOf } from '../transcripts/chat-id.ts';
 import { endsInHashOf, isPageOfItem, isSurelyPageOfItem, ITEM_IDS, itemBeforeSql, itemIds, keptPageSql, onceConnectorTextSql, pagesNamingItem } from './owner-labels.ts';
 
 const MARK = 'item:';
@@ -50,10 +50,10 @@ async function chatsOf(engine: BrainEngine, sourceId: string, pageId: number, pa
 }
 
 /** The chats that the pages' text links to. */
-const linkedChats = async (engine: BrainEngine, pageIds: readonly number[]): Promise<string[]> => (await engine.executeRaw<{ cid: string }>(`SELECT DISTINCT lower(m[1]) AS cid FROM (
+const linkedChats = async (engine: BrainEngine, pageIds: readonly number[]): Promise<string[]> => (await engine.executeRaw<{ cid: string }>(`SELECT DISTINCT COALESCE(lower(m[1]), m[2]) AS cid FROM (
     SELECT COALESCE(compiled_truth, '') || ' ' || COALESCE(timeline, '') AS text FROM pages WHERE id = ANY($1::bigint[])
     UNION ALL SELECT convert_from(t.body, 'UTF8') FROM page_body_manifest b JOIN page_segment_texts t ON t.source_id = b.source_id AND t.sha256 = b.sha256 WHERE b.page_id = ANY($1::bigint[]) AND b.staging_id IS NULL AND b.gen_to IS NULL
-  ) body, regexp_matches(body.text, '${CHAT_ID_IN_TEXT}', 'gi') m`, [pageIds])).map(({ cid }) => cid);
+  ) body, regexp_matches(body.text, '${CHAT_ID_IN_TEXT}', 'gi') m`, [pageIds])).flatMap(({ cid }) => foundChatId(cid) ?? []);
 
 /**
  * What a purge keeps about the item its page was made for, to store beside the hashes of the page's text. The first mark
@@ -137,12 +137,12 @@ export async function purgedPageOfChat(engine: BrainEngine, sourceId: string, pa
  * or null. A whole page of the chat in this source goes on getting its messages; one with only what the purged page
  * lacked (`rest`) stays as it is, because what was purged would come back on it.
  */
-export async function purgedCopyOfChat(engine: BrainEngine, sourceId: string, partId: string, sessionId: string): Promise<{ slug: string; source_id: string } | null> {
-  const chat = uuidOf(sessionId);
-  if (!chat) return null;
-  const [purge] = await engine.executeRaw<{ slug: string; source_id: string }>(`SELECT slug, source_id FROM page_purges WHERE content_hash=$1 AND source_id IN (SELECT id FROM sources)
+export async function purgedCopyOfChat(engine: BrainEngine, sourceId: string, partId: string, meta: Parameters<typeof idsOfChat>[0]): Promise<{ slug: string; source_id: string } | null> {
+  const chats = idsOfChat(meta);
+  if (!chats.length) return null;
+  const [purge] = await engine.executeRaw<{ slug: string; source_id: string }>(`SELECT slug, source_id FROM page_purges WHERE content_hash = ANY($1::text[]) AND source_id IN (SELECT id FROM sources)
       AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id=$2 AND p.deleted_at IS NULL AND p.frontmatter->>'id'=$3 AND p.frontmatter->'transcript_import'->>'rest' IS DISTINCT FROM 'true')
-    ORDER BY purged_at DESC LIMIT 1`, [markOf({ chat }), sourceId, partId]);
+    ORDER BY purged_at DESC LIMIT 1`, [chats.map(chat => markOf({ chat })), sourceId, partId]);
   return purge ?? null;
 }
 

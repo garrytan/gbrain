@@ -24,7 +24,7 @@ import type { Action } from '../../../core/agent-output.ts';
 import { doctorVerify } from '../check-fix.ts';
 import { fullSyncArgv, readFailedLedger, toolResultsNote, undecided } from '../../../core/connectors/failed-ledger.ts';
 import { getConnectorProvider } from '../../../core/connectors/registry.ts';
-import { connectorProviderNames } from '../../../core/connectors/registry.ts';
+import { connectorProviderNames, whenBlocked } from '../../../core/connectors/registry.ts';
 import { listConnectorAccounts, SIGN_INS_LOCKED, signInStatus } from '../../../core/connectors/credentials.ts';
 import {
   authErrorAtKey,
@@ -107,7 +107,7 @@ export async function connectorsHealthCheck(engine: BrainEngine): Promise<Check>
     if (listError) {
       problems.push(
         `${ref}: the last sync could not read the whole conversation list (${listError}), so conversations past that point are not archived; ` +
-          `re-run \`gbrain connectors sync ${args}\`, or use the official export if it persists`,
+          `re-run \`gbrain connectors sync ${args}\`, or ${whenBlocked(provider)} if it persists`,
       );
     }
 

@@ -26,6 +26,7 @@ import { grokAdapter } from './grok.ts';
 import { geminiCliAdapter, geminiTmpRoot } from './gemini-cli.ts';
 import { chatgptExportAdapter } from './chatgpt-export.ts';
 import { claudeExportAdapter } from './claude-export.ts';
+import { perplexityAdapter } from './perplexity.ts';
 
 // ── Harness discovery roots (discovery mode only) ───────────────────────────
 
@@ -78,7 +79,7 @@ export function harnessRoots(overrides?: HarnessRoot[]): HarnessRoot[] {
 /**
  * Detection order: SQLite magic is unambiguous; JSONL first-line shapes are
  * mutually exclusive (session_meta / session-header / claude keys / grok
- * system-head); the two monolithic-JSON exports are sniffed by their
+ * system-head); the monolithic-JSON exports are sniffed by their
  * distinguishing keys. claude-code detects BEFORE grok: a claude session can
  * lead with a `type:'system'` row (string content), which is grok's head
  * shape — grok's sniff also rejects claude-family keys, so the ordering is
@@ -93,6 +94,7 @@ export function transcriptAdapters(): TranscriptAdapter[] {
     claudeCodeAdapter,
     grokAdapter,
     geminiCliAdapter,
+    perplexityAdapter,
     claudeExportAdapter,
     chatgptExportAdapter,
   ];

@@ -36,7 +36,8 @@ export type TranscriptFormat =
   | 'grok'
   | 'gemini-cli'
   | 'chatgpt'
-  | 'claude-export';
+  | 'claude-export'
+  | 'perplexity';
 
 /** The speaker label of a message another agent sent into a session. */
 export const OTHER_AGENT_SPEAKER = 'Another agent';
@@ -50,6 +51,8 @@ export interface TranscriptMessage {
   /** ISO 8601 UTC, from the SOURCE. Adapters never invent timestamps. */
   timestamp: string;
   text: string;
+  /** The message only lists the sources of the answer before it: their links. */
+  sources?: readonly string[];
   /**
    * #12639: the message's place among its session's messages, from 0. Set only when the format records no time per
    * message (Grok), so `timestamp` is a session time that moves as the session grows and other messages share it.
@@ -109,6 +112,8 @@ export interface TranscriptSessionMeta {
   harness: TranscriptFormat;
   /** Source-native session/conversation id (uniqueness suffix for the slug). */
   sessionId: string;
+  /** Further ids of the same conversation, where the provider has several: an older export may name it by any of them. */
+  otherIds?: readonly string[];
   /**
    * #12714: this file's own id, set when a harness went on with session `sessionId` in a new file (a resumed Claude
    * Code transcript that starts with records of the session it continues, a resumed Codex thread's next rollout). A
@@ -262,6 +267,7 @@ const SLUG_DIRS: Record<TranscriptFormat, string> = {
   'gemini-cli': 'conversations/sessions',
   chatgpt: 'conversations/chatgpt',
   'claude-export': 'conversations/claude',
+  perplexity: 'conversations/perplexity',
 };
 
 const HARNESS_FORMATS: ReadonlySet<TranscriptFormat> = new Set([

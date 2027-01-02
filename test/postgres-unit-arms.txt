@@ -1172,6 +1172,7 @@ test/people-promotion-receipts-pre-v347.test.ts
 test/people-synthesize-9906.test.ts
 test/people-synthesize-unusable-answers-12154.test.ts
 test/per-call-sql-prepared-statements.test.ts
+test/perplexity-conversations.test.ts
 test/persistence-background-pause.test.ts
 test/persistence-bounded-read-session.test.ts
 test/persistence-bounded-reads.test.ts

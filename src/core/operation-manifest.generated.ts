@@ -7341,7 +7341,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "params": {
       "provider": {
         "type": "string",
-        "description": "Restrict to one provider ('chatgpt'|'claude'). Omit for all."
+        "description": "Restrict to one provider ('chatgpt'|'claude'|'perplexity'). Omit for all."
       }
     },
     "cliHints": {
@@ -7371,7 +7371,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "provider": {
         "type": "string",
         "required": true,
-        "description": "'chatgpt' or 'claude'."
+        "description": "'chatgpt', 'claude' or 'perplexity'."
       },
       "account": {
         "type": "string",

@@ -27,7 +27,7 @@ import {
   sourceNotChosen,
   sourceOfSignIn,
 } from '../connectors/config-keys.ts';
-import { isConnectorProviderName } from '../connectors/registry.ts';
+import { connectorProviderNames, isConnectorProviderName } from '../connectors/registry.ts';
 
 const connectors_status: Operation = {
   name: 'connectors_status',
@@ -44,13 +44,13 @@ const connectors_status: Operation = {
   params: {
     provider: {
       type: 'string',
-      description: "Restrict to one provider ('chatgpt'|'claude'). Omit for all.",
+      description: "Restrict to one provider ('chatgpt'|'claude'|'perplexity'). Omit for all.",
     },
   },
   handler: async (ctx, p) => {
     if (appliesRemoteReadPolicy(ctx.remote)) {
       throw hostOnlyError(ctx, 'permission_denied', 'connectors_status is local-only — call via the gbrain CLI.',
-        ['gbrain', 'connectors', 'status', ...(p.provider === 'chatgpt' || p.provider === 'claude' ? [p.provider] : [])],
+        ['gbrain', 'connectors', 'status', ...(typeof p.provider === 'string' && isConnectorProviderName(p.provider) ? [p.provider] : [])],
         'Connector credentials live on the brain host, so only its CLI reads their status.');
     }
     const only = typeof p.provider === 'string' ? p.provider : undefined;
@@ -90,7 +90,7 @@ const connector_sync: Operation = {
   mutating: true,
   localOnly: true, cliOnly: { argv: ['gbrain', 'connectors', 'sync', '<provider>'] },
   params: {
-    provider: { type: 'string', required: true, description: "'chatgpt' or 'claude'." },
+    provider: { type: 'string', required: true, description: "'chatgpt', 'claude' or 'perplexity'." },
     account: { type: 'string', description: 'Which saved sign-in of that provider, when there are several. Default: the one without a name of its own.' },
     full: { type: 'boolean', description: 'Ignore the watermark and re-scan everything.' },
     dry_run: { type: 'boolean', description: 'List-only preview; no fetches, no writes.' },
@@ -99,12 +99,12 @@ const connector_sync: Operation = {
   handler: async (ctx, p) => {
     if (ctx.remote !== false) {
       throw hostOnlyError(ctx, 'permission_denied', 'connector_sync is local-only — call via the gbrain CLI.',
-        ['gbrain', 'connectors', 'sync', ...(p.provider === 'chatgpt' || p.provider === 'claude' ? [p.provider] : []), '--dry-run'],
+        ['gbrain', 'connectors', 'sync', ...(typeof p.provider === 'string' && isConnectorProviderName(p.provider) ? [p.provider] : []), '--dry-run'],
         'Connector syncs use credentials stored on the brain host; the dry run previews how many conversations would import.');
     }
     const provider = typeof p.provider === 'string' ? p.provider : '';
     if (!isConnectorProviderName(provider)) {
-      throw invalidParam(ctx, 'connector_sync', 'provider', 'unknown connector provider (expected chatgpt|claude)', { choices: ['chatgpt', 'claude'] });
+      throw invalidParam(ctx, 'connector_sync', 'provider', `unknown connector provider (expected ${connectorProviderNames().join('|')})`, { choices: connectorProviderNames() });
     }
     // The sync engine (transcript ingest and its persistence graph) loads only when a sync runs.
     const { runConnectorSync } = await import('../connectors/sync.ts');

@@ -20,6 +20,7 @@ import { ConnectorClient, probeFailure, type ConnectorFetch } from '../core/conn
 import { withRequestConfigSnapshot } from '../core/config-snapshot.ts';
 import {
   commitConnectorCredentialAsync,
+  savedOnlyEncrypted,
   connectorSignInWorked,
   connectorEnvVarNames,
   deleteCredentialAsync,
@@ -136,7 +137,7 @@ export {
 
 const PROVIDER_NAMES: ReadonlyArray<readonly [string, string]> = [
   ...ALL_SAVED_KEY_PROVIDERS.map((p) => [p.provider, p.name] as const),
-  ['google', 'Google'], ['slack', 'Slack'], ['fireflies', 'Fireflies'], ['chatgpt', 'ChatGPT'], ['claude', 'Claude'], ['imessage', 'iMessage'],
+  ['google', 'Google'], ['slack', 'Slack'], ['fireflies', 'Fireflies'], ['chatgpt', 'ChatGPT'], ['claude', 'Claude'], ['perplexity', 'Perplexity'], ['imessage', 'iMessage'],
 ];
 
 /** The names under which a connector's sign-ins are saved. */
@@ -579,6 +580,13 @@ export class ConnectionsService {
       );
     }
     const kind: ConnectionKind = requestedKind;
+    if (parsed.store === 'connector' && savedOnlyEncrypted(parsed.provider as CredentialProviderName) && !await this.encryptedFor(parsed.provider)) {
+      throw new ConnectionProblemError(buildProblemDetails({
+        code: 'INVALID_REQUEST',
+        detail: `GBrain keeps the sign-in of ${PROVIDER_NAMES.find(([p]) => p === parsed.provider)?.[1]} only encrypted, and encryption isn't on yet. Nothing was saved. Turn it on first, then connect again.`,
+        correlationId, secrets: secretsOut,
+      }));
+    }
 
     // Inspect prior credential so we can retain it on probe failure, check CAS early, and redact it from any error.
     let priorExists = false;
