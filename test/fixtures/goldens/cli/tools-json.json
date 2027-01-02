@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 376196,
-    "stdoutSha256": "13fdec5d64421c4d31f5806de3392849e7b75f8539d703c835fa6106723abb14",
+    "stdoutBytes": 376481,
+    "stdoutSha256": "a57d4202dc0829ca3fed0fed0b3326e9fc0e2f5f5cffd71976ccb4dfa7d312af",
     "toolNames": [
       "remember",
       "entity",
@@ -8021,7 +8021,7 @@
         "scope": "read"
       },
       {
-        "description": "Per-provider chat-connector status: strategies, whether a credential is present and from where (env/file — never the value), token expiry, last_sync_at, auth_error_at, auto_sync, and the incremental watermark. Local-only; credentials never cross the wire.",
+        "description": "Chat-connector status, one entry per saved sign-in (`provider` and `account`): strategies, whether a credential is present and from where (env, file or the encrypted vault; never the value), token expiry, last_sync_at, auth_error_at, auto_sync, and the incremental watermark. Local-only; credentials never cross the wire.",
         "idempotent": true,
         "local_only": true,
         "mutating": false,
@@ -8049,6 +8049,7 @@
         "mutating": true,
         "name": "connector_sync",
         "parameters": {
+          "account": "string?",
           "dry_run": "boolean?",
           "full": "boolean?",
           "limit": "number?",
@@ -8057,6 +8058,10 @@
         "required_scopes": [],
         "schema": {
           "properties": {
+            "account": {
+              "description": "Which saved sign-in of that provider, when there are several. Default: the one without a name of its own.",
+              "type": "string"
+            },
             "dry_run": {
               "description": "List-only preview; no fetches, no writes.",
               "type": "boolean"

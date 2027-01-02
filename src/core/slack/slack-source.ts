@@ -33,7 +33,7 @@ import { sameConnectorAccount, type ConnectorAccount } from '../persistence/conn
 import { ConnectorHoldSession, connectorHoldsResult } from '../connectors/connector-hold-session.ts';
 import { heldItems } from '../connectors/item-holds.ts';
 import { connectorAccountPinKey, connectorDbCursorKey, readConnectorDbCursor, writeConnectorDbCursor } from '../connectors/db-cursor.ts';
-import { resolveApiToken } from '../connectors/credentials.ts';
+import { connectorSignInWorked, resolveApiToken, takeOverSignIn } from '../connectors/credentials.ts';
 import { connectorRender } from '../connectors/connector-text.ts';
 import { storedConnectorPage } from '../connectors/fence-carry.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
@@ -137,6 +137,7 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
   const runId = randomUUID();
   let api = deps.api;
   if (!api) {
+    await takeOverSignIn('slack');
     const key = resolveApiToken('slack', cfg.tokenEnv);
     if (!key) throw slackAuthRequired(sourceId, cfg);
     api = slackApi({ token: key.token, userAgent: `gbrain/${VERSION} (+https://github.com/garrytan/gbrain)`, now, maxRequests: cfg.maxRequests });
@@ -147,6 +148,7 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
     if (e instanceof ConnectorRateLimitedError && e.retryAt) await recordRateLimit(engine, sourceId, e.retryAt);
     throw translate(sourceId, cfg, e);
   }
+  if (!deps.api) await connectorSignInWorked('slack');
   const resolved = slackConnectorAccount(account);
 
   const [source] = await engine.executeRaw<{ incarnation: string; local_path: string | null; config: Record<string, unknown> }>(

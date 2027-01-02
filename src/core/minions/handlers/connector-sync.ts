@@ -24,18 +24,20 @@ import type { MinionJobContext } from '../types.ts';
 import { runConnectorSync } from '../../connectors/sync.ts';
 import type { ConnectorSyncDeps } from '../../connectors/sync.ts';
 import { isConnectorProviderName } from '../../connectors/registry.ts';
-import { autoSyncKey, isTruthy } from '../../connectors/config-keys.ts';
+import { signInAccount } from '../../connectors/credentials.ts';
+import { autoSyncKey, connectorRef, isTruthy, sourceOfSignIn } from '../../connectors/config-keys.ts';
 import type { ConnectorProviderName } from '../../connectors/types.ts';
 
 /** 35-minute lock TTL (a shade over the 30-min handler wall budget). */
 export const CONNECTOR_SYNC_LOCK_TTL_MIN = 35;
 
-export function connectorSyncLockId(provider: string): string {
-  return `gbrain-connector-sync:${provider}`;
+export function connectorSyncLockId(ref: string): string {
+  return `gbrain-connector-sync:${ref}`;
 }
 
 interface ConnectorSyncJobParams {
   provider: ConnectorProviderName;
+  account?: string;
   sourceId: string;
   full?: boolean;
   limit?: number;
@@ -59,6 +61,7 @@ function parseParams(data: Record<string, unknown>): ConnectorSyncJobParams {
   const sourceId = typeof data.sourceId === 'string' && data.sourceId ? data.sourceId : 'default';
   return {
     provider,
+    ...(typeof data.account === 'string' ? { account: signInAccount(data.account) } : {}),
     sourceId,
     full: data.full === true,
     limit: typeof data.limit === 'number' ? data.limit : undefined,
@@ -74,19 +77,24 @@ function parseParams(data: Record<string, unknown>): ConnectorSyncJobParams {
 export function makeConnectorSyncHandler(engine: BrainEngine, deps: ConnectorSyncDeps = {}) {
   return async function connectorSyncHandler(job: MinionJobContext): Promise<unknown> {
     const params = parseParams(job.data);
-    const lock = await tryAcquireDbLock(engine, connectorSyncLockId(params.provider), CONNECTOR_SYNC_LOCK_TTL_MIN);
+    const ref = connectorRef(params.provider, params.account), named = ref === params.provider ? {} : { account: params.account };
+    const lock = await tryAcquireDbLock(engine, connectorSyncLockId(ref), CONNECTOR_SYNC_LOCK_TTL_MIN);
     if (!lock) {
       // A sync someone asked for keeps its own options (all chats, embeddings), which the running one may not have.
-      if (params.requested) throw new JobDeferredError('connector_sync_running', `Another ${params.provider} sync is running; this one starts after it.`, 60_000);
-      return { status: 'already_in_progress', provider: params.provider };
+      if (params.requested) throw new JobDeferredError('connector_sync_running', `Another ${ref} sync is running; this one starts after it.`, 60_000);
+      return { status: 'already_in_progress', provider: params.provider, ...named };
     }
     try {
       if (!params.explicit && !isTruthy(await engine.getConfig(autoSyncKey(params.provider)))) {
-        return { status: 'skipped', reason: 'auto_sync_off', provider: params.provider };
+        return { status: 'skipped', reason: 'auto_sync_off', provider: params.provider, ...named };
       }
+      // Its owner may have named another source since it was queued.
+      const sourceId = params.explicit || ref === params.provider ? params.sourceId : await sourceOfSignIn(engine, ref);
+      if (sourceId === null) return { status: 'skipped', reason: 'no_source_yet', provider: params.provider, ...named };
       const result = await runConnectorSync(engine, {
         provider: params.provider,
-        sourceId: params.sourceId,
+        account: params.account,
+        sourceId,
         full: params.full,
         limit: params.limit,
         windowDays: params.windowDays,
