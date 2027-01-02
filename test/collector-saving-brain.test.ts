@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { performSync } from '../src/commands/sync/perform.ts';
 import { ConnectorAuthError, ConnectorRateLimitedError } from '../src/core/connectors/client.ts';
 import { runCollectorSync } from '../src/core/connectors/collector-sync.ts';
+import { connectorStatusLines, readConnectorSourceStatuses } from '../src/core/persistence/connector-status.ts';
 import { BrainCollectorStore, collectorLockId, COLLECTOR_STATE_OP } from '../src/core/connectors/saving-brain.ts';
 import type { Collector, CollectorAddition, CollectorPage, CollectorRun, CollectorSource } from '../src/core/connectors/saving.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -117,10 +118,20 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
       expect(await listed()).toMatchObject({ state: 'working', last_error: null, older_items: 'done' });
     });
 
+    test('sources status shows when a collector last ran', async () => {
+      const { source } = await open();
+      const lines = async () => connectorStatusLines(source.id, (await readConnectorSourceStatuses(engine, [source.id])).get(source.id)!).join('\n');
+      expect(await lines()).toContain('has not run');
+      await sync(source, async () => {});
+      expect(await lines()).toMatch(/connector last run \d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/m);
+      await expect(sync(source, async () => { throw new ConnectorAuthError('the key was refused'); })).rejects.toMatchObject({ code: 'connector_auth_required' });
+      expect(await lines()).toContain(', ended early (signed_out)');
+    });
+
     test('a sync that stops says why', async () => {
       const { store, source } = await open();
       await store.withAccount(source, async () => { await expect(sync(source, async () => {})).rejects.toMatchObject({ name: 'SyncLockBusyError' }); });
-      await expect(sync(source, async () => { throw new ConnectorAuthError('the key was refused'); })).rejects.toThrow('the key was refused');
+      await expect(sync(source, async () => { throw new ConnectorAuthError('the key was refused'); })).rejects.toMatchObject({ code: 'connector_auth_required', message: 'the key was refused' });
       expect((await store.status(source)).lastRun?.stopped).toEqual({ reason: 'signed_out', message: 'the key was refused' });
       expect(await sync(source, async () => { throw new ConnectorRateLimitedError('slow down', Date.now() + 60_000); })).toMatchObject({ status: 'partial', stopped_on: 'usage_limit' });
       const untilItEnds: Collector['collect'] = async run => { await run.keep('so far'); await new Promise(done => run.signal.addEventListener('abort', done, { once: true })); run.signal.throwIfAborted(); };
