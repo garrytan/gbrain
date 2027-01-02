@@ -96,9 +96,9 @@ export interface OnePasswordRow {
 
 const KNOWN = ALL_SAVED_KEY_PROVIDERS.map(p => p.provider);
 const nameOf = (provider: string): string => ALL_SAVED_KEY_PROVIDERS.find(p => p.provider === provider)?.name ?? provider;
-const ACCOUNT = /^[a-z0-9._@+-]{1,128}$/;
+export const VALID_ACCOUNT = /^[a-z0-9._@+-]{1,128}$/;
 /** `aside` is the payment browser's, which the dashboard connects. 1Password's own tokens never come in. */
-const reserved = (provider: string): boolean => Object.hasOwn(OAUTH_MANAGED_PROVIDERS, provider) || provider === 'aside' || provider === 'onepassword';
+export const neverGiven = (provider: string): boolean => Object.hasOwn(OAUTH_MANAGED_PROVIDERS, provider) || provider === 'aside' || provider === 'onepassword';
 
 /** How many letters have to be added, dropped, changed or swapped with their neighbour. */
 function typos(a: string, b: string): number {
@@ -125,8 +125,8 @@ export function claimOf(tags: readonly string[]): Claim | null {
     if (!/^gbrain($|[/:._\s-])/.test(tag)) continue;
     const [first, provider, account, more] = tag.split('/').map(part => part.trim());
     if (tag === 'gbrain' || tag === 'gbrain/') { unclear ??= { skip: 'tag_without_name' }; continue; }
-    if (first !== 'gbrain' || more !== undefined || !PROVIDER_SLUG_RE.test(provider ?? '') || (account !== undefined && !ACCOUNT.test(account))) { unclear = { skip: 'tag_unreadable' }; continue; }
-    if (reserved(provider!)) { unclear = { skip: 'tag_reserved', written: provider! }; continue; }
+    if (first !== 'gbrain' || more !== undefined || !PROVIDER_SLUG_RE.test(provider ?? '') || (account !== undefined && !VALID_ACCOUNT.test(account))) { unclear = { skip: 'tag_unreadable' }; continue; }
+    if (neverGiven(provider!)) { unclear = { skip: 'tag_reserved', written: provider! }; continue; }
     const near = account === undefined && !KNOWN.includes(provider!) ? nearest(provider!) : null;
     if (near) { unclear = { skip: 'tag_typo', written: provider!, near }; continue; }
     ids.add(credentialId(provider!, account ?? 'default'));
@@ -149,7 +149,7 @@ const opensTheVault = (text: string): boolean => /AGE-SECRET-KEY-PQ-1[A-Z0-9]/i.
 const holdsKey = (item: OnePasswordItem): boolean => Object.hasOwn(VALUE_FIELD, item.category) && !/^service account auth token/i.test(item.title.trim());
 const asksFor = (item: OnePasswordItem, id: string): boolean => { const claim = claimOf(item.tags); return !!claim && 'id' in claim && claim.id === id; };
 /** The tag that gives this name back. A name that looks like a mistyped service needs its full form. */
-function tagOf(id: string): string {
+export function tagOf(id: string): string {
   const { provider, account } = splitCredentialId(id), short = `gbrain/${provider}`;
   return account === 'default' && asksFor({ tags: [short] } as OnePasswordItem, id) ? short : `${short}/${account}`;
 }
@@ -586,9 +586,11 @@ function applyPlan(entries: Readonly<Record<string, CredentialEntry>>, connected
 
 /** A website login, as the Credentials page saves it, or a token GBrain made for itself. */
 const notAKey = (entry: CredentialEntry): boolean => entry.meta.saved_as === 'login' || entry.meta.saved_as === 'gbrain' || (!entry.meta.saved_as && entry.provider.startsWith('login-'));
-/** Whether a saved key may ever go to 1Password. An entry with anything beside its key, such as a whole sign-in, never does. */
-const sendable = (entry: CredentialEntry): boolean => (entry.kind === 'api_key' || entry.kind === 'bearer') && !!entry.secret.token && Object.keys(entry.secret).every(field => field === 'token') && !entry.meta.service_login && !notAKey(entry)
-  && !reserved(entry.provider) && PROVIDER_SLUG_RE.test(entry.provider) && ACCOUNT.test(splitCredentialId(entry.id).account) && !isOwnToken(entry.secret.token) && !opensTheVault(entry.secret.token);
+/** A key and nothing beside it: no sign-in, no login, and nothing that opens 1Password or GBrain's own store. */
+export const isKeyAlone = (entry: CredentialEntry): boolean => (entry.kind === 'api_key' || entry.kind === 'bearer') && !!entry.secret.token?.trim() && Object.keys(entry.secret).every(field => field === 'token' || field === 'expiry') && !entry.meta.service_login && !notAKey(entry)
+  && !neverGiven(entry.provider) && !isOwnToken(entry.secret.token) && !opensTheVault(entry.secret.token);
+/** Whether a saved key may ever go to 1Password. One that expires doesn't: its item couldn't say so. */
+const sendable = (entry: CredentialEntry): boolean => isKeyAlone(entry) && entry.secret.expiry === undefined && PROVIDER_SLUG_RE.test(entry.provider) && VALID_ACCOUNT.test(splitCredentialId(entry.id).account);
 const titleOf = (id: string, entry: CredentialEntry | undefined): string => {
   const { provider, account } = splitCredentialId(id);
   return entry?.meta.label ?? (account === 'default' ? nameOf(provider) : `${nameOf(provider)} (${account})`);

@@ -534,7 +534,7 @@ Summary of the registered error codes in [`docs/contracts/public-surface.json`](
 | ---: | --- |
 | 0 | `maintenance_disabled`, `maintenance_owned_by_autopilot`, `maintenance_owned_by_serve` |
 | 1 | `absent_from_worktree`, `access_command_failed`, `access_denied_test_user`, `access_env_missing`, `access_identity_unavailable` and more |
-| 2 | `creds_already_exists`, `creds_env_missing`, `creds_input_invalid`, `creds_secret_empty`, `creds_stdin_tty` and more |
+| 2 | `creds_already_exists`, `creds_env_missing`, `creds_input_invalid`, `creds_key_missing`, `creds_secret_empty` and more |
 | 3 | `access_labelled_only_owner`, `bulk_purge_aborted`, `confirmation_required`, `custody_unprotected_loss`, `downgrade_blocked_deferred_writes` and more |
 | 4 | `push_unconfirmed` |
 | 10 | `write_pending` |

@@ -1468,6 +1468,7 @@ skillopt --benchmark
 eval --queries-file
 think --take
 git --legacy-lock
+creds --env
 repos --clear
 status --no-repair
 maintain --owner
@@ -2116,6 +2117,7 @@ extract --workers
 relay --thread-id
 status --priority
 jobs --diff-filter
+creds --server
 jobs --parked-code
 setup --force
 relay --worker-uds
@@ -4193,6 +4195,7 @@ recall --id
 capture --cancel-by
 google --chat-model
 sources --no-tags
+doctor --server
 reindex-code --status
 bootstrap --jq
 household --about-role
@@ -4538,6 +4541,7 @@ jobs --channel
 models --to
 decide --kind
 recall --dated-since
+google --server
 services --explain
 self-upgrade --brain
 sweep --retry-failed
@@ -5849,6 +5853,7 @@ sync --path-format
 maintain --clear
 init --tier
 wakeshift --source
+custody --server
 calibration --include-deleted
 sync --skill-loading
 sync --replace

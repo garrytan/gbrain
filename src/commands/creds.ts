@@ -14,6 +14,7 @@
  *   gbrain creds remove <id> [--json]
  *   gbrain creds export --out <file> [--ids a,b] [--passphrase-env VAR]
  *   gbrain creds import <file> [--passphrase-env VAR] [--json]
+ *   gbrain creds run --env <NAME>=<id> -- <command>   (creds-run.ts)
  *   gbrain creds 1password connect|preview|sync|status|test|restore|disconnect   (creds-onepassword.ts)
  *
  * Export custody rules (approved D3-A): per-credential confirmation lives in
@@ -65,6 +66,7 @@ import {
 import { exitCodeForCode } from '../core/error-catalogue.ts';
 import { shellQuote } from '../core/shell-quote.ts';
 import { readStdinPayload, type StdinPayload } from '../core/stdin-read.ts';
+import { runWithKeys } from './creds-run.ts';
 import { runOnePassword, type OnePasswordCliRuntime } from './creds-onepassword.ts';
 import { readLineSafe } from './init.ts';
 
@@ -1079,6 +1081,8 @@ const HELP = `gbrain creds — the credential vault (provider-agnostic)
                                           store an API key or bearer token (fail-closed)
   status   [--provider <p> | --ids <csv>] [--json]
                                           secret-free authoritative readiness snapshot
+  run      --env <NAME>=<id> [--env ...] -- <command> [arguments]
+                                          start a program with saved keys in its environment
   use      <openai|anthropic|gemini|voyage|exa|github> on|off [--yes] [--json]
                                           let GBrain call that provider with the saved key
                                           (background jobs included), or stop it and keep the key
@@ -1151,6 +1155,7 @@ export async function executeCreds(args: string[], deps?: CredsRuntimeDeps): Pro
   }
   if (sub === 'set') return runSet(rest, rt);
   if (sub === 'status') return runStatus(rest, rt);
+  if (sub === 'run') return runWithKeys(rest, rt, (error, opts) => handleUnexpectedCredsError(error, { ...opts, rt }));
   if (sub === '1password') return runOnePassword(rest, rt, (error, opts) => handleUnexpectedCredsError(error, { ...opts, rt }));
   if (Object.hasOwn(SUBCOMMAND_FLAGS, sub)) {
     const checked = checkSubcommandFlags(rest, SUBCOMMAND_FLAGS[sub]!);

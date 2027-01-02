@@ -62,6 +62,8 @@ export type CredentialErrorCode =
   | 'creds_input_invalid'
   | 'creds_already_exists'
   | 'creds_internal'
+  | 'creds_key_missing'
+  | 'creds_key_refused'
   | 'vault_tracked_by_git'
   | 'vault_key_unavailable'
   | 'vault_recovery_unconfirmed'
@@ -363,6 +365,22 @@ const CATALOG: Record<CredentialErrorCode, CatalogEntry> = {
     cause: 'Secrets must arrive exclusively via --from-env <VAR> or piped --stdin (never as positional arguments), with a valid provider slug and kind.',
     fix: `Run ${credsCli('set', '--help')} and pass exactly one of --from-env <VAR> or --stdin.`,
     doc_url: `${CREDS_DOC_BASE}#creds_input_invalid`,
+  },
+  creds_key_missing: {
+    problem: 'The program wasn\'t started, because this key isn\'t saved:%s.',
+    cause: '`gbrain creds run` never starts a program with a variable missing or empty.',
+    fix: '%s',
+    interpolateFix: true,
+    fixDefault: '`gbrain creds list` shows the names of the saved keys.',
+    doc_url: `${CREDS_DOC_BASE}#creds_key_missing`,
+  },
+  creds_key_refused: {
+    problem: 'The program wasn\'t started, because it can\'t have this:%s.',
+    cause: '`gbrain creds run` gives a program only saved API keys that are switched on and haven\'t expired.',
+    fix: '%s',
+    interpolateFix: true,
+    fixDefault: '`gbrain creds list` shows what is saved.',
+    doc_url: `${CREDS_DOC_BASE}#creds_key_refused`,
   },
   creds_already_exists: {
     problem: 'Credential already exists%s; nothing stored.',
