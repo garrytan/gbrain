@@ -11,26 +11,36 @@
 import type { BrainEngine } from '../../core/engine.ts';
 import { setCliExitVerdict } from '../../core/cli-force-exit.ts';
 import { connectorProviders, getConnectorProvider } from '../../core/connectors/registry.ts';
-import { credentialMode, resolveApiToken, resolveCredential } from '../../core/connectors/credentials.ts';
+import { connectorAccountNames, credentialMode, SIGN_INS_LOCKED, signInStatus } from '../../core/connectors/credentials.ts';
 import { isTokenProviderName } from '../../core/connectors/types.ts';
 import {
   authErrorAtKey,
   autoSyncKey,
+  connectorRef,
+  connectorRefArgs,
   isTruthy,
   readConnectorState,
   sourceIdKey,
 } from '../../core/connectors/config-keys.ts';
+import { takeAccountFlag } from './account-flag.ts';
 import { fullSyncArgv, readFailedLedger, toolResultsNote } from '../../core/connectors/failed-ledger.ts';
 
-export async function runConnectorStatus(engine: BrainEngine, args: string[]): Promise<void> {
+
+export async function runConnectorStatus(engine: BrainEngine, argv: string[]): Promise<void> {
+  const { rest: args, account } = takeAccountFlag(argv);
   const json = args.includes('--json');
   const only = args.find((a) => !a.startsWith('-'));
   if (only && isTokenProviderName(only)) {
-    const key = resolveApiToken(only);
-    const row = { provider: only, credential_present: !!key, credential_source: key?.source ?? null, credential_file_mode: credentialMode(only) };
-    if (json) console.log(JSON.stringify({ providers: [row] }, null, 2));
-    else console.log(key ? `${only}  credential: ${key.source}` : `${only}  no credential (gbrain connectors auth ${only} --token -)`);
-    if (!key) setCliExitVerdict(1);
+    const rows = (account === undefined ? connectorAccountNames(only) : [account]).map(name => {
+      const { resolved, problem } = signInStatus(only, name), key = resolved?.cred.accessToken ? resolved : null;
+      return { provider: only, account: name, credential_present: !!key, credential_source: key?.source ?? null, credential_file_mode: credentialMode(only, name), ...(problem ? { credential_problem: problem } : {}) };
+    });
+    if (json) console.log(JSON.stringify({ providers: rows }, null, 2));
+    else for (const row of rows) {
+      const named = `${only}${row.account === 'default' ? '' : `:${row.account}`}`, args = `${only}${row.account === 'default' ? '' : ` --account ${row.account}`}`;
+      console.log(row.credential_present ? `${named}  credential: ${row.credential_source}` : row.credential_problem ? `${named}  ${SIGN_INS_LOCKED}` : `${named}  no credential (gbrain connectors auth ${args} --token -)`);
+    }
+    if (rows.some(row => !row.credential_present)) setCliExitVerdict(1);
     return;
   }
   const providers = only
@@ -44,10 +54,10 @@ export async function runConnectorStatus(engine: BrainEngine, args: string[]): P
 
   const rows = [];
   const sourceId = (await engine.getConfig(sourceIdKey())) || 'default';
-  for (const prov of providers) {
-    if (!prov) continue;
-    const resolved = resolveCredential(prov.name);
-    const ledger = await readFailedLedger(engine, prov.name, sourceId);
+  for (const { prov, name } of providers.flatMap(prov => prov ? (account === undefined ? connectorAccountNames(prov.name) : [account]).map(name => ({ prov, name })) : [])) {
+    const ref = connectorRef(prov.name, name);
+    const { resolved, problem } = signInStatus(prov.name, name);
+    const ledger = await readFailedLedger(engine, ref, sourceId);
     const unresolved = Object.entries(ledger).map(([id, e]) => ({
       id,
       attempts: e.attempts,
@@ -58,17 +68,19 @@ export async function runConnectorStatus(engine: BrainEngine, args: string[]): P
     }));
     rows.push({
       provider: prov.name,
+      account: name,
       strategies: prov.strategies,
       spec_target_status: prov.specTarget.status,
       credential_present: !!resolved,
       credential_source: resolved?.source ?? null,
-      credential_file_mode: credentialMode(prov.name),
+      credential_file_mode: credentialMode(prov.name, name),
+      ...(problem ? { credential_problem: problem } : {}),
       token_expires_at: resolved?.cred.expiresAt ?? null,
       auto_sync: isTruthy(await engine.getConfig(autoSyncKey(prov.name))),
       source_id: sourceId,
-      last_sync_at: await readConnectorState(engine, prov.name, sourceId, 'last_sync_at'),
-      auth_error_at: (await engine.getConfig(authErrorAtKey(prov.name))) || null,
-      watermark_iso: await readConnectorState(engine, prov.name, sourceId, 'watermark_iso'),
+      last_sync_at: await readConnectorState(engine, ref, sourceId, 'last_sync_at'),
+      auth_error_at: (await engine.getConfig(authErrorAtKey(ref))) || null,
+      watermark_iso: await readConnectorState(engine, ref, sourceId, 'watermark_iso'),
       unresolved,
       tool_results_note: toolResultsNote(Object.values(ledger)),
     });
@@ -80,10 +92,11 @@ export async function runConnectorStatus(engine: BrainEngine, args: string[]): P
   }
 
   for (const r of rows) {
-    const cred = r.credential_present ? `credential: ${r.credential_source}` : 'no credential';
-    const auth = r.auth_error_at ? `  ⚠ auth error at ${r.auth_error_at} (re-auth)` : '';
+    const ref = connectorRef(r.provider, r.account);
+    const cred = r.credential_present ? `credential: ${r.credential_source}` : r.credential_problem ? SIGN_INS_LOCKED : 'no credential';
+    const auth = r.auth_error_at ? `  ⚠ auth error at ${r.auth_error_at} (re-auth: gbrain connectors auth ${connectorRefArgs(ref).join(' ')})` : '';
     console.log(
-      `${r.provider}  [${r.spec_target_status}]  ${cred}  auto_sync=${r.auto_sync}\n` +
+      `${ref}  [${r.spec_target_status}]  ${cred}  auto_sync=${r.auto_sync}\n` +
         `  last_sync: ${r.last_sync_at ?? 'never'}  watermark: ${r.watermark_iso ?? 'none'}${auth}`,
     );
     if (r.unresolved.length === 0) continue;
@@ -91,7 +104,7 @@ export async function runConnectorStatus(engine: BrainEngine, args: string[]): P
     console.log(
       `  ⚠ archive incomplete: ${r.unresolved.length} conversation(s) not archived yet; sync retries them automatically` +
         (r.tool_results_note ? `; ${r.tool_results_note}` : '') +
-        (needsFull ? `; ${needsFull} need one full re-sync (re-downloads the whole history; ask first): ${fullSyncArgv(r.provider, r.source_id).join(' ')}` : ''),
+        (needsFull ? `; ${needsFull} need one full re-sync (re-downloads the whole history; ask first): ${fullSyncArgv(ref, r.source_id).join(' ')}` : ''),
     );
   }
 }

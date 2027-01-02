@@ -10,6 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, realpathSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { Express, Request, RequestHandler, Response } from 'express';
+import { readableSignInNotices } from '../core/connectors/sign-in-custody.ts';
 import { buildProblemDetails, ConnectionProblemError, isConnectionProblemError, type ProblemDetails } from '../core/creds/problem-details.ts';
 import { SAVED_KEYS_ID } from '../core/creds/vault-seal.ts';
 import { FileVaultBackend, type CredentialVault } from '../core/creds/vault.ts';
@@ -136,7 +137,7 @@ export function mountKeyFiles(app: Express, deps: KeyFilesDeps): void {
   };
 
   async function encryption(): Promise<Body> {
-    const facts = { keys_encrypted: await savedKeys.encrypted(), machine_key_folder: machineKeyFolder() };
+    const facts = { keys_encrypted: await savedKeys.encrypted(), readable_sign_ins: (await readableSignInNotices(savedKeys.path)).map(notice => notice.message), machine_key_folder: machineKeyFolder() };
     const status = storeStatus(dirs);
     if (status === 'absent') return { ...facts, state: 'off' };
     const { recovery } = readState(dirs);
