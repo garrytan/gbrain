@@ -60,6 +60,8 @@ export type ConnectionErrorCode =
   | 'IDEMPOTENCY_IN_FLIGHT'
   | 'GENERATION_CONFLICT'
   | 'CONNECTION_NOT_FOUND'
+  | 'LINK_REFUSED'
+  | 'NO_OPEN_LINK'
   | 'KEY_VIEW_PRIVATE_ONLY'
   | 'KEY_VIEW_NOT_LOGGED'
   | 'PROBE_FAILED'
@@ -347,6 +349,26 @@ const PROBLEM_CATALOG: Readonly<Record<ConnectionErrorCode, ProblemTemplate>> = 
     defaultReconcileHint: null,
     defaultNextAction: 'Check GET /admin/api/v1/connections for configured connections.',
     anchor: 'connections-api',
+  },
+  LINK_REFUSED: {
+    status: 409,
+    title: 'This app can\'t be linked now',
+    retryable: false,
+    defaultSideEffects: 'none',
+    defaultRetryAfter: null,
+    defaultReconcileHint: 'Read GET /admin/api/v1/message-connections for the app\'s state.',
+    defaultNextAction: null,
+    anchor: 'troubleshooting',
+  },
+  NO_OPEN_LINK: {
+    status: 404,
+    title: 'No link is being made',
+    retryable: false,
+    defaultSideEffects: 'none',
+    defaultRetryAfter: null,
+    defaultReconcileHint: null,
+    defaultNextAction: 'Start one with POST …/pairing.',
+    anchor: 'troubleshooting',
   },
   KEY_VIEW_PRIVATE_ONLY: {
     status: 403,

@@ -1536,6 +1536,64 @@
         },
         {
           "handlers": [
+            "requireAdmin#4",
+            "rateLimit#13",
+            "<anonymous>"
+          ],
+          "method": "get",
+          "path": "/admin/api/v1/message-connections"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#13",
+            "<anonymous>"
+          ],
+          "method": "get",
+          "path": "/admin/api/v1/message-connections/:id/pairing"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#13",
+            "guardMutation#14",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/message-connections/:id/on"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#13",
+            "guardMutation#14",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/message-connections/:id/off"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#13",
+            "guardMutation#14",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/message-connections/:id/pairing"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#13",
+            "guardMutation#14",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/message-connections/:id/pairing/cancel"
+        },
+        {
+          "handlers": [
             "serveStatic"
           ],
           "method": "use",
@@ -3161,6 +3219,64 @@
           ],
           "method": "delete",
           "path": "/admin/handoff/:handoffId"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#13",
+            "<anonymous>"
+          ],
+          "method": "get",
+          "path": "/admin/api/v1/message-connections"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#13",
+            "<anonymous>"
+          ],
+          "method": "get",
+          "path": "/admin/api/v1/message-connections/:id/pairing"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#13",
+            "guardMutation#14",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/message-connections/:id/on"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#13",
+            "guardMutation#14",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/message-connections/:id/off"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#13",
+            "guardMutation#14",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/message-connections/:id/pairing"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#13",
+            "guardMutation#14",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/message-connections/:id/pairing/cancel"
         },
         {
           "handlers": [

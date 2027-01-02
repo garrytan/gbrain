@@ -98,7 +98,8 @@ If another program already puts the same Slack into your brain, begin with
 
 One page for each conversation and day, `slack/<conversation>/<day>`, with the
 messages, their threads, links to files (what is in a file isn't read), and who
-wrote what. What you or an agent add to a page stays there, under "Notes added to
+wrote what. A day runs from midnight to midnight in your time zone; the time
+beside a message is in UTC, and the page says so. What you or an agent add to a page stays there, under "Notes added to
 this page", also when every message of that day is deleted in Slack. A line you
 correct moves there too, when the day is saved again.
 
