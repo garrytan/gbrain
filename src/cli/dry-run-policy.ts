@@ -113,8 +113,8 @@ export const DRY_RUN_PREVIEWS: Readonly<Record<string, readonly PreviewForm[]>> 
 /** `gbrain search modes|stats|tune|diagnose` run a CLI handler, not the search operation, and none of them previews under `--dry-run`. */
 const SEARCH_DASHBOARDS: ReadonlySet<string> = new Set(['modes', 'stats', 'tune', 'diagnose']);
 
-/** The two forms that hand what follows a bare `--` to a prompt or another program, so a `--dry-run` there is not gbrain's. */
-const PASSES_ON_AFTER_DASHES: Readonly<Record<string, string>> = { agent: 'run', google: 'exec' };
+/** The forms that hand what follows a bare `--` to a prompt or another program, so a `--dry-run` there is not gbrain's. */
+const PASSES_ON_AFTER_DASHES: Readonly<Record<string, string>> = { agent: 'run', creds: 'run', google: 'exec' };
 
 /** Forms whose parser refuses a repeated flag, and refuses a flag where a value belongs, so nothing there can take `--dry-run` as a value. */
 const READS_EACH_FLAG_ONCE: Readonly<Record<string, readonly PreviewForm[]>> = {

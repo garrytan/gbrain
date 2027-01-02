@@ -237,13 +237,14 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
     const slug = slugifyPath(slackPagePath(channelId, day));
     // On a managed brain an earlier run's write of this page may still be on its way, and is waited for.
     const page = managed ? await managed.page(slug) : await storedConnectorPage(engine, sourceId, slug, 'slack aged day');
-    // A page that someone else made where the day's page goes has none of its messages.
-    if (page?.frontmatter?.slack_channel_id !== channelId) return [];
+    if (!page) return [];
     // It may have come after this run made the channel's pages private.
     if ((cfg.privateOnly || state.channels[channelId]!.private) && page.frontmatter?.visibility !== 'private') await makeDayPrivate(channelId, day);
     const start = slackDayStartMs(day, cfg.timezone);
-    const stored = slackStoredMessages({ text: page.compiled_truth, ids: page.frontmatter.slack_ids }, start, slackDayMessages({ ...shown, users: state.users, skip: cfg.skip }));
-    if (!stored.length) return await aging.isAged(channelId, start) ? null : [];
+    const stored = slackStoredMessages({ text: page.compiled_truth, ids: page.frontmatter?.slack_ids }, start, slackDayMessages({ ...shown, users: state.users, skip: cfg.skip }));
+    // A page that someone else made where the day's page goes, without the day's header, gives way to what Slack shows.
+    const mayHaveSome = page.frontmatter?.slack_channel_id === channelId || !shown.messages.length;
+    if (!stored.length) return mayHaveSome && await aging.isAged(channelId, start) ? null : [];
     return aging.agedOut(channelId, stored, [...shown.messages, ...[...shown.replies.values()].flat()]);
   };
 

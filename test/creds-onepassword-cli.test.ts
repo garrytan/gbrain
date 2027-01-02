@@ -207,6 +207,18 @@ describe('gbrain creds 1password', () => {
     expect((await connect('--vault', 'Team')).json.vault).toEqual({ id: 'vault-2', name: 'Team' });
   });
 
+  test('another vault with --move: every key stays, and the status counts the requests', async () => {
+    fake.add('OpenAI', 'gbrain/openai', K1); await connect(); await run(['sync']);
+    fake.vaults.push({ id: 'vault-2', name: 'Team', items: [] });
+    expect((await connect('--vault', 'Team')).json).toMatchObject({ code: 'onepassword_vault_other' });
+    const moved = await run(['connect', '--stdin', '--move', '--vault', 'Team'], TOKEN);
+    expect(moved.out).toContain('Every key from the vault before stays in use');
+    expect((await vault.get('openai:default'))?.secret.token).toBe(K1);
+    await run(['sync']);
+    const now = await run(['status', '--json']);
+    expect(now.json).toMatchObject({ requests: { last_24_hours: fake.calls.length, items_opened: 1, left_in_account: null, paused: false, waiting: 0 }, items: [{ id: 'openai:default', reason: 'other_vault' }] });
+    expect((await run(['status'])).out).toContain(`GBrain itself sent 1Password ${fake.calls.length} requests in the last 24 hours and opened 1 item.`);
+  });
   test('with encryption set up, the token and the keys are in the encrypted file, and it says so', async () => {
     const m = machine(), { key, keyFile } = await m.init();
     rmSync(keyFile);

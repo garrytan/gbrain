@@ -14,6 +14,7 @@
  *   gbrain creds remove <id> [--json]
  *   gbrain creds export --out <file> [--ids a,b] [--passphrase-env VAR]
  *   gbrain creds import <file> [--passphrase-env VAR] [--json]
+ *   gbrain creds run --env <NAME>=<id> -- <command>   (creds-run.ts)
  *   gbrain creds 1password connect|preview|sync|status|test|restore|disconnect   (creds-onepassword.ts)
  *
  * Export custody rules (approved D3-A): per-credential confirmation lives in
@@ -34,6 +35,7 @@ import { join } from 'node:path';
 import { gbrainPath, loadConfig, toEngineConfig } from '../core/config.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { CredentialError, isCredentialError } from '../core/creds/errors.ts';
+import { serverInEnv } from '../core/creds/onepassword-server.ts';
 import { compareNext, CONNECTION_ID as ONEPASSWORD_CONNECTION_ID, ONEPASSWORD_PROVIDER } from '../core/creds/onepassword.ts';
 import { exportBundle, importBundle, type EncryptedBundle } from '../core/creds/export.ts';
 import {
@@ -66,6 +68,7 @@ import {
 import { exitCodeForCode } from '../core/error-catalogue.ts';
 import { shellQuote } from '../core/shell-quote.ts';
 import { readStdinPayload, type StdinPayload } from '../core/stdin-read.ts';
+import { runWithKeys } from './creds-run.ts';
 import { runOnePassword, type OnePasswordCliRuntime } from './creds-onepassword.ts';
 import { readLineSafe } from './init.ts';
 
@@ -843,12 +846,13 @@ async function runRemove(args: string[]): Promise<void> {
   const entry = await vault.get(id), signIn = entry?.secret.sign_in;
   const synced = entry?.meta.onepassword !== undefined && !id.startsWith(`${ONEPASSWORD_PROVIDER}:`);
   const picked = (await onePasswordSends(vault))[id], sent = picked?.item_id ?? picked?.sending;
+  const throughConnect = serverInEnv(process.env) !== null || (await vault.get(ONEPASSWORD_CONNECTION_ID))?.meta.onepassword_vault?.server !== undefined;
   const deleted = signIn ? await deleteCredentialAsync(signIn.provider, { account: id.slice(signIn.provider.length + 1) }) : await vault.delete(id);
   const left = deleted ? readableSignIns().find(copy => id === `${copy.provider}:default`)?.files.join(', ') : undefined;
   if (json) {
     process.stdout.write(JSON.stringify({ ok: deleted, status: deleted ? 'removed' : 'not_found', ...(left ? { readable_sign_in: left } : {}) }, null, 2) + '\n');
   } else {
-    process.stdout.write(deleted ? `Removed ${id}.${sent ? ` You picked it to go to 1Password too, so the next sync moves its item there to the archive. To leave the item where it is: gbrain creds 1password send --stop ${id}` : synced ? ' It came from 1Password and stays there. GBrain brings it back only when its item changes.' : ''}${left ? `${sent ? '\n' : ' '}GBrain can still use the sign-in in ${left}. To remove that one too, delete the file.` : ''}\n` : `No credential ${id}.\n`);
+    process.stdout.write(deleted ? `Removed ${id}.${sent ? ` You picked it to go to 1Password too, ${throughConnect ? 'but its item stays there, because a Connect server can only delete for good. If you don\'t need it, delete it in 1Password yourself.' : `so the next sync moves its item there to the archive. To leave the item where it is: gbrain creds 1password send --stop ${id}`}` : synced ? ' It came from 1Password and stays there. GBrain brings it back only when its item changes.' : ''}${left ? `${sent ? '\n' : ' '}GBrain can still use the sign-in in ${left}. To remove that one too, delete the file.` : ''}\n` : `No credential ${id}.\n`);
   }
   if (!deleted) setCliExitVerdict(1);
 }
@@ -867,7 +871,7 @@ async function runExport(args: string[]): Promise<void> {
   const vault = openVault();
   const metas = await vault.list();
   const chosen = metas.filter((m) => m.provider !== ONEPASSWORD_PROVIDER && (!onlyIds || onlyIds.includes(m.id)));
-  if (metas.some(m => m.id === ONEPASSWORD_CONNECTION_ID)) process.stderr.write('The 1Password connection stays on this computer. Keys that came from it are in the export. On the other one, connect again: gbrain creds 1password connect --stdin\n');
+  if (metas.some(m => m.id === ONEPASSWORD_CONNECTION_ID)) process.stderr.write('The 1Password connection stays on this computer. Keys that came from it are in the export. On the other one, connect again as you did here, such as with: gbrain creds 1password connect --stdin\n');
   if (chosen.length === 0) {
     console.error(onlyIds ? `No matching credentials for --ids ${onlyIds.join(',')}.` : 'Vault is empty; nothing to export.');
     process.exit(1);
@@ -1091,6 +1095,8 @@ const HELP = `gbrain creds — the credential vault (provider-agnostic)
                                           store an API key or bearer token (fail-closed)
   status   [--provider <p> | --ids <csv>] [--json]
                                           secret-free authoritative readiness snapshot
+  run      --env <NAME>=<id> [--env ...] -- <command> [arguments]
+                                          start a program with saved keys in its environment
   use      <openai|anthropic|gemini|voyage|exa|github> on|off [--yes] [--json]
                                           let GBrain call that provider with the saved key
                                           (background jobs included), or stop it and keep the key
@@ -1163,6 +1169,7 @@ export async function executeCreds(args: string[], deps?: CredsRuntimeDeps): Pro
   }
   if (sub === 'set') return runSet(rest, rt);
   if (sub === 'status') return runStatus(rest, rt);
+  if (sub === 'run') return runWithKeys(rest, rt, (error, opts) => handleUnexpectedCredsError(error, { ...opts, rt }));
   if (sub === '1password') return runOnePassword(rest, rt, (error, opts) => handleUnexpectedCredsError(error, { ...opts, rt }));
   if (Object.hasOwn(SUBCOMMAND_FLAGS, sub)) {
     const checked = checkSubcommandFlags(rest, SUBCOMMAND_FLAGS[sub]!);

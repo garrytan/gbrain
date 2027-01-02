@@ -26,6 +26,7 @@ import { withEnv } from './helpers/with-env.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { operations } from '../src/core/operations.ts';
+import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { runSlackSync } from '../src/core/slack/slack-source.ts';
 import { parseSlackSourceConfig } from '../src/core/slack/source-config.ts';
 import { slackApi } from '../src/core/slack/client.ts';
@@ -486,6 +487,27 @@ for (const kind of backends) describe(`repo-less brain (record: database, ${kind
         fake.hiddenBefore = (at(2, hours) + 60_000) / 1000;
         await sync(hours, full);
         expect(await body(2)).toBe(before!);
+      }
+    }
+  });
+
+  test('a day page that an agent saved without its header, or without its channel line too, keeps its messages and the agent\'s words when Slack drops them by age', async () => {
+    await registerLocalWriter(engine, 'stdio');
+    const ctx = { engine, config: { engine: engine.kind, embedding_disabled: true }, remote: true, dryRun: false, logger: { info() {}, warn() {}, error() {} } };
+    const call = (name: string, params: Record<string, unknown>) => operations.find(o => o.name === name)!.handler({ ...ctx, sourceId: params.source_id } as never, params) as Promise<{ revision: string }>;
+    const texts = ['First of the day.', 'Second of the day.', 'Third of the day.', 'The supplier confirmed by phone.'];
+    for (const withoutLine of [false, true]) for (const hour of [9, 23]) {
+      const { fake, channel, body, sync, id } = await saved([said(at(2, 8), texts[0]!), said(at(2, 10), texts[1]!), said(at(2, 15), texts[2]!)]);
+      const slug = daySlug(channel.id, 2);
+      const { revision } = await call('get_page', { slug, source_id: id });
+      const text = (await body(2))!.replace(withoutLine ? /^.*\*\*Day:\*\*.*$/m : '', '');
+      await call('put_page', { slug, source_id: id, content: `${text}\n\n${texts[3]}`, expected_revision: revision, request_id: crypto.randomUUID() });
+      expect((await engine.getPage(slug, { sourceId: id }))!.frontmatter.slack_channel_id).toBeUndefined();
+      fake.hiddenBefore = at(2, hour) / 1000;
+      for (const later of [1, 2]) {
+        await sync(later);
+        const now = await body(2);
+        for (const words of texts) expect(now?.split(words)).toHaveLength(2);
       }
     }
   });
