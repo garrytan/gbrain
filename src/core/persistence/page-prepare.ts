@@ -517,7 +517,7 @@ export async function prepareFileTarget(engine: BrainEngine, row: Pick<WriteRequ
     clock?: ClaimPhaseClock;
     /** GST-2468: a label-only maintenance write edits only the label lines of the file it matches (labelEditFile). */
     labelEdit?: LabelEdit;
-    /** A label mark (label-mark.ts): the file that holds the page keeps every byte but its label lines. \`read\` gets its reading before and after, when it fits in one string. */
+    /** A label mark (label-mark.ts): the file that holds the page keeps every byte but its label lines. `read` gets its reading before and after, when it fits in one string. */
     labelMark?: { edit: LabelEdit; read?: (marked: MarkedText) => void };
     /** GST-5715 (Loop 3 #5): true when this publication touches companion pages in addition to row.slug (disables single-page fast-import). */
     multiPageTargets?: boolean;

@@ -11,4 +11,4 @@ Until now it held or refused three kinds of page. It marks them like any other n
 
 The mark goes into the database and the file together, and `gbrain sync`, `sync --full`, a later edit of the file and a brain rebuilt from Git all keep it. The preview and `--expect` work as before. A page whose file says something else than the page is still held, with the command that settles it.
 
-Private pages on the Rust engine are marked by saving them with `visibility: private`; `gbrain repair` isn't there.
+On the Rust engine, save a page with `visibility: private` to mark it; `gbrain repair` isn't there.
