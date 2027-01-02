@@ -169,6 +169,21 @@ describe('a sparse checkout, where git itself overwrites even a file that is not
     expect(run(c.here).status).toBe(0);
     expect(c.head()).toBe(c.tip);
   }, 60_000);
+
+  test('the helper script without gbrain keeps a file in a folder that becomes a file, and text that a Git filter leaves out', () => {
+    for (const filtered of [false, true]) {
+      const c = checkout({ mine: null }), script = join(c.dir, 'brain-commit-push.sh'), mine = filtered ? 'note.md' : 'talks/mine.md', words = 'for everyone\nSECRET: only here\n';
+      git(c.here, 'pull', '-q'); git(c.there, 'pull', '-q');
+      put(c.there, filtered ? '.gitattributes' : 'talks/a.md', filtered ? 'note.md filter=strip\n' : 'a\n'); git(c.there, 'add', '-A'); git(c.there, 'commit', '-qm', 'base'); git(c.there, 'push', '-q'); git(c.here, 'pull', '-q');
+      if (filtered) put(c.there, 'note.md', 'for everyone\n'); else { git(c.there, 'rm', '-rq', 'talks'); put(c.there, 'talks', 'a file now\n'); }
+      git(c.there, 'add', '-A'); git(c.there, 'commit', '-qm', 'incoming'); git(c.there, 'push', '-q');
+      git(c.here, 'config', 'filter.strip.clean', "grep -v '^SECRET:'"); git(c.here, 'config', 'filter.strip.smudge', 'cat');
+      git(c.here, 'sparse-checkout', 'set', '--no-cone', '/*'); put(c.here, mine, words);
+      writeFileSync(script, renderCommitPushHelper()); chmodSync(script, 0o755);
+      const before = c.head(), r = spawnSync('bash', [script, '--pull'], { cwd: c.here, encoding: 'utf8', env: { ...process.env, ...ENV, PATH: '/usr/bin:/bin' } as NodeJS.ProcessEnv });
+      expect({ code: r.status, named: r.stderr.includes(filtered ? '  note.md\n' : '  talks\n'), head: c.head(), text: readFileSync(join(c.here, mine), 'utf8') }).toEqual({ code: 1, named: true, head: before, text: words });
+    }
+  }, 60_000);
 });
 
 test('the pull behind gbrain sync refuses and names the file; the same content goes through', async () => {
@@ -305,6 +320,11 @@ for (const arm of pathologicalArms()) {
           writeFileSync(at, md('incoming plan'));
           expect((await refreshWorktree(f.engine, f.alpha)).status).toBe('completed');
           expect(f.head()).toBe(tip);
+
+          // A file of this machine where the incoming commit has a folder.
+          writeFileSync(join(f.root, 'alpha/talks'), MINE); f.push('alpha/talks/one.md', md('a talk'));
+          const folder = await refreshWorktree(f.engine, f.alpha).then(() => null, e => e as { code: string; message: string });
+          expect({ code: folder?.code, named: folder?.message.includes('alpha/talks'), file: readFileSync(join(f.root, 'alpha/talks'), 'utf8'), head: f.head() }).toEqual({ code: 'refresh_dirty', named: true, file: MINE, head: tip });
         });
       });
     }, 180_000);
