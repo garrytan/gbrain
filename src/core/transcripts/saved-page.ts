@@ -125,9 +125,14 @@ export const USER_MARK = '<REDACTED:user-pattern>';
 /** The marks that an earlier version also put over links and words. */
 export const ORDINARY_MARK = '<REDACTED:voyage>';
 const ORDINARY_MARKS = [ORDINARY_MARK, '<REDACTED:labeled_credential>', '<REDACTED:high_entropy_assignment>'];
+const ADDRESS_PART = `(?:[\\w-]|${ORDINARY_MARKS.join('|')})+`;
 // An address of which an earlier version hid a part: a link's or a password's word in it.
 // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp -- compile-time literal
-const MASKED_IN_PART = new RegExp(`(?<![\\w.%+-])(?:[\\w.%+-]*(?:${ORDINARY_MARKS.join('|')})[\\w.%+-]*@[\\w-]+(?:\\.[\\w-]+)*\\.[A-Za-z]{2,}|[\\w.%+-]+@[\\w.-]*(?:${ORDINARY_MARKS.join('|')})[\\w-]*(?:\\.[\\w-]+)*\\.[A-Za-z]{2,})`, 'g');
+const MASKED_IN_PART = new RegExp(`(?<![\\w.%+-])(?=[^\\s@]*@[^\\s@]*\\.[A-Za-z]{2})(?=[^\\s]*<REDACTED:)(?:[\\w.%+-]|${ORDINARY_MARKS.join('|')})+@${ADDRESS_PART}(?:\\.${ADDRESS_PART})*\\.[A-Za-z]{2,}`, 'g');
+/** A text with the mark of a whole address where a page hides a part of one. */
+export const withNamesHidden = (text: string) => text.replace(MASKED_IN_PART, found => (found.includes('<REDACTED:') ? USER_MARK : found));
+/** Whether a page's text hides an address or a name. */
+export const hidesName = (text: string) => withNamesHidden(text).includes(USER_MARK);
 
 /** A text in pieces: what was masked then has `was`. */
 export function maskedBefore(text: string): Array<{ text: string; was?: string }> {
@@ -169,7 +174,7 @@ export const hasFormerMark = (text: string) => FORMER_MARKS.some(mark => text.in
 export function piecesBefore(text: string, words: ReadonlyMap<string, string> = new Map()): ReturnType<typeof maskedBefore> {
   const said = [...words.keys()].sort((a, b) => b.length - a.length).map(word => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
   // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp -- every word is escaped
-  const hidden = new RegExp([USER_MARK, `(?:${ORDINARY_MARKS.join('|')})+`, LINK_BEFORE, ...said].join('|'), 'g');
+  const hidden = new RegExp(`${USER_MARK}|(?:${[...ORDINARY_MARKS, LINK_BEFORE, ...said].join('|')})+`, 'g');
   return maskedBefore(text).flatMap(piece => {
     if (piece.was) return [piece];
     const out: ReturnType<typeof maskedBefore> = [];
@@ -234,13 +239,29 @@ export function fillWords(marked: string, text: string): Filler[] | null {
   return at === text.length ? fillers : null;
 }
 
+/** `fillWords` for a text known to be the marked one as a whole, whatever stands in the places of its marks. */
+export function fillWhole(marked: string, text: string): Filler[] | null {
+  const pieces = marked.split(MARK_RE);
+  if (pieces.length < 2 || !text.startsWith(pieces[0]!)) return null;
+  let at = pieces[0]!.length;
+  const fillers: Filler[] = [];
+  for (let k = 1; k < pieces.length; k += 2) {
+    const next = pieces[k + 1]!;
+    const to = k + 2 >= pieces.length ? text.length - next.length : markEnd(text, at) || text.indexOf(next, at + 1);
+    if (to <= at || to - at > MAX_SECRET_CHARS || !text.startsWith(next, to)) return null;
+    fillers.push({ rule: pieces[k]!, from: at, to });
+    at = to + next.length;
+  }
+  return fillers;
+}
+
 /** Where the words of one of `messages` end in a turn that shows marks in place of some of them: a mark hides no line break. 0 when it shows none of them. */
 function ownEnd(text: string, messages: readonly string[]): number {
   const lines = text.split('\n');
   return Math.max(0, ...messages.map(message => {
     const one = message.trimEnd();
     const own = lines.slice(0, one.split('\n').length).join('\n').trimEnd();
-    return fillWords(own, one) ? own.length : 0;
+    return fillWords(own, one) || fillWhole(own, one)?.every(f => !/\s/.test(one.slice(f.from, f.to))) ? own.length : 0;
   }));
 }
 

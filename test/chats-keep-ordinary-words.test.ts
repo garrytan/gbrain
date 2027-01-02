@@ -140,7 +140,7 @@ describe('a value after a password label is hidden there only', () => {
     for (const said of ['password: 3847-2910-5827-4910', table('3847-2910-5827-4910')]) expect(redact([said, 'retrying with 3847-2910-5827-4910 now']).join('\n')).not.toContain('3847-2910');
   });
   test('the same for short ones, for digits alone, and with a sign at the end', () => {
-    for (const [said, value] of [['passcode: 73918462', '73918462'], ['password: 4829-1736', '4829-1736'], ['password: "mysecret1234;"', 'mysecret1234;'], [table('xKpqmVrt;'), 'xKpqmVrt;'], ['password: mysecret1234?', 'mysecret1234'], ['credential_password:\nspringfield7', 'springfield7']] as const)
+    for (const [said, value] of [['passcode: 73918462', '73918462'], ['password: 4829-1736', '4829-1736'], ['password: "mysecret1234;"', 'mysecret1234;'], [table('xKpqmVrt;'), 'xKpqmVrt;'], ['password: mysecret1234?', 'mysecret1234'], ['password: xkqp/8492:mvzr', 'xkqp/8492:mvzr'], ['credential_password:\nspringfield7', 'springfield7']] as const)
       for (const text of redact([said, `retrying with ${value} now`], `staging ${value}`)) expect({ said, text, has: text.includes(value) }).toEqual({ said, text, has: false });
   });
   test('a key, a token and a bearer value are still hidden wherever the chat repeats them', () => {
@@ -225,6 +225,31 @@ describe('a page that an earlier version saved with links hidden as keys', () =>
     expect(again([['User', 0, `Account ${mark} signed in.`]], [['User', 0, 'Account alice@pa-house-votes-on-the-new-budget.com signed in.']], { unread: 'place' })).toEqual([`Account ${mark} signed in.`]);
     for (const address of ['alice@pa-house-votes-on-the-new-budget.com', 'pa-house-votes-on-the-new-budget@example.com']) for (const link of [LINKED, 'Thanks.'])
       expect(again([['User', 0, `Write to ${address.replace('pa-house-votes-on-the-new-budget', V)}. ${link.replace(LINKED, MASKED)}`]], [['User', 0, `Write to ${address}. ${link}`]])).toEqual([`Write to ${address}. ${link}`]);
+  });
+  test('a login address of which an earlier version hid a part stays hidden when the chat has lost the message that named it', () => {
+    const lost = `login: alice@${V}.com / ${MARK}`, kept = `Signed in as alice@${V}.com.`;
+    expect(again([['User', 0, lost], ['User', 1, kept]], [['User', 1, 'Signed in as alice@pa-house-votes-on-the-new-budget.com.']]).join('\n')).not.toContain('pa-house-votes');
+  });
+  test('a message that itself says <REDACTED> is not taken for a turn with a hidden address', () => {
+    expect(again([['User', 0, `Note alice@${V}.com`]], [['User', 0, 'Note <REDACTED>']]).sort()).toEqual([`Note alice@${V}.com`, 'Note <REDACTED>'].sort());
+    expect(again([['User', 0, 'Note <REDACTED>']], [['User', 0, 'Note <REDACTED>'], ['User', 1, 'Thanks.']])).toEqual(['Note <REDACTED>', 'Thanks.']);
+  });
+  test('a lost turn with a hidden link stays beside one that has an address in its place', () => {
+    expect(again([['User', 0, `Send to ${V} please.`]], [['User', 0, 'Send to alice-example@example.com please.']]).sort()).toEqual([`Send to ${V} please.`, 'Send to alice-example@example.com please.'].sort());
+  });
+  test('a turn in which the word of a password stood twice in one address or back to back is there once', () => {
+    const said = 'POSTGRES_PASSWORD: postgres';
+    for (const text of ['Mail postgres@postgres.com please.', 'Run postgrespostgres now.', 'Open postgres@db.postgres.example.com now.']) {
+      const got = again([['User', 0, `POSTGRES_PASSWORD: ${MARK}`], ['User', 1, text.replaceAll('postgres', MARK)]], [['User', 0, said], ['User', 1, text]]);
+      expect({ text, turns: got.length }).toEqual({ text, turns: 2 });
+    }
+  });
+  test('a note below a turn stays apart where a hidden word stood in quotes or several times in one name', () => {
+    const turn = { label: 'User', timestamp: at(0) };
+    for (const said of ['echo "postgres and postgres and redis"', 'Run postgres_postgres_postgres now.']) {
+      const was = said.replaceAll('postgres', MARK);
+      expect(withoutAddedText({ edited: true, turns: [{ ...turn, text: `${was}\nMy personal note.` }] }, [{ ...turn, text: said }], {})).toEqual([{ ...turn, text: was }]);
+    }
   });
   test('a long message whose hidden link stands in a later block is there once', () => {
     const filler = Array.from({ length: 900 }, (_, n) => `Line ${n} of the long message about the garden plan.`).join('\n');

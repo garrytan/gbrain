@@ -115,7 +115,7 @@ export function looksGenerated(value: string): boolean {
 export function canBeWords(value: string): boolean {
   const digits = value.replace(/\D/g, '').length;
   const parts = value.split(/[-_./:]/);
-  if (looksGenerated(value) || !/[A-Za-z]/.test(value) || (digits > 0 && /[A-Z]/.test(value))) return false;
+  if (looksGenerated(value) || !/[A-Za-z]/.test(value) || (digits > 0 && /[A-Z/:]/.test(value))) return false;
   return digits <= 8 && !parts.some((part) => /\d[a-z]/.test(part)) && parts.filter((part) => /[a-z]\d/.test(part)).length < 3;
 }
 /** True for a password label that names a key or token as well (`password_reset_token:`). */
