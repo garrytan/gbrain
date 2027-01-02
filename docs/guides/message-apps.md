@@ -121,7 +121,7 @@ own agents only.
 ## Endpoints
 
 All need an admin session; the POSTs also need the CSRF token and an `Idempotency-Key`. For a second number, write
-`whatsapp:<name>` in place of `whatsapp`.
+`whatsapp:<name>` in place of `whatsapp` (any name except `default`).
 
 | Call | What it does |
 |---|---|

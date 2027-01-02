@@ -182,6 +182,8 @@ describe('/admin/api/v1/message-connections', () => {
     await t.call('/whatsapp/pairing', { body: { method: 'phone_code', phone: PHONE } });
     await until('the link', async () => (await t.call('/whatsapp/pairing')).body.status === 'connected');
     expect((await t.call('/whatsapp:Two/pairing', { body: { method: 'qr' } })).status).toBe(404);
+    // The first number's login is kept under that word.
+    expect((await t.call('/whatsapp:default/pairing', { body: { method: 'qr' } })).status).toBe(404);
     const open = (await t.call('/whatsapp:work/pairing', { body: { method: 'qr' } })).body;
     expect(open).toMatchObject({ app: 'whatsapp', connection: 'whatsapp:work' });
     expect((await t.call('')).body.apps.map((app: any) => [app.id, app.state])).toEqual([['whatsapp', 'working'], ['whatsapp:work', 'off']]);

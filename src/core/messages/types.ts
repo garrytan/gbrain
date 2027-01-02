@@ -9,10 +9,10 @@ export const isMessageApp = (value: unknown): value is MessageApp => MESSAGE_APP
 
 /**
  * One linked account: the app, or `<app>:<name>` for another number beside it. Each has its own queue, collector, sign-in
- * and source.
+ * and source. `default` is no name: the first number's login is kept under it.
  */
 export type Connection = string;
-export const isConnection = (value: unknown): value is Connection => typeof value === 'string' && /^(whatsapp|signal|imessage)(:[a-z0-9][a-z0-9-]{0,30})?$/.test(value);
+export const isConnection = (value: unknown): value is Connection => typeof value === 'string' && /^(whatsapp|signal|imessage)(:(?!default$)[a-z0-9][a-z0-9-]{0,30})?$/.test(value);
 export const appOf = (connection: Connection): MessageApp => connection.split(':')[0] as MessageApp;
 
 /** The config key with the name a brain goes by in the files of the chat apps (`brain` in the queue's state): their messages go only into the brain they belong to. */
