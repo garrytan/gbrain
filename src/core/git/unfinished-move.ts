@@ -26,6 +26,7 @@ import { replaceFile } from '../replace-file.ts';
 import { execFileSync } from '../spawn.ts';
 import { git } from './git-run.ts';
 import { absGitPath, assertIndexFree } from './index-restore.ts';
+import { validGitDir } from './skipped-paths.ts';
 
 const NOTE = 'gbrain-unfinished-move.json';
 
@@ -131,19 +132,25 @@ function leftovers(top: string, files: Changed[], inGit: (held: Buffer, file: Ch
   });
 }
 
+/** Where the note of a move is. Every sync asks, so a folder that has its own `.git` is read without starting Git. */
+function noteAt(root: string): string {
+  const own = validGitDir(join(root, '.git'));
+  return own ? join(own, NOTE) : absGitPath(root, NOTE);
+}
+
 function readNote(root: string): Move | null {
   try {
-    const note = JSON.parse(readFileSync(absGitPath(root, NOTE), 'utf8')) as Move;
+    const note = JSON.parse(readFileSync(noteAt(root), 'utf8')) as Move;
     return typeof note.from === 'string' && typeof note.to === 'string' && Array.isArray(note.own) ? note : null;
   } catch { return null; } // silent-read-ok: no note, or a damaged one: nothing is put back
 }
 
 function writeNote(root: string, move: Move): void {
-  const note = absGitPath(root, NOTE), staged = `${note}.${process.pid}`;
+  const note = noteAt(root), staged = `${note}.${process.pid}`;
   try { writeFileSync(staged, JSON.stringify(move), { mode: 0o600, flush: true }); renameSync(staged, note); } catch (error) { rmSync(staged, { force: true }); throw error; }
 }
 
-const dropNote = (root: string) => rmSync(absGitPath(root, NOTE), { force: true });
+const dropNote = (root: string) => rmSync(noteAt(root), { force: true });
 
 /** Put these files back as HEAD has them; those Git could not write (the disk is still full, the filter still fails) are returned. */
 function putBack(top: string, files: Leftover[]): string[] {
@@ -261,10 +268,10 @@ export function assertNoneCutShort(root: string, paths: string[], written: reado
 
 /** When the move that did not finish began, in milliseconds; null without one. */
 export function unfinishedSince(root: string): number | null {
-  return statSync(absGitPath(root, NOTE), { throwIfNoEntry: false })?.mtimeMs ?? null;
+  return statSync(noteAt(root), { throwIfNoEntry: false })?.mtimeMs ?? null;
 }
 
-export const hasUnfinishedMove = (root: string) => existsSync(absGitPath(root, NOTE));
+export const hasUnfinishedMove = (root: string) => existsSync(noteAt(root));
 
 /** Put back what an earlier move left, or refuse: nothing that reads the checkout may take a file that is still cut short or missing for an edit. */
 export function clearUnfinished(root: string, reads: (path: string) => boolean = () => true): void {
