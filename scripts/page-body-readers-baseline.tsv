@@ -917,6 +917,10 @@ src/core/timeline-extract.ts	retractStoredPage	field	STREAM
 src/core/timeline-order.ts	orderTimeline	field	SEGW	pure text core; its only caller (repair/timeline-order.ts) passes inline pages
 src/core/timeline-write-through.ts	writeTimelineEntryThrough	field	SEGW	assertInlineBody before the file or row is touched
 src/core/timeline-write-through.ts	writeTimelineEntryThrough	sql	SEGW	assertInlineBody before the file or row is touched
+src/core/transcripts/known-conversations.ts	PAGE_COLUMNS	sql	LEAD	the first 4,000 characters, for a day or time the page states; a segmented page is found by its name, header, title and ids, and its text is read by pageText
+src/core/transcripts/known-conversations.ts	findConversation	sql	LEAD	looks for the first question in the first 20,000 characters of an inline page; a segmented page without a chat id is found by its title
+src/core/transcripts/known-conversations.ts	pageText	field	STREAM	an inline page whole through inlineRegions; a segmented page line by line through bodyLines
+src/core/transcripts/known-conversations.ts	readKnownConversations	sql	STREAM	chat ids in inline pages; segmented pages have their own query over page_segment_texts beside it
 src/core/transcripts/recover.ts	userlessCodexSessions	sql	STREAM	
 src/core/transcripts/secret-audit.ts	auditTranscriptSecrets	field	STREAM	
 src/core/transcripts/secret-audit.ts	auditTranscriptSecrets	sql	STREAM	

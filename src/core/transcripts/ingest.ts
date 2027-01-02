@@ -81,7 +81,7 @@ import {
 } from './render.ts';
 import { redactAgain } from './known-secrets.ts';
 import { keepAddedText } from './saved-page.ts';
-import { continueConversation, findConversation, hasOlderExports, MAYBE_SAME, OLDER_PAGE_NOT_WRITABLE, readKnownConversations, refusesWrites, type KnownConversation, type KnownConversations, type OwnerDecides, type PageRef } from './known-conversations.ts';
+import { continueConversation, findConversation, hasOlderExports, MAYBE_SAME, OLDER_PAGE_NOT_WRITABLE, opensToOthers, readKnownConversations, refusesWrites, type KnownConversation, type KnownConversations, type OwnerDecides, type PageRef } from './known-conversations.ts';
 import { goneFrom, keepSavedTurns, readSavedTurns } from './saved-turns.ts';
 import { readPageBodyPolicy } from '../page-body/limits.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
@@ -554,6 +554,7 @@ async function keepOlderPage(engine: BrainEngine, opts: TranscriptsIngestOpts, s
     result.sessionsAlreadyThere = (result.sessionsAlreadyThere ?? 0) + 1;
     return false;
   }
+  if (await opensToOthers(engine, opts.sourceId ?? 'default', older)) return undecided(OLDER_PAGE_NOT_WRITABLE);
   outcome.parts = 1;
   if (!opts.dryRun) {
     try {

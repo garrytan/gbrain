@@ -14,6 +14,7 @@ import type { BrainEngine } from '../engine.ts';
 import { OperationError, type OperationContext } from '../ops/contract.ts';
 import { backgroundContext } from '../persistence/background-context.ts';
 import { admitPageAppend, APPEND_TEXT_MAX_BYTES } from '../persistence/page-append.ts';
+import { sourceIsOwnerOnly } from '../access/owner-only.ts';
 import { bodyLines } from '../page-body/segment-lines.ts';
 import { inlineRegions } from '../page-body/tail-digest.ts';
 import { heldMessages, holdsBeginning, pageWords, type ComparableMessage } from './same-conversation.ts';
@@ -29,7 +30,7 @@ export const OLDER_PAGE_NOT_WRITABLE = 'older_page_not_writable';
 export type OwnerDecides = typeof MAYBE_SAME | typeof OLDER_PAGE_NOT_WRITABLE;
 export const ownerDecides = (code: string | undefined): code is OwnerDecides => code === MAYBE_SAME || code === OLDER_PAGE_NOT_WRITABLE;
 
-/** The source of the older page takes no writes from gbrain: its files have no owner here, or it mirrors another brain. */
+/** The older page takes no writes from gbrain: its source's files have no owner here, or it mirrors another brain. */
 export const refusesWrites = (error: unknown): boolean => error instanceof OperationError && (error.detail === 'unbound_source' || error.detail === 'read_only_mirror');
 
 const ID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
@@ -39,7 +40,7 @@ const SCAN_PAGES = 5_000;
 const LIVE_PAGE = `p.deleted_at IS NULL AND p.page_kind = 'markdown' AND NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND s.archived)`;
 
 export interface PageRef { slug: string; source_id: string }
-interface FoundPage extends PageRef { id: number; title: string; head: string; updatedAt: string; revision: string; segmented: boolean; own: string | null }
+interface FoundPage extends PageRef { id: number; title: string; head: string; updatedAt: string; revision: string; segmented: boolean; private: boolean; own: string | null }
 
 /** Every chat id the brain's pages carry. Built once for a run. */
 export interface KnownConversations { named: Map<string, number[]>; linked: Map<string, number[]>; /** Chat ids per page. */ ids: Map<number, Set<string>> }
@@ -76,6 +77,7 @@ export async function readKnownConversations(engine: BrainEngine, since?: string
 
 const PAGE_COLUMNS = `p.id, p.slug, p.source_id, COALESCE(p.title, '') AS title, p.updated_at, p.knowledge_revision::text AS revision, p.body_storage = 'segmented' AS segmented,
   COALESCE(p.frontmatter::text, '') || ' ' || left(COALESCE(p.compiled_truth, ''), 4000) AS head,
+  COALESCE(p.frontmatter->>'visibility' = 'private', false) AS private,
   CASE WHEN p.frontmatter ? 'transcript_import' THEN p.frontmatter->>'id' END AS own`;
 
 async function pagesWhere(engine: BrainEngine, where: string, params: unknown[]): Promise<FoundPage[]> {
@@ -144,7 +146,7 @@ async function pageText(engine: BrainEngine, page: FoundPage): Promise<string> {
 
 export type KnownConversation =
   | { state: 'same'; page: PageRef }
-  | { state: 'continued'; page: PageRef; revision: string; from: number }
+  | { state: 'continued'; page: PageRef; private: boolean; revision: string; from: number }
   | { state: typeof MAYBE_SAME; page: PageRef };
 
 interface Compared { held: boolean[]; page: FoundPage | null }
@@ -188,7 +190,7 @@ export async function findConversation(engine: BrainEngine, known: KnownConversa
     const ref = (p: PageRef) => ({ slug: p.slug, source_id: p.source_id });
     if (!sure || !page) return { state: MAYBE_SAME, page: ref(page ?? fallback) };
     const from = held.lastIndexOf(true) + 1;
-    return from < messages.length ? { state: 'continued', page: ref(page), revision: page.revision, from } : { state: 'same', page: ref(page) };
+    return from < messages.length ? { state: 'continued', page: ref(page), private: page.private, revision: page.revision, from } : { state: 'same', page: ref(page) };
   };
 
   const id = uuidOf(session.meta.sessionId);
@@ -216,6 +218,10 @@ export async function findConversation(engine: BrainEngine, known: KnownConversa
   }
   return maybe;
 }
+
+/** The chat is imported into a source only the owner reads, and others can read the older page: its new messages don't belong there. */
+export const opensToOthers = async (engine: BrainEngine, sourceId: string, older: Extract<KnownConversation, { state: 'continued' }>): Promise<boolean> =>
+  !older.private && await sourceIsOwnerOnly(engine, sourceId) && !await sourceIsOwnerOnly(engine, older.page.source_id);
 
 /**
  * Appends the chat's messages from `from` on to its old page. `requestFor` gives one write one id across runs, so a run

@@ -189,6 +189,24 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     expect((await pages(mark(c))).map(p => p.body.split('two cherry tomatoes').length)).toEqual([2]);
   }));
 
+  test('that others can read gets no new messages from a source only its owner reads', () => inHome(async () => {
+    await fresh();
+    await engine.executeRaw(`UPDATE sources SET config = COALESCE(config, '{}'::jsonb) || '{"owner_only": true}'::jsonb WHERE id=$1`, [SOURCE]);
+    try {
+      const open = chat(), closed = chat(), state = newFixtureState([open, closed]);
+      await oldPage(open);
+      await oldPage(closed, { conversation_id: closed.id, visibility: 'private' });
+      const before = await pages(mark(open));
+      for (const c of [open, closed]) goOn(c);
+      expect(await sync(state)).toMatchObject({ undecided: 1, continued: 1, unresolved: 0 });
+      expect(await pages(mark(open))).toEqual(before);
+      const [page, ...rest] = await pages(mark(closed));
+      expect(rest).toEqual([]);
+      expect(page!.frontmatter.visibility).toBe('private');
+      expect(page!.body).toContain('two cherry tomatoes');
+    } finally { await engine.executeRaw(`UPDATE sources SET config = config - 'owner_only' WHERE id=$1`, [SOURCE]); }
+  }));
+
   test('that gbrain saved itself in another source goes on there, and that source can still sync it', () => inHome(async () => {
     await fresh();
     const c = chat(), state = newFixtureState([c]);

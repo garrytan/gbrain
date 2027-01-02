@@ -103,7 +103,7 @@ stays on one page. Nothing here asks a model.
 | a page that holds all of it | Nothing is written. If the page states when the conversation last changed, it is not even fetched. |
 | a page that holds it up to some message | The messages after that are added at the end of that page. Its own notes, links, facts and marks stay, and `gbrain revert <slug> <version>` takes the addition back. |
 | a page that only looks like it | Nothing is saved, and the conversation is listed for you to decide. |
-| a page it can't write to (files without an owner here, or a mirror of another brain) | The same: listed for you to decide. |
+| a page it can't write to (files without an owner here, a mirror of another brain, or a page others can read while you import into a source only you read) | The same: listed for you to decide. |
 
 A page is the same conversation when it carries the provider's conversation ID
 (in its name, its header, or as a link or labelled ID in its text) and holds the
