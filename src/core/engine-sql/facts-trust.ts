@@ -13,6 +13,7 @@ import { PAGE_EXTRACTION_SOURCE_LIST, contextHeadSql } from '../facts/gone-page-
 import { factsFtsDocument, factsFtsDocumentOnce, getFtsLanguage, headStemsSql } from '../fts-language.ts';
 import { privateFactFilterForCaller, privateFactFilterForReader, privateProvenanceFilterUnderPolicy, remoteProvenanceFloorSql, remoteReadFloorSql, withoutCallerAccess } from '../search/private-visibility.ts';
 import { factOriginAllowedInSourceSql, factVisibilitySql, grantedPrivateFactSql, memberWithdrawalReadableSql, onOwnedMemoryPageSql, replacementTargetPrivacySql, withdrawalCoversFactSql, withdrawalReachedFactSql } from '../access/member-facts.ts';
+import { withdrawalCoversClaimSql } from '../facts/withdrawal-schema.ts';
 import { retiredPageSql } from '../entities/resolve.ts';
 import { MARK_NEEDS_REDERIVE_SQL } from '../facts/derivation-inputs.ts';
 import { eligibleFactEmbedding, OVERSIZED_SCAN_CAP, staleFactEmbedding } from '../facts/embedding-identity.ts';
@@ -795,13 +796,13 @@ const CLAIM_BACKING_FROM = `), false) AS hidden
         AND `;
 const CLAIM_BACKING_WHERE = `
       WHERE f.source_id=$1 AND f.visibility=$2 AND f.expired_at IS NOT NULL
-        AND gbrain_fact_fingerprint(f.fact)=gbrain_fact_fingerprint($3) AND (w.subject='*' OR w.subject=$4::text OR w.subject=$5::text)`;
+        AND gbrain_fact_fingerprint(f.fact)=gbrain_fact_fingerprint($3) AND ${withdrawalCoversClaimSql('w.subject', '$4::text', '$1', '$5::text')}`;
 const CLAIM_LEDGER_HEAD = `SELECT w.subject,w.visibility,w.withdrawn_at::text AS withdrawn_at
     FROM fact_withdrawals w LEFT JOIN facts f ON f.source_id=w.source_id AND f.visibility=w.visibility AND f.expired_at IS NOT NULL
       AND w.fact_hash IN (gbrain_fact_fingerprint(f.fact),gbrain_fact_fingerprint_v1(f.fact)) AND `;
 const CLAIM_LEDGER_HAVING = `
     WHERE w.source_id=$1 AND w.visibility=$2 AND w.fact_hash IN (gbrain_fact_fingerprint($3),gbrain_fact_fingerprint_v1($3))
-      AND (w.subject='*' OR w.subject=$4::text OR w.subject=$6::text)
+      AND ${withdrawalCoversClaimSql('w.subject', '$4::text', '$1', '$6::text')}
     GROUP BY w.subject,w.visibility,w.withdrawn_at
     HAVING $5::boolean=false OR COALESCE(bool_or(`;
 const CLAIM_LEDGER_TAIL = `), false) OR NOT COALESCE(bool_or(f.id IS NOT NULL), false)

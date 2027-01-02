@@ -1,4 +1,4 @@
-import { MOVE_WITHDRAWAL_SUBJECT_SQL } from '../facts/withdrawal-schema.ts';
+import { MOVE_WITHDRAWAL_SUBJECT_SQL, unbackedNameSql, withdrawalCoversClaimSql } from '../facts/withdrawal-schema.ts';
 /**
  * Trust: the fact withdrawal ledger (`fact_withdrawals`, facts/withdrawal-schema.ts). Each function runs the statement
  * its caller ran through `executeRaw`, with the same text and parameters, on the engine's own raw path; only its home
@@ -25,10 +25,10 @@ import { MOVE_WITHDRAWAL_SUBJECT_SQL } from '../facts/withdrawal-schema.ts';
 import type { SqlExecutor } from './executor.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
 
-/** Whether a purge tombstone of the source at `visibility` names the fingerprint of `claim` for subject '*' or `entitySlug`. */
+/** Whether a purge tombstone of the source at `visibility` names the fingerprint of `claim` for subject '*' or `entitySlug`, or for any subject when `entitySlug` is a name without a page. */
 export async function isFactPurged(exec: LegacyUnscopedRead, sourceId: string, visibility: string, claim: string, entitySlug: string | null): Promise<boolean> {
   const rows = await exec.executeRaw(`SELECT 1 FROM fact_purges WHERE source_id=$1 AND visibility=$2 AND fact_hash=gbrain_fact_fingerprint($3)
-    AND (subject = '*' OR subject = $4::text) LIMIT 1`, [sourceId, visibility, claim, entitySlug]);
+    AND (subject = '*' OR subject = $4::text OR ${unbackedNameSql('$4::text', '$1')}) LIMIT 1`, [sourceId, visibility, claim, entitySlug]);
   return rows.length > 0;
 }
 
@@ -69,9 +69,9 @@ export async function hasCoveringFactWithdrawal(exec: LegacyUnscopedRead, source
 export async function isFactWithdrawn(exec: LegacyUnscopedRead, sourceId: string, visibility: string | null, claim: string, entitySlug: string | null, memberPage: string | null): Promise<boolean> {
   const rows = await exec.executeRaw(`SELECT 1 FROM fact_withdrawals
     WHERE source_id=$1 AND ($2::text IS NULL OR visibility=$2) AND fact_hash IN (gbrain_fact_fingerprint($3),gbrain_fact_fingerprint_v1($3))
-      AND (subject = '*' OR subject = $4::text OR subject = $5::text)
+      AND ${withdrawalCoversClaimSql('subject', '$4::text', '$1', '$5::text')}
     UNION ALL SELECT 1 FROM fact_purges WHERE source_id=$1 AND ($2::text IS NULL OR visibility=$2) AND fact_hash IN (gbrain_fact_fingerprint($3))
-      AND (subject = '*' OR subject = $4::text) LIMIT 1`, [sourceId, visibility, claim, entitySlug, memberPage]);
+      AND (subject = '*' OR subject = $4::text OR ${unbackedNameSql('$4::text', '$1')}) LIMIT 1`, [sourceId, visibility, claim, entitySlug, memberPage]);
   return rows.length > 0;
 }
 

@@ -63,8 +63,13 @@ export const FACT_FINGERPRINT_FUNCTION_STATEMENTS = [
  * re-key never brings a forgotten claim back. Spelled here so the guards import no module outside the schema inputs.
  */
 export function unbackedEntitySql(r: string, source = `${r}.source_id`): string {
-  return `COALESCE(strpos(${r}.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
-    WHERE unbacked_page.source_id = ${source} AND unbacked_page.slug = ${r}.entity_slug AND unbacked_page.deleted_at IS NULL), false)`;
+  return unbackedNameSql(`${r}.entity_slug`, source);
+}
+
+/** unbackedEntitySql for an entity that is no column, such as the one a fact is about to be saved with. */
+export function unbackedNameSql(name: string, source: string): string {
+  return `COALESCE(strpos(${name}, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
+    WHERE unbacked_page.source_id = ${source} AND unbacked_page.slug = ${name} AND unbacked_page.deleted_at IS NULL), false)`;
 }
 
 /**
@@ -103,6 +108,14 @@ export function withdrawalReachedRowSql(w: string, f: string, unbacked = unbacke
 export function withdrawalCoversRowSql(w: string, f: string, unbacked = unbackedEntitySql(f)): string {
   return `(CASE WHEN starts_with(COALESCE(${f}.source_markdown_slug, ''), 'memory/members/') THEN ${w}.subject = ${f}.source_markdown_slug
     ELSE ${withdrawalReachedRowSql(w, f, unbacked)} END)`;
+}
+
+/**
+ * withdrawalCoversRowSql for a claim that isn't saved yet: whether a withdrawal under `subject` covers it for entity `entity` in source `source`, on owned
+ * memory page `page` (NULL anywhere else). A writer asks this first, so what the insert guard would save as withdrawn is refused instead.
+ */
+export function withdrawalCoversClaimSql(subject: string, entity: string, source: string, page: string): string {
+  return `(${subject} = '*' OR ${subject} = ${entity} OR ${subject} = ${page} OR (NOT starts_with(COALESCE(${page}, ''), 'memory/members/') AND ${unbackedNameSql(entity, source)} AND NOT ${ownedMemorySubjectSql(subject)}))`;
 }
 
 /**

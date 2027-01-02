@@ -214,6 +214,17 @@ for (const backend of testBackends()) describe(backend, () => {
     expect(await b.shown()).toEqual([]);
   });
 
+  scenario('the same words about somebody without a page are refused after the fact is forgotten, never saved as gone', async b => {
+    const { own } = await repeated(b);
+    await b.forget(own);
+    const before = await b.facts();
+    for (const [params, ctx] of [[{ entity: 'Bob Example', visibility: 'world' }, b.ctx], [{ entity: 'Bob Example', visibility: 'private' }, b.ctx], [{ entity: 'Bob Example', content_origin: 'user_said' }, b.guest]] as const)
+      await expect(b.told(params, ctx)).rejects.toThrow('fact_withdrawn');
+    expect(await b.facts()).toEqual(before);
+    expect((await b.op('remember', { entity: 'Bob Example', fact: 'Bob Example likes tea', kind: 'preference', provenance: 'chat', visibility: 'world' })).status).toBe('inserted');
+    expect((await b.op('recall', { entity: 'bob-example' })).facts).toHaveLength(1);
+  });
+
   scenario('a private fact that nobody repeated is taken back alone', async b => {
     await b.forget((await b.live())[0]!.id);
     expect(await b.withdrawn()).toEqual(['private']);
