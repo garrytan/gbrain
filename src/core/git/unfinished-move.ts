@@ -15,19 +15,19 @@
  * once instead of finding nothing to commit.
  */
 import { existsSync, lstatSync, readFileSync, readlinkSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative, sep } from 'node:path';
 import { gitChildEnv } from '../git-env.ts';
 import { GIT_ENV } from '../git-transport.ts';
 import { noLazyFetchEnv } from '../hardened-git.ts';
 import { opError } from '../ops/contract.ts';
 import { sha256 } from '../persistence/digest.ts';
 import { hashFile } from '../persistence/large-file.ts';
-import { swapFile } from '../replace-file.ts';
+import { checkoutOf, placeOf, swapFile } from '../replace-file.ts';
 import { execFileSync } from '../spawn.ts';
 import { git } from './git-run.ts';
 import { absGitPath, assertIndexFree } from './index-restore.ts';
 import { validGitDir } from './skipped-paths.ts';
-import { forgetWritten, rememberWritten, UNFINISHED_NOTE, writtenSinceStop } from './written-since-stop.ts';
+import { forgetWritten, isUpdateUnfinished, rememberWritten, UNFINISHED_NOTE, writtenSinceStop } from './written-since-stop.ts';
 
 /**
  * A move from commit `from` to `to`; `own`: incoming files that already differed from `from` when it started; `gone`: those
@@ -277,6 +277,19 @@ export function keepWritten(root: string, paths: string[]): void {
   if (!hasUnfinishedMove(root)) return;
   const top = topOf(root);
   for (const path of paths) rememberWritten(dirname(noteAt(root)), path, () => statHere(top, path) ? hashHere(top, path) : null);
+}
+
+/** Before gbrain adds something to the note at `file`: while an unfinished update could still be put back, refuse one that it may have left missing or cut short. */
+export function assertWholeNote(file: string): void {
+  const at = checkoutOf(file), move = at && isUpdateUnfinished(at.git) ? readNote(at.top) : null;
+  if (!at || !move) return;
+  const path = relative(placeOf(at.top), placeOf(file)).split(sep).join('/');
+  if (move.waiting ? !move.waiting.includes(path) : move.own.includes(path)) return;
+  const moved = git(at.top, ['diff-tree', '-r', '-z', '--name-only', '--no-renames', move.from, move.to]);
+  if (moved.code === 0 && !lines(moved.stdout).includes(path) || !isOpen(at.top, move, head(at.top))) return;
+  const read = statHere(at.top, path), held = read && bytesHere(at.top, path, read);
+  if (held && (writtenSinceStop(at.git).get(path) === sha256(held) || [move.from, move.to].some(commit => [...versions(at.top, commit, path)].some(whole => whole.equals(held))))) return;
+  throw stopped(`An earlier update of ${at.top} stopped part-way, and gbrain can't say whether ${path} is whole here. Nothing was changed.`, `Run git status in ${at.top}, fix what it complains about, then run the same command again.`);
 }
 
 export const hasUnfinishedMove = (root: string) => existsSync(noteAt(root));

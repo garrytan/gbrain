@@ -21,6 +21,8 @@ import { performSync } from '../src/commands/sync.ts';
 import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import { writeDerivedPageThrough } from '../src/core/cycle/derived-write-through.ts';
 import { deletePageThrough, writePageThrough } from '../src/core/write-through.ts';
+import { runLintCore } from '../src/commands/lint.ts';
+import { appendTakesToPageMdFirst } from '../src/core/takes-write.ts';
 import { writePageFile } from '../src/core/replace-file.ts';
 import { addTakeToPage } from '../src/core/takes-write.ts';
 import { writeTimelineEntryThrough } from '../src/core/timeline-write-through.ts';
@@ -987,6 +989,36 @@ for (const databaseUrl of engines.length > 1 ? [undefined, url] : [undefined]) {
         commitPathsLocked(reader, ['pond.md'], 'from gbrain', { lockWaitMs: 1000 });
         expect(git(reader, 'show', '--format=', '--name-only', 'HEAD').trim()).toBe('pond.md');
         expect(read(`${slug}.md`)).toBe(mine);
+      });
+    } finally { await disposePersistenceConsumer(engine); await close(); }
+  }, 120_000);
+}
+
+const edits: Record<string, (engine: BrainEngine, source: string, slug: string) => Promise<unknown>> = {
+  'a take': (engine, source, slug) => appendTakesToPageMdFirst({ engine, slug, brainDir: null, sourceId: source }, [{ claim: 'It stays.', kind: 'take', holder: 'world', weight: 0.7 }]),
+  'a timeline entry': (engine, source, slug) => writeTimelineEntryThrough(engine, slug, source, { date: '2026-12-01', source: 'test', summary: 'It stayed.', detail: '' }),
+  'lint --fix': (_engine, _source, slug) => runLintCore({ target: at(`${slug}.md`), fix: true }),
+};
+for (const databaseUrl of engines.length > 1 ? [undefined, url] : [undefined]) for (const [name, edit] of Object.entries(edits)) {
+  test(`${databaseUrl ? 'Postgres' : 'PGLite'}: ${name} waits until the note that a stopped update wrote is whole`, async () => {
+    const { engine, close } = await isolatedSharedSkillsEngine(databaseUrl);
+    try {
+      await allowed(async () => {
+        const source = 'whole-14140';
+        filterGone(); hardened();
+        const cut = incoming['long.md']!.slice(0, 5_000), last = files['long.md']!.slice(-60);
+        put(reader, 'long.md', cut); put(reader, 'aside.md', '# Aside\n\nA note of its own.\n');
+        await engine.executeRaw(`INSERT INTO sources (id, name, local_path) VALUES ($1, $1, $2)`, [source, reader]);
+        for (const slug of ['long', 'aside']) await engine.putPage(slug, { type: 'note', title: slug, compiled_truth: 'A note.', timeline: '', frontmatter: {} }, { sourceId: source });
+        const said = await edit(engine, source, 'long').then(JSON.stringify, error => (error as Error).message);
+        expect(said).toContain(name === 'a timeline entry' ? '"handled":false' : 'stopped part-way');
+        expect([read('long.md'), readPendingWriteThrough(reader)]).toEqual([cut, []]);
+        if (name !== 'lint --fix') { await edit(engine, source, 'aside'); expect(read('aside.md')).toMatch(/It stay/); }
+        store('cat');
+        await edit(engine, source, 'long');
+        expect(read('long.md')).toContain(last);
+        commitAndPush({ repo: reader, cwd: reader, pending: true, message: 'what waited' });
+        expect(onRemote('long.md')).toContain(last);
       });
     } finally { await disposePersistenceConsumer(engine); await close(); }
   }, 120_000);

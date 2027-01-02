@@ -1,3 +1,4 @@
+import { assertWholeNote } from './git/unfinished-move.ts';
 import { replaceFile } from './replace-file.ts';
 import { sha256 } from './persistence/digest.ts';
 import { bodyWriteChunkVersion } from './search/safe-chunks.ts';
@@ -353,6 +354,7 @@ export async function writeTimelineEntryThrough(
         // point for file-only edits (facts fences, hand edits) the pages row
         // doesn't carry — never regenerate the whole file from the DB row.
         // Missing file → DB-only fallback rather than fabricating one.
+        assertWholeNote(filePath);
         if (!existsSync(filePath)) {
           return { handled: false, skipped: 'file_missing' };
         }
