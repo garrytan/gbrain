@@ -108,6 +108,40 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
   }
   const fresh = async () => { for (const p of ['chatgpt', 'claude']) for (const k of ['synced', 'failed', 'watermark_iso']) await engine.unsetConfig(`connectors.${p}.source.${SOURCE}.${k}`); };
 
+  test('new messages never go onto a page that holds other chats too', () => inHome(async () => {
+    await fresh();
+    const rome = chat('Flight to Rome'), oslo = chat('Flight to Oslo'), state = newFixtureState([rome, oslo]);
+    const slug = await oldPage(rome, {}, { slug: `chats/day-${mark(rome)}`, title: 'Chats of a day', body: [rome, oslo].map(c => `## ${c.title}\n\n[Open](${link(c)})\n\n${oldText(c)}`).join('\n\n') });
+    expect(await sync(state)).toMatchObject({ alreadyThere: 2, undecided: 0 });
+    const before = await pages(mark(rome));
+    goOn(rome);
+    expect(await sync(state)).toMatchObject({ continued: 0, undecided: 1 });
+    expect((await readFailedLedger(engine, 'chatgpt', SOURCE))[rome.id]).toMatchObject({ code: 'older_page_not_writable', page: { slug } });
+    expect(await pages(mark(rome))).toEqual(before);
+    await sync(state, { asNew: [rome.id] });
+    expect((await pages(`tomatoes fit the second bed, ${mark(rome)}`)).map(p => p.source_id)).toEqual([SOURCE]);
+  }));
+
+  test('a link to another chat inside the chat itself changes nothing', () => inHome(async () => {
+    await fresh();
+    const c = chat(), state = newFixtureState([c]);
+    c.turns[0]!.text += ` I asked before in ${link(chat())}.`;
+    const slug = await oldPage(c, {}, { body: `[Open in ChatGPT](${link(c)})\n\n${oldText(c)}` });
+    goOn(c);
+    expect(await sync(state)).toMatchObject({ continued: 1, undecided: 0 });
+    expect((await pages(`tomatoes fit the second bed, ${mark(c)}`)).map(p => p.slug)).toEqual([slug]);
+  }));
+
+  test('a chat with a U+0000 in its title and text is recognised like any other', () => inHome(async () => {
+    await fresh();
+    const c = chat(), other = chat(), nul = String.fromCharCode(0), dirty = (x: FixtureConversation) => ({ ...x, title: x.title.replace('plan', `pl${nul}an`), turns: x.turns.map(t => ({ ...t, text: t.text.replace('garden', `gar${nul}den`) })) });
+    await oldPage(c, {});
+    const state = newFixtureState([dirty(c), dirty(other)]);
+    expect((await sync(state, { dryRun: true })).preview).toMatchObject({ new: 1, unsure: 1 });
+    expect(await sync(state)).toMatchObject({ alreadyThere: 1, unresolved: 0, undecided: 0, fetchErrors: 0 });
+    expect([(await pages(mark(c))).length, (await pages(mark(other))).length]).toEqual([1, 1]);
+  }));
+
   for (const [where, head, opts] of [
     ['in its header', (c: FixtureConversation) => ({ conversation_id: c.id }), () => ({})],
     ['as a link in its text', () => ({}), (c: FixtureConversation) => ({ body: `[Open in ChatGPT](${link(c)})\n\n${oldText(c)}` })],

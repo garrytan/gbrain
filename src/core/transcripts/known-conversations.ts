@@ -10,6 +10,7 @@
  *   ordinary page write, so the rest of the page stays and `gbrain revert` takes it back.
  * - Only some of it agrees: nothing is written and the chat is reported, for its owner to decide.
  */
+import { stripNul } from '../batch-rows.ts';
 import type { BrainEngine } from '../engine.ts';
 import { OperationError, type OperationContext } from '../ops/contract.ts';
 import { backgroundContext } from '../persistence/background-context.ts';
@@ -52,19 +53,19 @@ export interface PageRef { slug: string; source_id: string }
 interface FoundPage extends PageRef { id: number; title: string; head: string; updatedAt: string; revision: string; segmented: boolean; bytes: number; private: boolean; own: string | null }
 
 /** Every chat id the brain's pages carry. Built once for a run. */
-export interface KnownConversations { named: Map<string, number[]>; linked: Map<string, number[]>; /** Chat ids per page. */ ids: Map<number, Set<string>> }
+export interface KnownConversations { named: Map<string, number[]>; linked: Map<string, number[]>; /** Chat ids per page. */ ids: Map<number, Set<string>>; /** Those its text links to. */ inText: Map<number, Set<string>> }
 
 const uuidOf = (id: string): string | null => new RegExp(ID, 'i').exec(id)?.[0].toLowerCase() ?? null;
 
 /** `since`: a page that only links to a chat was written after the chat began, so older pages need no reading. */
 export async function readKnownConversations(engine: BrainEngine, since?: string): Promise<KnownConversations> {
-  const known: KnownConversations = { named: new Map(), linked: new Map(), ids: new Map() };
+  const known: KnownConversations = { named: new Map(), linked: new Map(), ids: new Map(), inText: new Map() };
   const add = (to: Map<string, number[]>, rows: ReadonlyArray<{ id: number; cid: string }>) => {
     for (const row of rows) {
       const id = Number(row.id), held = to.get(row.cid);
       if (!held) to.set(row.cid, [id]);
       else if (!held.includes(id)) held.push(id);
-      known.ids.set(id, (known.ids.get(id) ?? new Set()).add(row.cid));
+      for (const per of to === known.linked ? [known.ids, known.inText] : [known.ids]) per.set(id, (per.get(id) ?? new Set()).add(row.cid));
     }
   };
   const [range] = await engine.executeRaw<{ low: number | null; high: number | null }>('SELECT min(id) AS low, max(id) AS high FROM pages');
@@ -107,7 +108,9 @@ const day = (iso: string, shift = 0) => new Date(Date.parse(iso) + shift * 86_40
 const validTime = (iso: string | undefined): iso is string => !!iso && Number.isFinite(Date.parse(iso));
 /** The page's name or header gives the day the chat began; `near` allows the day of another time zone. */
 const statesDay = (page: FoundPage, start: string, near = false) => (near ? [-1, 0, 1] : [0]).some(shift => `${page.slug} ${page.head}`.includes(day(start, shift)));
-const sameTitle = (page: FoundPage, title: string | undefined) => !!title?.trim() && page.title.trim().toLowerCase() === title.trim().toLowerCase();
+/** As a saved page has it: without the U+0000 that Postgres doesn't take. */
+const titleKey = (title: string | undefined) => stripNul(title ?? '').trim().toLowerCase();
+const sameTitle = (page: FoundPage, title: string | undefined) => !!titleKey(title) && titleKey(page.title) === titleKey(title);
 
 export type PreviewState = 'new' | 'already_there' | 'continued' | 'unsure';
 export interface PreviewedConversation { state: PreviewState; page?: PageRef }
@@ -117,7 +120,7 @@ export interface ListedConversation { id: string; title?: string; updatedAt: str
 export async function previewConversations(engine: BrainEngine, known: KnownConversations, harness: TranscriptFormat, sourceId: string, listed: readonly ListedConversation[]): Promise<Map<string, PreviewedConversation>> {
   const hits = new Map(listed.map(c => { const id = uuidOf(c.id); return [c.id, { named: id ? known.named.get(id) ?? [] : [], linked: id ? known.linked.get(id) ?? [] : [] }]; }));
   const pages = new Map((await pagesById(engine, [...hits.values()].flatMap(h => [...h.named, ...h.linked]))).map(p => [p.id, p]));
-  const titles = [...new Set(listed.map(c => c.title?.trim().toLowerCase()).filter((t): t is string => !!t))];
+  const titles = [...new Set(listed.map(c => titleKey(c.title)).filter(Boolean))];
   const titled = titles.length ? await pagesWhere(engine, 'lower(btrim(p.title)) = ANY($1::text[])', [titles]) : [];
   return new Map(listed.map((c): [string, PreviewedConversation] => {
     const hit = hits.get(c.id)!, at = (ids: number[]) => ids.flatMap(id => pages.get(id) ?? []);
@@ -139,6 +142,11 @@ function carriesOther(known: KnownConversations, page: FoundPage, id: string): b
   return !!ids?.size && !ids.has(uuidOf(id) ?? '');
 }
 
+/** The page's text links to another chat than this one, and this one doesn't mention it: the page may hold several, and its end may belong to another. */
+function holdsOthers(known: KnownConversations, page: FoundPage, id: string | null, messages: readonly ComparableMessage[]): boolean {
+  return [...known.inText.get(page.id) ?? []].some(other => other !== id && !messages.some(m => m.texts.some(text => text.toLowerCase().includes(other))));
+}
+
 async function pageText(engine: BrainEngine, page: FoundPage): Promise<string> {
   if (!page.segmented) { const { truth, timeline } = await inlineRegions(engine, page.id); return `${truth}\n${timeline}`; }
   const parts: string[] = [];
@@ -149,7 +157,7 @@ async function pageText(engine: BrainEngine, page: FoundPage): Promise<string> {
 /** `unmatched`: messages before the page's last one that it lacks, or has in other words. Nothing is added there. */
 export type KnownConversation =
   | { state: 'same'; page: PageRef; unmatched: number }
-  | { state: 'continued'; page: PageRef; unmatched: number; private: boolean; revision: string; from: number }
+  | { state: 'continued'; page: PageRef; unmatched: number; private: boolean; revision: string; from: number; /** Other chats may be on the page too. */ others: boolean }
   | { state: typeof MAYBE_SAME; page: PageRef };
 
 interface Compared { held: boolean[]; page: FoundPage | null }
@@ -199,14 +207,14 @@ export async function findConversation(engine: BrainEngine, known: KnownConversa
   const sent = session.messages, saved = redacted.session.messages;
   const messages: ComparableMessage[] = saved.map((m, i) => ({ role: m.role, texts: saved.length === sent.length ? [m.text, sent[i]!.text] : [m.text] }));
   if (!messages.length) return null;
+  const id = uuidOf(session.meta.sessionId);
   const answer = ({ held, page }: Compared, sure: boolean, fallback: PageRef): KnownConversation => {
     const ref = (p: PageRef) => ({ slug: p.slug, source_id: p.source_id });
     if (!sure || !page) return { state: MAYBE_SAME, page: ref(page ?? fallback) };
     const from = held.lastIndexOf(true) + 1, found = { page: ref(page), unmatched: held.slice(0, from).filter(h => !h).length };
-    return from < messages.length ? { state: 'continued', ...found, private: page.private, revision: page.revision, from } : { state: 'same', ...found };
+    return from < messages.length ? { state: 'continued', ...found, private: page.private, revision: page.revision, from, others: holdsOthers(known, page, id, messages) } : { state: 'same', ...found };
   };
 
-  const id = uuidOf(session.meta.sessionId);
   const near = (pages: FoundPage[]) => pages.sort((a, b) => Number(b.source_id === sourceId) - Number(a.source_id === sourceId));
   const named = near(await pagesById(engine, id ? known.named.get(id) ?? [] : []));
   if (named.length) {
@@ -220,9 +228,9 @@ export async function findConversation(engine: BrainEngine, known: KnownConversa
 
   const start = session.meta.startedAt || sent.find(m => m.timestamp)?.timestamp;
   if (!validTime(start)) return null;
-  const title = session.meta.title, question = snippet(sent.find(m => m.role === 'user')?.text ?? '');
+  const title = session.meta.title, question = snippet(stripNul(sent.find(m => m.role === 'user')?.text ?? ''));
   const alike = near(await pagesWhere(engine, `(lower(btrim(p.title)) = lower(btrim($1)) OR (strpos(p.slug, $2) > 0 AND char_length($3) >= 20 AND strpos(lower(left(p.compiled_truth, 20000)), lower($3)) > 0))
-    AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'transcript_import')`, [title?.trim() || ' ', day(start), question]));
+    AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'transcript_import')`, [stripNul(title ?? '').trim() || ' ', day(start), question]));
   let maybe: KnownConversation | null = null;
   for (const page of alike) {
     const compared = await compare(engine, await withParts(engine, [page]), messages);
@@ -236,9 +244,11 @@ export async function findConversation(engine: BrainEngine, known: KnownConversa
 /**
  * The older page lies in another source than `sourceId`, which the chat is imported into, and new messages don't belong there:
  * that source mirrors a repository whose next sync would drop them, or somebody else may read the page and not `sourceId`.
+ * Or the page holds other chats too, and at its end they would read as one of those.
  */
 export async function keepsOutNewMessages(engine: BrainEngine, sourceId: string, older: Extract<KnownConversation, { state: 'continued' }>): Promise<boolean> {
   const there = older.page.source_id;
+  if (older.others) return true;
   if (await sourceMirrorReadOnly(engine, there)) return true;
   if (there === sourceId) return false;
   // A failed read counts as open to others here, and as owner-only for `sourceId`: both keep the messages out.
