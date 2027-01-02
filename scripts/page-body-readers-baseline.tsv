@@ -62,6 +62,7 @@ src/core/facts/backstop.ts	exclusionOfPageWrite	field	INLINE	#13603: the text ha
 src/core/facts/filed-facts.ts	prose	field	INLINE	tells whether the text an automatic fact came from is gone; goneAutomaticFacts returns before it when either body was not read whole (bodyUnread), so a segmented page retires no fact
 src/core/google/own-text.ts	lastRender	field	SEGW	the saved version with the connector's last render; a segmented one is read with materializeSegmentedBody
 src/core/google/own-text.ts	lastRender	sql	SEGW	the saved version with the connector's last render; body_storage and body_generation come along, and a segmented one is read with materializeSegmentedBody
+src/core/google/own-text.ts	pageAsRendered	field	SEGW	the page its caller read whole with storedConnectorPage, or lastRender's text, which reads a segmented version with materializeSegmentedBody
 src/core/google/own-text.ts	renderBelow	sql	META	only hashes of the page and its saved versions, to find the one a revert went back to; a segmented one counts as different from all others
 src/core/google/own-text.ts	ownTextOf	field	SEGW	the stored page a render replaces; a segmented one is read with materializeSegmentedBody
 src/core/google/own-text.ts	renderWithOwnText	call:serializePageToMarkdown	INLINE	the body of the parsed render with its notes, never the stored body; ownTextOf reads a stored segmented page with materializeSegmentedBody
