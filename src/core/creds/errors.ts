@@ -429,7 +429,7 @@ const CATALOG: Record<CredentialErrorCode, CatalogEntry> = {
   onepassword_vault_other: {
     problem: 'GBrain is connected to another 1Password vault%s. Nothing was changed.',
     cause: 'Keys come from one vault. Changing it silently would mix up which vault a key comes from.',
-    fix: 'To change the vault, disconnect first, which keeps every key, then connect again. To only replace the token, use one that opens the connected vault.',
+    fix: 'To go over to another vault or 1Password account, connect with --move: every key stays in use, and so does what you picked to send. To only replace the token, use one that opens the connected vault.',
     doc_url: `${ONEPASSWORD_DOC_BASE}#onepassword_vault_other`,
   },
   onepassword_vault_missing: {

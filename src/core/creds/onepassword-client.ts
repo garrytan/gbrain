@@ -29,10 +29,11 @@ export interface OnePasswordClient {
   archive(vaultId: string, item: Pick<OnePasswordItem, 'id' | 'updated_at'>): Promise<boolean>;
 }
 export interface Written { id: string; updated_at: string }
-export type OnePasswordConnect = (token: string) => Promise<OnePasswordClient>;
+/** `asked` is called for each request that goes out, signing in included. */
+export type OnePasswordConnect = (token: string, asked?: () => void) => Promise<OnePasswordClient>;
 
 /** 1Password takes at most this many items in one request. */
-const MOST_AT_ONCE = 50;
+export const MOST_AT_ONCE = 50;
 const CALL_MS = 30_000;
 
 /** What a failure of the library means. Anything unknown counts as "can't be reached", which changes nothing. */
@@ -64,19 +65,34 @@ export function onePasswordWriteFailure(error: unknown, token: string): Credenti
 
 type Library = typeof import('@1password/sdk');
 let library: Library | null = null;
+let onRequest = (): void => {};
+const TO_1PASSWORD = /(^|\.)1password\.[a-z]+$/i;
+/** The library sends with the global `fetch` and tells nobody how often, so the requests to 1Password are counted there. */
+function countRequests(): void {
+  const send = globalThis.fetch;
+  globalThis.fetch = Object.assign((input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    if (TO_1PASSWORD.test(new URL(input instanceof Request ? input.url : String(input)).hostname)) onRequest();
+    return send(input, init);
+  }, { preconnect: send.preconnect }) as typeof fetch;
+}
 /** The library reads its WebAssembly from beside its own file, which a compiled gbrain doesn't have, so that one read gets the built-in copy. */
 function load(): Library {
   if (library) return library;
   const read = fs.readFileSync;
   fs.readFileSync = ((path: unknown, ...rest: unknown[]) => (read as (...args: unknown[]) => unknown)(typeof path === 'string' && path.endsWith('core_bg.wasm') ? wasmPath : path, ...rest)) as typeof fs.readFileSync;
-  try { return library = require('@1password/sdk') as Library; } finally { fs.readFileSync = read; }
+  try { library = require('@1password/sdk') as Library; } finally { fs.readFileSync = read; }
+  countRequests();
+  return library;
 }
 
 const iso = (at: Date | string): string => new Date(at).toISOString();
 /** An item's fields, and its notes as one more: they are looked through for what must never come in. */
 export const fieldsOf = ({ fields, notes }: { fields: readonly OnePasswordField[]; notes: string }): OnePasswordField[] => [...fields.map(({ id, value }) => ({ id, value })), { id: 'notes', value: notes ?? '' }];
 
-export const connectOnePassword: OnePasswordConnect = async token => overLibrary(await callAs(token)(async () => load().createClient({ auth: token, integrationName: 'GBrain', integrationVersion: VERSION })), token);
+export const connectOnePassword: OnePasswordConnect = async (token, asked = () => {}) => {
+  onRequest = asked;
+  return overLibrary(await callAs(token)(async () => load().createClient({ auth: token, integrationName: 'GBrain', integrationVersion: VERSION })), token);
+};
 
 /** A call that hangs ends as "can't be reached". The library has no way to stop one. */
 const callAs = (token: string) => async <T>(run: () => Promise<T>, failure: (error: unknown, token: string) => Error = onePasswordFailure): Promise<T> => {

@@ -704,6 +704,7 @@ identity --probe
 status --mcp-only
 doctor --show-token
 jobs --max-cost-usd
+creds --move
 quarantine --accept-all
 db-repair --brain
 bootstrap --token-name
@@ -6683,6 +6684,7 @@ repair --rebind-checkout
 embed --background
 post-upgrade --scope
 bootstrap --local
+custody --move
 git --http
 onboard --no-autopilot-install
 doctor --federated
@@ -8208,6 +8210,7 @@ repos --repair
 reindex-frontmatter --max-cost-usd
 doctor --value
 auth --state
+google --move
 init --rebase
 engine --http
 sync --migrate-only

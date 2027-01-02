@@ -125,6 +125,9 @@ describe('the calls for a screen', () => {
     expect((await wrong('connect', { token: TOKEN }, 409, 'onepassword_vault_choice')).vaults).toEqual([{ id: 'vault-1', name: 'GBrain' }, { id: 'vault-2', name: 'Team' }]);
     await post('connect', { token: TOKEN, vault: 'Team' });
     await wrong('connect', { token: TOKEN, vault: 'GBrain' }, 409, 'onepassword_vault_other');
+    await wrong('connect', { token: TOKEN, vault: 'GBrain', move: 'yes' }, 400, 'creds_input_invalid');
+    expect((await post('connect', { token: TOKEN, vault: 'GBrain', move: true })).body).toMatchObject({ status: 'connected', moved: true, vault: { id: 'vault-1' } });
+    expect((await get()).body.requests).toMatchObject({ last_24_hours: expect.any(Number), left_in_account: null, paused: false });
     fake.fails = new Error('rate limit exceeded');
     await wrong('sync', {}, 429, 'onepassword_rate_limited');
     fake.fails = new Error('fetch failed');

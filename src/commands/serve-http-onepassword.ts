@@ -98,10 +98,11 @@ export function mountOnePassword(app: Express, deps: OnePasswordRoutesDeps): voi
   const invalid = (why: string): CredentialError => new CredentialError('creds_input_invalid', ` (${why})`);
 
   app.get('/admin/api/v1/onepassword', requireAdmin, connectionsLimit, answer(async req => ({ csrf_token: deps.csrf(req), ...await status(local) }), true));
-  app.post('/admin/api/v1/onepassword/connect', requireAdmin, connectionsLimit, guardMutation, answer(async (req, { token, vault: wanted }) => {
+  app.post('/admin/api/v1/onepassword/connect', requireAdmin, connectionsLimit, guardMutation, answer(async (req, { token, vault: wanted, move }) => {
     if (typeof token !== 'string' || token.trim() === '') throw invalid('the request has no token');
     if (wanted !== undefined && (typeof wanted !== 'string' || wanted.trim() === '' || wanted.startsWith('-'))) throw invalid('vault is the name or ID of one vault');
-    return logged(req, 'connect_1password', CONNECTION_ID, await run(['connect', '--stdin', ...(wanted === undefined ? [] : ['--vault', wanted as string])], token));
+    if (move !== undefined && typeof move !== 'boolean') throw invalid('move is true or false');
+    return logged(req, 'connect_1password', CONNECTION_ID, await run(['connect', '--stdin', ...(move ? ['--move'] : []), ...(wanted === undefined ? [] : ['--vault', wanted as string])], token));
   }));
   app.post('/admin/api/v1/onepassword/test', requireAdmin, connectionsLimit, guardMutation, answer(() => run(['test'], null)));
   app.post('/admin/api/v1/onepassword/preview', requireAdmin, connectionsLimit, guardMutation, answer(() => run(['preview'], null)));

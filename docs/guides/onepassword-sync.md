@@ -91,8 +91,8 @@ A key in the environment (such as `OPENAI_API_KEY`) or in `config.json` still go
 | In 1Password | In GBrain |
 |---|---|
 | **You change a key** | GBrain first asks the service whether it accepts the new one, with a call that costs nothing. Only then does it replace the old one |
-| **The new key is wrong** | GBrain keeps the old one, says which key is refused, and tries again each hour |
-| **The service can't be reached** | GBrain keeps the old key and tries again at the next sync |
+| **The new key is wrong** | GBrain keeps the old one, says which key is refused, and tries again after 1, 2, 4 hours and so on, later once a day. A changed item is read at the next sync, and `sync` tries each one at once |
+| **The service can't be reached** | GBrain keeps the old key and tries again by itself, at least every six hours |
 | **GBrain can't try keys for that service** | It takes the key and says "not tried" |
 | **You delete the item, archive it or remove its tag** | GBrain stops using the key. Another key for the same service, such as one in the environment, is used as always. An older one never comes back by itself |
 | **You mistype a tag** (`gbrain/opnai`) | Nothing comes in, and the status says "Did you mean gbrain/openai?" |
@@ -162,9 +162,27 @@ gbrain creds 1password disconnect
 
 GBrain forgets the token and stops looking. Every key stays, in GBrain and in 1Password. To end the token itself, delete the service account in 1Password.
 
-To change the vault, disconnect and connect again. To change only the token, connect again with the new one, or change [its file](#keep-the-token-in-a-file-of-your-host).
+To change only the token, connect again with the new one, or change [its file](#keep-the-token-in-a-file-of-your-host).
 
-After a disconnect, connecting starts afresh: every tagged item comes in at the next sync, also a key that you had removed in GBrain. `preview` shows which.
+After a disconnect, connecting starts afresh: every tagged item comes in at the next sync, also a key that you had removed in GBrain. `preview` shows which. What you picked to send is forgotten too; to go over to another vault and keep it, [move](#move-to-another-vault-or-1password-account).
+
+## Move to another vault or 1Password account
+
+Make the vault and its service account as in [Set it up](#set-it-up), then hand GBrain the new token with `--move`:
+
+```bash
+pbpaste | gbrain creds 1password connect --stdin --move
+gbrain creds 1password sync
+```
+
+**Every key stays in use, and so does every pick.** Nothing is deleted in the old vault. Nothing runs by itself until you start the first sync, so you can look at `preview` first.
+
+| In the new vault | What happens to a key from the old one |
+|---|---|
+| **An item with its tag and the same key** | GBrain follows that item from now on |
+| **An item with its tag and another key** | Nothing. You choose: `gbrain creds 1password keep openai:default --from 1password`, or `--from gbrain`. A GBrain key that loses is kept for 30 days |
+| **Two items with its tag** | Nothing, until only one has the tag |
+| **No item** | GBrain goes on using it and the status says so. One you had picked gets an item there; to send another: `gbrain creds 1password send openai:default` |
 
 ## Who can change what GBrain uses
 
@@ -176,11 +194,21 @@ Everyone who can open that vault can read the keys you send there. Somebody who 
 
 ## Limits of 1Password
 
-A sync asks 1Password about three things when nothing changed, so an hourly one is about 75 requests a day. The smallest limit, for personal and Families accounts, is 1,000 a day for the whole account ([1Password's list](https://developer.1password.com/docs/service-accounts/rate-limits/)). Writing is limited too: 100 an hour for most accounts. If a limit is reached, GBrain waits an hour, then longer, up to six hours.
+1Password allows personal and Families accounts 1,000 requests a day, Teams 5,000 and Business 50,000. That is for the whole account: every service account and every program that uses one counts ([1Password's list](https://developer.1password.com/docs/service-accounts/rate-limits/)). Writing is limited to 100 an hour for most accounts.
+
+**Only the sync and the commands on this page ask 1Password.** A program or an agent that reads a key gets GBrain's saved copy, so a thousand reads cost nothing. Let your scripts ask GBrain, never 1Password.
+
+- **A quiet hour** signs in, lists the vault and its items, and opens none.
+- **GBrain counts what it sends.** `gbrain creds 1password status` shows the requests of the last 24 hours and the items it opened. It can't show what is left, because 1Password doesn't tell programs. 1Password's own command does: `op service-account ratelimit`.
+- **A big job pauses and goes on by itself.** Once GBrain has used 400 in 24 hours, a sync opens or writes only ten more, and the rest waits for the next ones. Each opened item counts as one, because 1Password doesn't say how it counts many in one request. What has come in is saved, and nothing is opened twice. Keys in use go first.
+- **At 600 the hourly sync waits** until it is less. Every key stays in use, the status says so, and `sync` still works.
+- **It writes at most 80 keys an hour.**
+
+If the limit is reached all the same, GBrain keeps what came in before it, waits an hour, then longer, up to six hours.
 
 ## For programs and the dashboard
 
-Every command takes `--json`. The same calls are on the web dashboard's API for the signed-in owner, under `/admin/api/v1/onepassword`: `GET` for the status, `POST` to `/connect`, `/test`, `/preview`, `/sync`, `/restore`, `/send`, `/keep` and `/disconnect`. No answer has a key or the token in it. It works with every engine, the Rust engine included; the web API needs the PGLite or Postgres engine, which have the dashboard.
+Every command takes `--json`. The same calls are on the web dashboard's API for the signed-in owner, under `/admin/api/v1/onepassword`: `GET` for the status, `POST` to `/connect`, `/test`, `/preview`, `/sync`, `/restore`, `/send`, `/keep` and `/disconnect`. `move: true` in `/connect` is `--move`. No answer has a key or the token in it. It works with every engine, the Rust engine included; the web API needs the PGLite or Postgres engine, which have the dashboard.
 
 ## Errors
 
@@ -203,7 +231,7 @@ Every command takes `--json`. The same calls are on the web dashboard's API for 
 **`onepassword_vault_choice`.** The token opens several vaults, or none with that name. Connect again with `--vault` and one of the names it lists.
 
 <a id="onepassword_vault_other"></a>
-**`onepassword_vault_other`.** Another vault is connected. Disconnect first; every key stays.
+**`onepassword_vault_other`.** Another vault is connected. To go over to this one and keep every key and pick, connect with `--move` ([more](#move-to-another-vault-or-1password-account)).
 
 <a id="onepassword_vault_missing"></a>
 **`onepassword_vault_missing`.** The service account no longer opens the vault, or the vault was deleted. GBrain doesn't take that as "the keys are gone". Service accounts can't be given another vault later, so make a new one for the vault and connect with its token.
