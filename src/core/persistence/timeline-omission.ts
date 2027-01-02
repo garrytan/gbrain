@@ -152,7 +152,10 @@ export function withTimelineLeftOut(content: string, prior: PageSnapshot | null,
   const body = ruled ? lines.join('\n') : content.slice(at);
   if (!left.length) return content.slice(0, at) + (needsEmptyTimelineSentinel(body) ? `${body.trimEnd()}\n\n${MARKER}\n` : body);
   const timeline = left.map(part => withEntryMarkers(part, slug)).join('\n\n'), kept = `${body.trimEnd()}\n\n${MARKER}\n\n${timeline}\n`;
-  if (splitBody(kept).timeline.trim() !== timeline.trim()) throw timelineOmissionRefusal(slug, sourceId, null);
+  // What a broken table of GBrain hides from other readers would be open once it stands without that table.
+  const stored = storedText(prior, true)!, shown = new Set(`${stored.compiled_truth}\n${stored.timeline}`.split('\n').map(line => line.trim()));
+  const opens = sanitizeRemoteBody(timeline).split('\n').some(line => line.trim() && !shown.has(line.trim()));
+  if (opens || splitBody(kept).timeline.trim() !== timeline.trim()) throw timelineOmissionRefusal(slug, sourceId, null);
   return content.slice(0, at) + kept;
 }
 

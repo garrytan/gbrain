@@ -126,8 +126,9 @@ pub fn with_timeline_of(old: &str, new: &str, named: Option<&str>) -> Result<Opt
         "Send the page with its timeline as get_page gave it. A heading \"## Timeline\" with nothing below it takes all of it away.",
     );
     let kept = parts.join("\n\n").replace("\r\n", "\n");
-    // A table that can't be read would spoil the new one.
-    if [&FACTS, &TAKES, &LINKS].iter().any(|kind| read(&kept, kind).is_err() && new.contains(&kind.begin())) {
+    // A table that can't be read would spoil the new one, and what it hides from other readers would be open without it.
+    let is_broken = |kind: &&Kind| read(&old[body(old)..], kind).is_err() || read(&kept, kind).is_err() && new.contains(&kind.begin());
+    if [&FACTS, &TAKES, &LINKS].iter().any(is_broken) {
         return no_place();
     }
     let nl = end_of_line(new);
@@ -345,7 +346,9 @@ mod tests {
             if !below.contains("Timeline") {
                 let heading = below.lines().next().unwrap();
                 keeps(&old, &format!("y\n\n{below}"), &named);
-                keeps(&old, &format!("y\n\n{heading}\n\nNew.\n"), &named);
+                // Words don't take the place of an entry.
+                let all = format!("{named}\n{below}");
+                keeps(&old, &format!("y\n\n{heading}\n\nNew.\n"), if below.contains("Came by") { &all } else { &named });
                 keeps(&format!("{old}\n{moved}"), &format!("y\n\n{below}\n{address}"), &named);
             }
             keeps(&old, "y\n\n## Timeline\n", "");
@@ -397,6 +400,16 @@ mod tests {
         let new = format!("y\n\n## Facts\n\n{f}\n");
         assert_eq!(with_timeline_of(&old, &new, None).unwrap_err().code, "timeline_rows_would_be_removed");
         assert_eq!(with_timeline_of(&old, &format!("{new}\n## Timeline\n\n{DAYS}"), None).unwrap(), None);
+    }
+
+    #[test]
+    fn what_a_broken_table_hides_stays_hidden() {
+        let takes = |end: &str| format!("<!--- gbrain:takes:begin -->\n| # | claim | kind | who | weight | since |\n|--|--|--|--|--|--|\n| 1 | It rains | take | me | 0.9 | 2026-08-01 |\n{end}");
+        let end = "<!--- gbrain:takes:end -->\n";
+        let old = |end: &str| format!("x\n\n<!-- timeline -->\n\n## Timeline\n\n{DAYS}\n{}\n## Visits\n\nTwice, in spring.\n", takes(end));
+        let new = format!("y\n\n{}\n## Timeline\n\n{DAYS}", takes(end));
+        assert_eq!(with_timeline_of(&old(""), &new, None).unwrap_err().code, "timeline_rows_would_be_removed");
+        assert!(with_timeline_of(&old(end), &new, None).unwrap().unwrap().contains("## Visits"));
     }
 
     #[test]

@@ -268,6 +268,15 @@ describe('a webhook capture keeps a page\'s stored readers (GST-2112)', () => {
     expect(JSON.stringify(await stored(slug))).not.toContain('Signed the contract');
   });
 
+  test('text that a broken takes table hides from other readers isn\'t opened by a capture', async () => {
+    const entry = '- **2026-08-01** | meeting — Signed the contract', slug = 'notes/with-broken-takes';
+    await importFromContent(engine, slug, page('With Broken Takes', '', `Original body.\n\n<!-- timeline -->\n\n## Timeline\n\n${entry}`), { sourceId: SRC, noEmbed: true } as never);
+    const broken = `## Timeline\n\n${entry}\n\n<!--- gbrain:takes:begin -->\n| # | claim | kind | who | weight | since |\n|--|--|--|--|--|--|\n| 1 | It rains | take | me | 0.9 | 2026-08-01 |\n\n## Visits\n\nTwice, in spring.`;
+    await engine.executeRaw('UPDATE pages SET timeline = $1 WHERE slug = $2', [broken, slug]);
+    await expect(makeIngestCaptureHandler(engine)(bobJob(slug, page('With Broken Takes', '', `Second body.\n\n## Timeline\n\n${entry}`)))).rejects.toThrow('Timeline');
+    expect((await stored(slug))?.timeline).toBe(broken);
+  });
+
   test('a page without readers still imports a body without readers', async () => {
     const res = await ingest(OPEN, page('Team open', '', 'Updated by bob.'));
     expect(res.status).toBe(202);

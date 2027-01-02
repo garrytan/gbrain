@@ -47,6 +47,7 @@ import { readersNoncanonicalRefusal } from '../../persistence/readers-request.ts
 import { parseMarkdown } from '../../markdown.ts';
 import { OperationError, opError, type OperationContext } from '../../ops/contract.ts';
 import { withStoredTimeline } from '../../persistence/timeline-omission.ts';
+import { materializedSnapshot } from '../../persistence/segmented-apply.ts';
 import { submitPageMutation } from '../../persistence/page-mutations.ts';
 import { authorizePageVisibility, defaultSourceMemberWriter, excludesPrivateWrites, remoteLabelsChecked } from '../../persistence/page-visibility.ts';
 import type { Principal, WriteAuthority } from '../../persistence/model.ts';
@@ -507,7 +508,7 @@ export function makeIngestCaptureHandler(engine: BrainEngine, handlerOpts: Inges
     // whole write rolls back (null) and the stored result is returned. The FK retry's first transaction rolls its record back too.
     const importAs = async (sid: string | undefined) => {
       // The sender has not read the page, so what the capture leaves out of its Timeline goes back, as the door's put_page does.
-      const stored = await engine.readPageSnapshot(slug, { sourceId: sid ?? 'default', includeDeleted: true });
+      const stored = await materializedSnapshot(engine, await engine.readPageSnapshot(slug, { sourceId: sid ?? 'default', includeDeleted: true }));
       const content = withStoredTimeline(effectiveContent, stored, slug, sid ?? 'default');
       const base = checkedRevision !== undefined ? checkedRevision : content !== effectiveContent ? stored!.revision : undefined;
       try {

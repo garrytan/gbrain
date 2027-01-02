@@ -402,5 +402,109 @@
     "page": "# A\n\n```sh\nmake\n``` done\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n",
     "sent": "# A\n\n```sh\nmake all\n``` done\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n",
     "left": []
+  },
+  {
+    "name": "a rule above a Timeline of words only",
+    "page": "# A\n\nText.\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n- **2026-08-05** | call — Chose a vendor\n",
+    "sent": "# A\n\nText.\n\n---\n\n## Timeline\n\nWe plan to start next spring.\n",
+    "left": [
+      "## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n- **2026-08-05** | call — Chose a vendor"
+    ]
+  },
+  {
+    "name": "a rule above the changed History of the text, with the other one below the mark",
+    "page": "# A\n\n## History\n\nFounded in Boston.\n\n<!-- timeline -->\n\n## History\n\n- **2026-08-01** | meeting — Signed the contract\n- **2026-08-05** | call — Chose a vendor\n",
+    "sent": "# A\n\nNew.\n\n---\n\n## History\n\nFounded in Cambridge.\n",
+    "left": [
+      "## History\n\n- **2026-08-01** | meeting — Signed the contract\n- **2026-08-05** | call — Chose a vendor"
+    ]
+  },
+  {
+    "name": "a rule above the changed History of the text, with words below the mark",
+    "page": "# A\n\n## History\n\nFounded in Boston.\n\n<!-- timeline -->\n\n## History\n\nNothing has a date yet.\n",
+    "sent": "# A\n\nNew.\n\n---\n\n## History\n\nFounded in Cambridge.\n",
+    "left": [
+      "## History\n\nNothing has a date yet."
+    ]
+  },
+  {
+    "name": "one entry in an example, and a code block that never closes",
+    "page": "# A\n\nText.\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n- **2026-08-05** | call — Chose a vendor\n",
+    "sent": "# A\n\n```markdown\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n```\n\n```sh\nmake\n",
+    "left": [
+      "## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n- **2026-08-05** | call — Chose a vendor"
+    ]
+  },
+  {
+    "name": "one entry in an example with a mark, inside a list",
+    "page": "# A\n\nText.\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n- **2026-08-05** | call — Chose a vendor\n",
+    "sent": "# A\n\n- Example:\n\n    ```markdown\n    <!-- timeline -->\n    - **2026-08-01** | meeting — Signed the contract\n    ```\n",
+    "left": [
+      "## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n- **2026-08-05** | call — Chose a vendor"
+    ],
+    "no_place": true
+  },
+  {
+    "name": "an example that is only a mark and never closes",
+    "page": "# A\n\nText.\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n",
+    "sent": "# A\n\n```md\n<!-- timeline -->\n",
+    "left": [
+      "## Timeline\n\n- **2026-08-01** | meeting — Signed the contract"
+    ],
+    "no_place": true
+  },
+  {
+    "name": "the only entry came as an example",
+    "page": "# A\n\n## History\n\n- **2019-03-04** | archive — Opened the first office\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n",
+    "sent": "# A\n\n## History\n\n- **2019-03-04** | archive — Opened the first office\n\n```md\n- **2026-08-01** | meeting — Signed the contract\n```\n",
+    "left": [
+      "## Timeline\n\n- **2026-08-01** | meeting — Signed the contract"
+    ]
+  },
+  {
+    "name": "a plain dated entry came as an example",
+    "page": "# A\n\n<!-- timeline -->\n\n## Timeline\n\n- 2026-08-01: Signed the contract\n",
+    "sent": "# A\n\n```md\n- 2026-08-01: Signed the contract\n```\n",
+    "left": [
+      "## Timeline\n\n- 2026-08-01: Signed the contract"
+    ]
+  },
+  {
+    "name": "notes without a day in place of dated ones below the mark",
+    "page": "# A\n\n## History\n\n- **2019-03-04** | archive — Opened the first office\n\n<!-- timeline -->\n\n## Notes\n\n- **2026-08-01** | meeting — Signed the contract\n",
+    "sent": "# A\n\n## History\n\n- **2019-03-04** | archive — Opened the first office\n\n## Notes\n\nCheck in next month.\n",
+    "left": [
+      "## Notes\n\n- **2026-08-01** | meeting — Signed the contract"
+    ]
+  },
+  {
+    "name": "a list of years in the text written as a sentence",
+    "page": "# A\n\n## Jobs\n\n- 2019: a bakery\n- 2021: a bank\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-05** | call — Chose a vendor\n",
+    "sent": "# A\n\n## Jobs\n\nA bakery, then a bank.\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-05** | call — Chose a vendor\n",
+    "left": []
+  },
+  {
+    "name": "a table of GBrain with a comment in it stays out of it",
+    "page": "# A\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n\n<!--- gbrain:takes:begin -->\n| # | claim | kind | who | weight | since |\n|--|--|--|--|--|--|\n<!-- note -->\n| 1 | It rains | take | world | 0.5 | 2026-01-01 |\n<!--- gbrain:takes:end -->\n",
+    "sent": "# A\n\nNew text.\n",
+    "left": [
+      "## Timeline\n\n- **2026-08-01** | meeting — Signed the contract"
+    ]
+  },
+  {
+    "name": "words between the rows of a table of GBrain go with it",
+    "page": "# A\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n\n<!--- gbrain:takes:begin -->\n| # | claim | kind | who | weight | since |\n|--|--|--|--|--|--|\nAsk about the lease.\n| 1 | It rains | take | world | 0.5 | 2026-01-01 |\n<!--- gbrain:takes:end -->\n",
+    "sent": "# A\n\nNew text.\n",
+    "left": [
+      "## Timeline\n\n- **2026-08-01** | meeting — Signed the contract"
+    ]
+  },
+  {
+    "name": "a list of years in the text written as a sentence, with the Timeline left out",
+    "page": "# A\n\n## Jobs\n\n- 2019: a bakery\n- 2021: a bank\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-05** | call — Chose a vendor\n",
+    "sent": "# A\n\n## Jobs\n\nA bakery, then a bank.\n",
+    "left": [
+      "## Timeline\n\n- **2026-08-05** | call — Chose a vendor"
+    ]
   }
 ]
