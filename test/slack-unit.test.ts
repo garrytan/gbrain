@@ -145,6 +145,12 @@ describe('Slack day page render', () => {
     expect(standing(shared, body => body.replace(/^.*Reviewed\.$/m, ''))).toEqual([['Sent slides.', 'Thanks!'], ['', 'Thanks!']]);
     expect(standing(shared, body => body.replace('Thanks!', 'Thank you!').replace(/^.*Reviewed\.$/m, ''))).toEqual([['Sent slides.', 'Thank you!'], ['', 'Thanks!']]);
     expect(standing(['Update:\nOld.', 'Update:\nAt 3pm.\nBring the deck.'], body => body.replace(/^.*Update:\nOld\.\n/m, '').replace('3pm', '4pm'), 5)).toEqual([null, ['Update:', 'At 4pm.', 'Bring the deck.']]);
+    expect(standing(['Update:\nThanks!', 'Update:\nAt 3pm.\nBring the deck.\nThanks!'], body => body.replace(/^.*Update:\nThanks!\n/m, '').replace('3pm', '4pm'), 5)).toEqual([null, ['Update:', 'At 4pm.', 'Bring the deck.', 'Thanks!']]);
+    expect(standing(['Update:\nOld.', 'Update:\nAt 3pm tomorrow.'], body => body.replace(/^.*Update:\nOld\.\n/m, '').replace('3pm', '4pm'), 5)).toEqual([null, ['Update:', 'At 4pm tomorrow.']]);
+    expect(standing(['Update:', 'Update: Q3\nRevenue is up.\nCosts are down.'], body => body.replace(/^.*Update:\n/m, '').replace('Q3', 'Q4'), 5)).toEqual([null, ['Update: Q4', 'Revenue is up.', 'Costs are down.']]);
+    expect(standing(['Sent slides.\nAttached.\nThanks!', 'Follow-up.\nThanks!'], body => body.replace('\nThanks!', '\n\nThanks!').replace(/^.*Follow-up\.\nThanks!$/m, ''))).toEqual([['Sent slides.', 'Attached.', 'Thanks!'], null]);
+    expect(standing(['One.', 'Two.\nBelow.', 'Three.'], body => body.replace(/^(.*One\.)\n(.*Two\.\nBelow\.)$/m, '$2\n$1'))).toEqual([['One.'], ['Two.', 'Below.'], ['Three.']]);
+    expect(standing(['One.\nDone', 'Fix it.'], body => body.replace(/^.*One\.\nDone\n/m, '').replace('Fix it.', 'Fix it.\nDone'))).toEqual([null, ['Fix it.', 'Done']]);
     expect(standing(['Ok', 'Ship it\nDetail B'], body => body.replace(/^.*Ok\n/m, '').replace('Ship it', 'Hold on'), 5)).toEqual([null, ['Hold on', 'Detail B']]);
   });
 
@@ -167,7 +173,9 @@ describe('Slack day page render', () => {
       let edit = 4;
       for (const m of made) {
         // Of two next to each other that both lost lines, nothing tells whose a line is that both had.
-        edit = [2, 4].includes(edit) ? upTo(5) : 4;
+        // And a corrected first line with the rest of the next message below it may as well be that one's.
+        const next = upTo(5);
+        edit = edit === 4 || edit === 2 && next !== 1 ? next : 4;
         const [first, ...rest] = m.lines;
         const now = edit === 0 ? [] : edit === 1 ? rest : edit === 2 ? [first!.replace('ready', 'late'), ...rest] : edit === 3 ? [first!] : m.lines;
         if (now.length) left.set(m.ts, edit === 1 ? [first!.replace(/Topic.*/, '').trimEnd(), ...rest] : now);
