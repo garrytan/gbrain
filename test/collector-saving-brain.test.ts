@@ -119,6 +119,14 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
       expect(left['notes/about-2']).toContain('My notes on two.');
     });
 
+    test('a page whose path has capitals is deleted too', async () => {
+      const { store, source } = await open();
+      await store.withAccount(source, async run => { await run.savePage(pageOf('1', 'One.', { path: 'posts/CGENERAL01/One.md' })); });
+      expect(Object.keys(await pages(source))).toEqual(['posts/cgeneral01/one']);
+      await store.withAccount(source, async run => { expect((await run.deletePage('1', 'service_deleted')).status).toMatch(/deleted|pending/); });
+      expect(await pages(source)).toEqual({});
+    });
+
     test('a page the owner made private stays private when its item changes', async () => {
       const { store, source } = await open();
       await store.withAccount(source, async run => { await run.savePage(pageOf('1', 'One.', { private: false })); });
