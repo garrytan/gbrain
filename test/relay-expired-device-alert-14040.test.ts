@@ -6,8 +6,9 @@
  * say that the device has to be paired again.
  */
 import { Database } from 'bun:sqlite';
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
+import * as fs from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildRelayParentCardsCheck } from '../src/commands/doctor/checks/relay-parent-cards.ts';
@@ -202,6 +203,37 @@ describe('an alert that can\'t be handed over', () => {
     db.close();
   });
 
+  test('with a full disk the card already saved is handed over, a broken or missing one isn\'t, and nothing is left behind', async () => {
+    const inbox = join(ghomeDir, 'triage-inbox');
+    const names = () => readdirSync(inbox).sort();
+    const tablet = pair('tablet-a', { ttl_seconds: 300 * 24 * 60 * 60 });
+    const saved = await alert(tablet.token);
+    const broken = await alert(tablet.token);
+    await (await listen(1)).listener.runOnce(nowMs);
+    const before = names();
+    const brokenCard = before.find((name) => !name.startsWith('crisis-') && readFileSync(join(inbox, name), 'utf8').includes(broken.result.message_id))!;
+    writeFileSync(join(inbox, brokenCard), JSON.stringify({ op_id: brokenCard.slice(0, 32) }));
+    const missing = await alert(tablet.token);
+    const status = (sent: typeof saved) => store.getMessageForChild('child-a', sent.result.message_id, nowMs)?.status;
+
+    const { listener, cards } = await listen(0);
+    const write = spyOn(fs, 'writeFileSync').mockImplementation(((path: string, data: Buffer) => {
+      fs.appendFileSync(path, data.subarray(0, 20));
+      throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
+    }) as never);
+    try {
+      await listener.runOnce(nowMs += 5 * 60_000);
+    } finally {
+      write.mockRestore();
+    }
+    expect([status(saved), status(broken), status(missing)]).toEqual(['awaiting_parent', 'dispatched', 'dispatched']);
+    expect(cards().map((card) => card.message_id)).toEqual([saved.result.message_id]);
+    expect(names()).toEqual(before);
+
+    await listener.runOnce(nowMs += 5 * 60_000);
+    expect([status(broken), status(missing)]).toEqual(['awaiting_parent', 'awaiting_parent']);
+  });
+
   test('an older alert that failed once isn\'t pushed back by new ones', async () => {
     const tablet = pair('tablet-a', { ttl_seconds: 300 * 24 * 60 * 60 });
     const { result } = await alert(tablet.token);
@@ -284,6 +316,16 @@ describe('who is told that a pairing ends', () => {
     await rpc(renewed.token, 'ping');
     store.revokeToken(retired.record.token_id, t0);
     expect((await doctor(t0 + 31 * DAY)).status).toBe('ok');
+  });
+
+  test('the token in use counts, not an older one that lasts longer and was never revoked', async () => {
+    const first = pair('tablet-a', { ttl_seconds: 300 * 24 * 60 * 60 });
+    await rpc(first.token, 'ping');
+    nowMs = t0 + DAY;
+    const inUse = pair('tablet-a');
+    await rpc(inUse.token, 'ping');
+    expect((await doctor(t0 + 25 * DAY)).status).toBe('warn');
+    expect(await doctor(t0 + 32 * DAY)).toMatchObject({ status: 'fail', details: { devices_expired: 1 } });
   });
 
   test('token list says expired, and status counts it apart', async () => {

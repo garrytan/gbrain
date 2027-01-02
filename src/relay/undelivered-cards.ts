@@ -20,9 +20,9 @@ export interface UndeliveredParentCards {
   alerts_waiting: number;
   /** Every other parent card that ended without reaching the parent. */
   cards_lost: number;
-  /** Child devices that used the relay and hold no valid token any more. Its first call with a new token, or revoking the old one, clears it. */
+  /** Child devices whose token in use has expired. That is the token used last, so an older one nobody revoked doesn't hide it. Its first call with a new token, or revoking the old one, clears it. */
   devices_expired: number;
-  /** Child devices whose last token expires within TOKEN_EXPIRY_NOTICE_MS. */
+  /** Child devices whose token in use expires within TOKEN_EXPIRY_NOTICE_MS. */
   devices_expiring: number;
 }
 
@@ -57,7 +57,7 @@ export function countUndeliveredParentCards(dbPath: string, nowMs: number = Date
     ) as Pick<UndeliveredParentCards, 'alerts_lost' | 'alerts_waiting' | 'cards_lost'>;
     const devices = db.prepare(
       `SELECT COUNT(*) FILTER (WHERE ends_at <= ?) AS devices_expired, COUNT(*) FILTER (WHERE ends_at > ? AND ends_at <= ?) AS devices_expiring
-       FROM (SELECT MAX(CASE WHEN julianday(expires_at) IS NULL THEN '' ELSE expires_at END) AS ends_at FROM relay_tokens WHERE role = 'kid_agent' AND revoked_at IS NULL AND last_used_at IS NOT NULL
+       FROM (SELECT CASE WHEN julianday(expires_at) IS NULL THEN '' ELSE expires_at END AS ends_at, MAX(last_used_at || created_at) FROM relay_tokens WHERE role = 'kid_agent' AND revoked_at IS NULL AND last_used_at IS NOT NULL
          GROUP BY device_id, child_id)`,
     ).get(now, now, new Date(nowMs + TOKEN_EXPIRY_NOTICE_MS).toISOString()) as Pick<UndeliveredParentCards, 'devices_expired' | 'devices_expiring'>;
     return { ...row, ...devices };

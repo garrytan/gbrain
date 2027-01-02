@@ -14,7 +14,7 @@
  *     explicit argv array (never `shell: true`). It never blocks the listener:
  *     a slow program keeps running until it answers or reaches the hang limit.
  */
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawn } from '../../core/spawn.ts';
 import { sanitizePlainText } from '../sanitize.ts';
@@ -292,18 +292,33 @@ function ensurePrivateDir(dirPath: string): void {
   }
 }
 
-/** Leaves an identical file alone; a card tried again with a new answer time replaces the old one. */
-function writeAtomicPrivateJson(destPath: string, payload: unknown): void {
-  const tmpPath = `${destPath}.tmp-${process.pid}-${Date.now()}`;
-  const data = Buffer.from(`${JSON.stringify(payload, null, 2)}\n`, 'utf8');
-  if (existsSync(destPath) && readFileSync(destPath).equals(data)) return;
-  const fd = openSync(tmpPath, 'wx', 0o600);
+/** True when the file holds this very card and only its answer time is older. */
+function isSameCard(data: Buffer, card: RelayTriageCard): boolean {
   try {
-    writeSync(fd, data);
-  } finally {
-    closeSync(fd);
+    const saved = JSON.parse(data.toString('utf8')) as Record<string, unknown>;
+    return JSON.stringify({ ...saved, expires_at: card.expires_at }) === JSON.stringify(card);
+  } catch { // silent-read-ok: an unreadable card is not one to hand over; the write error is reported instead
+    return false;
   }
-  renameSync(tmpPath, destPath);
+}
+
+/**
+ * Leaves an identical file alone; a card tried again with a new answer time
+ * replaces the old one. When that can't be saved (the disk is full), the card
+ * already there is handed over instead: an older answer time is better than no card.
+ */
+function writeCardFile(destPath: string, card: RelayTriageCard & { priority?: string }): void {
+  const tmpPath = `${destPath}.tmp-${process.pid}-${Date.now()}`;
+  const data = Buffer.from(`${JSON.stringify(card, null, 2)}\n`, 'utf8');
+  const saved = existsSync(destPath) ? readFileSync(destPath) : null;
+  if (saved?.equals(data)) return;
+  try {
+    writeFileSync(tmpPath, data, { flag: 'wx', mode: 0o600 });
+    renameSync(tmpPath, destPath);
+  } catch (err) {
+    rmSync(tmpPath, { force: true });
+    if (!saved || !isSameCard(saved, card)) throw err;
+  }
 }
 
 export interface OpenClawAdapterOptions {
@@ -362,7 +377,7 @@ export class OpenClawAdapter implements UpstreamHarnessAdapter {
     ensurePrivateDir(this.triageInboxDir);
 
     const cardPath = join(this.triageInboxDir, `${card.op_id}.json`);
-    writeAtomicPrivateJson(cardPath, card);
+    writeCardFile(cardPath, card);
 
     if (this.openclawBin) {
       await this.runProgram(this.openclawBin, [...this.submitArgs, cardPath]);
@@ -413,7 +428,7 @@ export class OpenClawAdapter implements UpstreamHarnessAdapter {
     ensurePrivateDir(this.triageInboxDir);
 
     const crisisPath = join(this.triageInboxDir, `crisis-${card.op_id}.json`);
-    writeAtomicPrivateJson(crisisPath, { ...card, priority: 'urgent_crisis' });
+    writeCardFile(crisisPath, { ...card, priority: 'urgent_crisis' });
     return this.submitTriageCard(card);
   }
 

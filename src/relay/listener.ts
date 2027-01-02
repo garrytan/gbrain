@@ -347,6 +347,14 @@ export interface RelayListenerTickResult {
   reconcile: ReconcilePassSummary;
 }
 
+interface QueuedCard {
+  work: RelayUpstreamWorkItem;
+  firstTry: boolean;
+  nowMs: number;
+  queuedAt: number;
+  tick: RelayListenerTickResult;
+}
+
 export class RelayListener {
   readonly endpointId: string;
   private readonly transport: RelayUpstreamTransport;
@@ -361,6 +369,9 @@ export class RelayListener {
   private readonly onLog?: (line: string) => void;
 
   private readonly handoffs = new Map<string, { work: RelayUpstreamWorkItem; done: Promise<void> }>();
+  /** Parent cards leased but not handed over yet. They wait here, so requests that need no parent never wait for them. */
+  private readonly cardQueue = new Map<string, QueuedCard>();
+  private cardsDone: Promise<void> | null = null;
   private running = false;
   private stopped: Promise<void> | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
@@ -443,13 +454,57 @@ export class RelayListener {
     const tick: RelayListenerTickResult = { pulled: items.length, triaged: 0, answered: 0, failed: 0, reconcile: {} as ReconcilePassSummary };
 
     for (const item of items) {
+      if (item.intent && PARENT_CARD_INTENTS.has(item.intent)) this.queueCard(item, nowMs, tick);
+    }
+    for (const item of items) {
       if (this.stopped) break;
-      if (item.intent && PARENT_CARD_INTENTS.has(item.intent)) await this.startHandoff(item, nowMs, tick);
-      else await this.settleItem(item, nowMs, tick);
+      if (!item.intent || !PARENT_CARD_INTENTS.has(item.intent)) await this.settleItem(item, nowMs, tick);
     }
 
+    if (!this.running) await this.cardsDone;
     tick.reconcile = await this.reconcileOnce(nowMs);
     return tick;
+  }
+
+  private queueCard(work: RelayUpstreamWorkItem, nowMs: number, tick: RelayListenerTickResult): void {
+    if (this.keptRunning(work)) return;
+    const firstTry = this.cardQueue.get(work.op_id)?.firstTry ?? work.lease_epoch === 1;
+    this.cardQueue.set(work.op_id, { work, firstTry, nowMs, queuedAt: Date.now(), tick });
+    this.startCards();
+  }
+
+  /** Leased again while its program still runs (the machine slept): keep the one hand-off, under the new lease. */
+  private keptRunning(work: RelayUpstreamWorkItem): boolean {
+    const current = this.handoffs.get(work.op_id);
+    if (current) current.work.lease_epoch = work.lease_epoch;
+    return current !== undefined;
+  }
+
+  private startCards(): void {
+    this.cardsDone ??= this.handOverCards().finally(() => {
+      this.cardsDone = null;
+      if (this.cardQueue.size > 0) this.startCards();
+    });
+  }
+
+  /**
+   * One program at a time: the next starts when the last has ended or taken
+   * `handoffWaitMs`, since two that save the parent's list at once can lose a
+   * card. A new alert goes first. Alerts that failed already and other cards
+   * take turns, so neither holds up the other.
+   */
+  private async handOverCards(): Promise<void> {
+    let alertsTurn = false;
+    while (this.cardQueue.size > 0 && !this.stopped) {
+      const waiting = [...this.cardQueue.values()];
+      const alerts = waiting.filter((card) => card.work.intent === CRISIS_ALERT_INTENT);
+      const other = waiting.find((card) => card.work.intent !== CRISIS_ALERT_INTENT);
+      const next: QueuedCard = alerts.find((card) => card.firstTry) ?? (alertsTurn ? alerts[0] ?? other : other ?? alerts[0])!;
+      alertsTurn = next === other;
+      this.cardQueue.delete(next.work.op_id);
+      await this.startHandoff(next.work, next.nowMs + Date.now() - next.queuedAt, next.tick);
+    }
+    this.cardQueue.clear();
   }
 
   /** Handle one item and count it. A hand-off that ends after its tick still updates that tick's counts. */
@@ -482,12 +537,7 @@ export class RelayListener {
    * a slow one still gets the card once.
    */
   private async startHandoff(work: RelayUpstreamWorkItem, nowMs: number, tick: RelayListenerTickResult): Promise<void> {
-    const current = this.handoffs.get(work.op_id);
-    if (current) {
-      // Leased again while its program still runs (the machine slept): keep the one hand-off, under the new lease.
-      current.work.lease_epoch = work.lease_epoch;
-      return;
-    }
+    if (this.keptRunning(work)) return;
     try {
       const ordinary = [...this.handoffs.values()].filter((h) => h.work.intent !== CRISIS_ALERT_INTENT).length;
       if (this.running && work.intent !== CRISIS_ALERT_INTENT && ordinary >= MAX_RUNNING_HANDOFFS) {
@@ -515,6 +565,7 @@ export class RelayListener {
 
   /** Wait until every running hand-off has ended (at most the adapter's own hang limit). */
   async settleHandoffs(): Promise<void> {
+    await this.cardsDone;
     while (this.handoffs.size > 0) await Promise.all([...this.handoffs.values()].map((h) => h.done));
   }
 
@@ -932,7 +983,7 @@ export class RelayListener {
       await this.register();
       await this.runOnce();
     } catch (err) {
-      this.running = false;
+      await this.stop();
       throw err;
     }
     if (this.stopped) return this.stopped;

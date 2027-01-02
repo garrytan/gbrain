@@ -50,8 +50,10 @@ const isUndeliveredAlert = (row: MessageRow): boolean => row.intent === CRISIS_A
 const ALERT_ANSWER_MS = 7 * DAY_MS;
 /** Kept this much longer than the card says, so an answer given at the last minute can still pass its undo time. */
 const ALERT_SETTLE_MS = DAY_MS;
-/** Safety alerts are leased before anything else, so a backlog of ordinary cards never holds one up. A failed attempt puts a message behind the ones waiting by then, so neither cards that keep failing nor new ones ever hold up another for good. */
+/** Safety alerts are leased before anything else, so a backlog of ordinary cards never holds one up. A failed attempt puts a message behind the ones waiting by then, so neither cards that keep failing nor new ones ever hold up another for good. `ORDINARY_SHARE` keeps alerts that stay stuck from filling every batch. */
 const LEASE_ORDER_SQL = `(intent IS '${CRISIS_ALERT_INTENT}') DESC, updated_at, rowid`;
+/** One in this many places of a batch goes to a waiting message that isn't a safety alert. A batch smaller than this goes to alerts first. */
+const ORDINARY_SHARE = 4;
 const ACTIVE_SQL = `status IN ('queued', 'dispatched', 'awaiting_parent')`;
 const TERMINAL = new Set<RelayMessageStatus>(['answered', 'failed', 'expired', 'cancelled']);
 const NEVER_LEASED = '1970-01-01T00:00:00.000Z';
@@ -553,28 +555,20 @@ export class SqliteRelayMessages {
     this.expireStale(nowMs);
     return this.tx(() => {
       const declared = this.endpointDeclaredIntents(opts.endpoint_id);
-      let rows: MessageRow[];
-      if (declared === null) {
-        rows = this.stmt(
+      const intents = declared ?? [];
+      const supported =
+        declared === null ? '' : declared.length === 0 ? 'AND intent IS NULL' : `AND (intent IS NULL OR intent IN (${declared.map(() => '?').join(', ')}))`;
+      const waiting = (kind: string, limit: number): MessageRow[] =>
+        this.stmt(
           `SELECT ${MESSAGE_COLUMNS} FROM relay_messages
            WHERE (status = 'queued' OR (status = 'dispatched' AND (lease_expires_at IS NULL OR lease_expires_at <= ?))) AND (expires_at > ? OR ${UNDELIVERED_ALERT_SQL})
+             ${supported} ${kind}
            ORDER BY ${LEASE_ORDER_SQL} LIMIT ?`,
-        ).all(nowIso, nowIso, capped) as MessageRow[];
-      } else if (declared.length === 0) {
-        rows = this.stmt(
-          `SELECT ${MESSAGE_COLUMNS} FROM relay_messages
-           WHERE (status = 'queued' OR (status = 'dispatched' AND (lease_expires_at IS NULL OR lease_expires_at <= ?))) AND (expires_at > ? OR ${UNDELIVERED_ALERT_SQL}) AND intent IS NULL
-           ORDER BY ${LEASE_ORDER_SQL} LIMIT ?`,
-        ).all(nowIso, nowIso, capped) as MessageRow[];
-      } else {
-        const placeholders = declared.map(() => '?').join(', ');
-        rows = this.stmt(
-          `SELECT ${MESSAGE_COLUMNS} FROM relay_messages
-           WHERE (status = 'queued' OR (status = 'dispatched' AND (lease_expires_at IS NULL OR lease_expires_at <= ?))) AND (expires_at > ? OR ${UNDELIVERED_ALERT_SQL})
-             AND (intent IS NULL OR intent IN (${placeholders}))
-           ORDER BY ${LEASE_ORDER_SQL} LIMIT ?`,
-        ).all(nowIso, nowIso, ...declared, capped) as MessageRow[];
-      }
+        ).all(nowIso, nowIso, ...intents, limit) as MessageRow[];
+      const reserved = waiting(`AND intent IS NOT '${CRISIS_ALERT_INTENT}'`, Math.floor(capped / ORDINARY_SHARE));
+      const first = waiting('', capped);
+      const ordinary = first.filter((row) => row.intent !== CRISIS_ALERT_INTENT);
+      const rows = ordinary.length >= reserved.length ? first : [...first.slice(0, capped - reserved.length), ...reserved];
       return rows.map((row) => {
         this.stmt(
           `UPDATE relay_messages SET status = 'dispatched', lease_epoch = lease_epoch + 1, lease_owner = ?, lease_expires_at = ?, updated_at = ? WHERE child_id = ? AND message_id = ?`,

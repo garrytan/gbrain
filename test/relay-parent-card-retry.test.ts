@@ -242,6 +242,63 @@ describe('slow and hung programs', () => {
     await adapter.close();
   });
 
+  test('safety alerts that stay stuck hold up neither other requests nor a new alert, and are all tried', async () => {
+    const start = Date.now();
+    const stuck = Array.from({ length: 60 }, (_, i) => alert({ at: start - 60_000 + i }));
+    const bin = program(`case "$(cat "$1")" in *crisis.alert*) sleep 0.25; exit 1;; esac`);
+    const listener = listen(bin, { handoffWaitMs: 100, pollIntervalMs: 50, leaseMs: 1000 });
+    void listener.start();
+    const until = async (done: () => boolean, ms: number): Promise<void> => {
+      const deadline = Date.now() + ms;
+      while (!done() && Date.now() < deadline) await Bun.sleep(20);
+      expect(done()).toBe(true);
+    };
+    await until(() => calls().length >= stuck.length, 30_000);
+    const tidy = chore({ at: Date.now() });
+    const balance = send('bobochang.rewards.balance.v1', {}, { at: Date.now() });
+    const fresh = alert({ at: Date.now() });
+    await until(() => statusOf(tidy.id, Date.now()) === 'awaiting_parent' && statusOf(balance.id, Date.now()) === 'answered', 2000);
+    await until(() => calls().some((file) => file.includes(fresh.op)), 1000);
+    await until(() => stuck.every(({ op }) => calls().filter((file) => file.includes(op)).length >= 2), 30_000);
+    expect(stuck.every(({ id }) => statusOf(id, Date.now()) === 'dispatched')).toBe(true);
+  }, 60_000);
+
+  test('no two programs run at once unless one is slow, so a program that saves its list without a lock loses no card', async () => {
+    const list = join(workDir, 'list');
+    writeFileSync(list, '');
+    const now = Date.now();
+    const sent = [alert({ at: now }), chore({ at: now }), chore({ at: now }), alert({ at: now }), video('medium')];
+    void listen(program(`old=$(cat '${list}'); sleep 0.1; printf '%s\\n%s\\n' "$old" "$1" > '${list}'`), { pollIntervalMs: 20 }).start();
+    const deadline = Date.now() + 10_000;
+    while (!sent.every(({ id }) => statusOf(id, Date.now()) === 'awaiting_parent') && Date.now() < deadline) await Bun.sleep(20);
+    expect(sent.map(({ id }) => statusOf(id, Date.now()))).toEqual(Array(5).fill('awaiting_parent'));
+    const saved = readFileSync(list, 'utf8');
+    expect(sent.filter(({ op }) => !saved.includes(op))).toEqual([]);
+  }, 20_000);
+
+  test('alerts that failed already get their turn beside cards that keep failing slowly', async () => {
+    const start = Date.now();
+    const alerts = Array.from({ length: 3 }, (_, i) => alert({ at: start - 1000 + i }));
+    const chores = Array.from({ length: 30 }, (_, i) => chore({ at: start - 1000 + i }));
+    const tries = (op: string) => calls().filter((file) => file.includes(op)).length;
+    void listen(program('sleep 0.15; exit 1'), { handoffWaitMs: 50, pollIntervalMs: 50, leaseMs: 1000 }).start();
+    const deadline = Date.now() + 15_000;
+    while (!alerts.every(({ op }) => tries(op) >= 3) && Date.now() < deadline) await Bun.sleep(50);
+    expect(alerts.every(({ op }) => tries(op) >= 3)).toBe(true);
+    expect(chores.filter(({ op }) => tries(op) > 0).length).toBeGreaterThan(3);
+  }, 30_000);
+
+  test('a batch keeps room for ordinary messages, however many alerts wait', () => {
+    for (let i = 0; i < 30; i++) alert({ at: t0 + i });
+    const pull = (limit: number) => store.pullUpstreamWork({ endpoint_id: 'any', limit, lease_ms: MINUTE, nowMs: t0 + 2000 });
+    expect(pull(20).filter((item) => item.intent === 'bobochang.crisis.alert.v1')).toHaveLength(20);
+    const waiting = Array.from({ length: 6 }, (_, i) => chore({ at: t0 + 1000 + i }));
+    const batch = pull(8);
+    expect(batch).toHaveLength(8);
+    expect(batch.slice(6).map((item) => item.message_id)).toEqual(waiting.slice(0, 2).map((c) => c.id));
+    expect(pull(20).map((item) => item.intent)).toEqual([...Array(4).fill('bobochang.crisis.alert.v1'), ...Array(4).fill('bobochang.chore.checkin.v1')]);
+  });
+
   test('a full queue of undelivered cards never refuses a safety alert', () => {
     for (let i = 0; i < RELAY_MAX_ACTIVE_MESSAGES_PER_CHILD; i++) chore({ at: t0 + i });
     expect(() => chore({ at: t0 + 1000 })).toThrow('quota_exceeded');
@@ -261,6 +318,20 @@ describe('slow and hung programs', () => {
     expect(statusOf(message.id, Date.now())).toBe('awaiting_parent');
     expect(calls()).toHaveLength(1);
   }, 30_000);
+
+  test('a listener that fails to start hands over nothing after it has stopped', async () => {
+    const now = Date.now();
+    const sent = [alert({ at: now }), alert({ at: now }), alert({ at: now })];
+    const listener = listen(program('sleep 0.3'));
+    const adapter = (listener as unknown as { adapter: OpenClawAdapter }).adapter;
+    adapter.readResolvedEntries = async () => { throw new Error('unreadable'); };
+    await expect(listener.start()).rejects.toThrow('unreadable');
+    await listener.stop();
+    const started = calls().length;
+    await Bun.sleep(600);
+    expect([started, calls().length]).toEqual([1, 1]);
+    expect(sent.map(({ id }) => statusOf(id, Date.now()))).toEqual(['awaiting_parent', 'dispatched', 'dispatched']);
+  });
 
   test('alerts are leased before older ordinary cards', () => {
     for (let i = 0; i < 3; i++) chore({ at: t0 + i });
