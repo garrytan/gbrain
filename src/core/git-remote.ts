@@ -672,11 +672,11 @@ export function pullStrategyOf(config: Record<string, unknown> | null | undefine
 export function divergenceSafePull(
   repoPath: string,
   branch: string,
-  opts: { timeoutMs?: number; strategy?: PullStrategy; on?: string } = {},
+  opts: { timeoutMs?: number; strategy?: PullStrategy } = {},
 ): PullOutcome {
   assertManagedFilesystemWrite(repoPath);
   try {
-    const r = pullShared(repoPath, { requireClean: true, remoteBranch: branch, on: opts.on, fetchTimeoutMs: opts.timeoutMs ?? 300_000 });
+    const r = pullShared(repoPath, { requireClean: true, remoteBranch: branch, fetchTimeoutMs: opts.timeoutMs ?? 300_000 });
     if (r.status === 'advanced') return { status: 'advanced', from: r.from!, to: r.to! };
     if (r.status === 'lagging' && r.blocked_files?.local_only.length) {
       return { status: 'blocked', blocked: r.blocked_files, detail: `pull on ${branch} did not move ${repoPath}: ${r.reason}. ${blockedNextStep(r.blocked_files)}` };

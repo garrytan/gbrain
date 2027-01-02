@@ -160,6 +160,21 @@ describe('an update that stopped part-way', () => {
     }, 60_000);
   }
 
+  for (const [what, edit, kept] of [['deleted', () => rmSync(at('long.md')), null], ['shortened', () => truncateSync(at('long.md'), 5_000), LONG.slice(0, 5_000)]] as const) {
+    test(`an attachment that can't be written back yet: a note ${what} meanwhile is committed, and the attachment is not forgotten`, async () => {
+      store('bash /not-installed');
+      expect(pullInChild('sync').status).not.toBe(0);
+      expect([read('long.md'), read('z.bin')]).toEqual([LONG, null]);
+      edit();
+      commitInChild('long.md');
+      expect(git(reader, 'show', '--name-only', '--format=%s', 'HEAD').split('\n')).toEqual(['a commit', '', 'long.md']);
+      expect(read('long.md')).toBe(kept);
+      store('cat');
+      await allowed(() => putBackUnfinished(reader, () => true));
+      expect([read('long.md'), read('z.bin'), status()]).toEqual([kept, 'v1\n', '']);
+    }, 60_000);
+  }
+
   test('a killed gbrain: a commit in between publishes none of the cut-off text, and the next pull brings everything', async () => {
     const before = head();
     store(`kill -9 $(ps -o ppid= -p $PPID) $PPID; cat`);
@@ -251,7 +266,7 @@ describe('an update that stopped part-way', () => {
     test(`a note ${what} after the kill: a commit says that it was put back, and takes the edit made again`, async () => {
       killed(); unlock();
       edit();
-      const first = commitInChild('long.md');
+      const first = await allowed(() => commitAndPush({ repo: reader, cwd: reader, paths: ['long.md'], message: 'a commit' })).then(() => '', (error: Error) => error.message);
       expect(first).toContain('long.md');
       expect(first).toContain('do that again');
       expect(first).toContain('Nothing was committed');
@@ -285,6 +300,35 @@ ${script}`);
       expect(git(reader, 'log', '--format=%s', '-1')).toBe('from gbrain');
       expect(read('long.md')?.length ?? 0).toBeLessThan(6_000);
       expect(read('a.md')).toBe(files['a.md']);
+      git(reader, 'reset', '-q', '--hard', 'HEAD~1');
+    }
+  }, 60_000);
+
+  const listed = (when: string) => writeFileSync(join(reader, '.git', 'brain-writethrough-pending.log'), `${when}\t"long.md"\n`);
+  const long = () => git(reader, 'show', 'HEAD:long.md').length;
+  const ownNote = () => `writeFileSync(${JSON.stringify(at('mine.md'))}, 'Mine.'); commitPathsLocked(${JSON.stringify(reader)}, ['mine.md'], 'from gbrain', { lockWaitMs: 1000 });`;
+  const pendingOnes = () => allowed(() => commitAndPush({ repo: reader, cwd: reader, pending: true, message: 'what waited' }));
+
+  test('a note still on the list of files to commit when the update was killed: no commit takes its cut-off text', async () => {
+    const whole = long();
+    killed(); unlock(); truncateSync(at('long.md'), 5_000); listed('2026-01-01T00:00:00.000Z');
+    const said = inGbrain(ownNote());
+    expect(said.status, said.stderr).toBe(0);
+    expect(said.stderr).toContain('long.md');
+    expect(git(reader, 'show', '--name-only', '--format=', 'HEAD')).toBe('mine.md');
+    expect([long(), read('long.md')]).toEqual([whole, files['long.md']]);
+    git(reader, 'reset', '-q', '--hard', 'HEAD~1');
+    killed(); unlock(); truncateSync(at('long.md'), 5_000); listed('2026-01-01T00:00:00.000Z');
+    await expect(pendingOnes()).rejects.toThrow('long.md');
+    await pendingOnes();
+    expect([long(), read('long.md')]).toEqual([incoming['long.md']!.trimEnd().length, incoming['long.md']]);
+  }, 60_000);
+
+  test('a note gbrain shortened after the kill and could not commit then is committed as it wrote it', async () => {
+    for (const how of ['along', 'alone'] as const) {
+      killed(); unlock(); truncateSync(at('long.md'), 5_000); listed(new Date(Date.now() + 1_000).toISOString());
+      if (how === 'along') expect(inGbrain(ownNote()).status).toBe(0); else await pendingOnes();
+      expect(git(reader, 'log', '--format=%s', '--no-merges', '-1', '--', 'long.md')).toBe(how === 'along' ? 'from gbrain (+1 pending write-through file(s))' : 'what waited');
       git(reader, 'reset', '-q', '--hard', 'HEAD~1');
     }
   }, 60_000);

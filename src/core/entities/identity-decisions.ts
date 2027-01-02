@@ -301,7 +301,7 @@ export async function commitBrainFiles(root: string, files: BrainFile[], message
           before.set(abs, existsSync(abs) ? readFileSync(abs) : null);
           const read = f.read ?? before.get(abs)!, seen = read === null ? null : sha256(read);
           if (!f.create) { if (f.text === null) replaceFile(abs, null, seen); else writePageFileDirect(abs, f.text, seen); continue; }
-          try { writeFileSync(abs, f.text!, { flag: 'wx' }); } catch (e) {
+          try { writeFileSync(abs, f.text!, { flag: 'wx', mode: 0o644 }); } catch (e) {
             before.delete(abs); // nothing to take back: another program's file, or the cut-off start of this one
             if ((e as NodeJS.ErrnoException).code !== 'EEXIST') rmSync(abs, { force: true });
             throw e;
