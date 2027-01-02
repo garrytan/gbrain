@@ -10,7 +10,8 @@
  */
 
 import type { BrainEngine } from '../engine.ts';
-import type { ConnectorProviderName } from './types.ts';
+import { loadCredential } from './credentials.ts';
+import type { ConnectorCredential, ConnectorProviderName } from './types.ts';
 
 /** One chat sign-in in config keys, locks and messages: `chatgpt`, or `chatgpt:work` for one with a name of its own. */
 export type ConnectorRef = ConnectorProviderName | `${ConnectorProviderName}:${string}`;
@@ -34,6 +35,9 @@ export const DEFAULT_DOCTOR_STALE_HOURS = 72;
 export const DEFAULT_EMBED_KICKOFF_MIN_PAGES = 25;
 
 export const CONNECTORS_CONFIG_PREFIX = 'connectors.';
+
+/** The job that syncs one sign-in. One with a name of its own has another job name: a worker that doesn't know such sign-ins leaves it alone instead of syncing the one without a name. */
+export const syncJobOf = (ref: ConnectorRef): string => ref.includes(':') ? 'connector-sync-account' : 'connector-sync';
 
 export const sourceIdKey = () => 'connectors.source_id';
 export const syncFloorMinKey = () => 'connectors.sync_floor_min';
@@ -71,22 +75,46 @@ export async function readConnectorState(
   return (await engine.getConfig(legacyProviderKey(p, field))) || null;
 }
 
-/** The source that the owner named for a sign-in with a name of its own (`connectors sync --account <name> --source <id>`). */
-const ownSourceKey = (ref: ConnectorRef) => `connectors.${ref}.source_id`;
+/** The source that the owner named for one sign-in with a name of its own (`connectors sync --account <name> --source <id>`). Every computer on a brain has its own sign-in under one name, so each has its own key, and none writes over another's. */
+const ownSourceKey = (ref: ConnectorRef, signIn: string) => `connectors.${ref}.source_id.${signIn}`;
+/** The source named last under that name. Only said after a new sign-in, never used. */
+const lastSourceKey = (ref: ConnectorRef) => `connectors.${ref}.last_source`;
 
+/** Which saved sign-in this is: another one under the same name, also the same account signed in again, has another mark. */
+export const signInMark = (cred: ConnectorCredential): string => `${cred.savedAt}.${cred.grantGeneration ?? 0}`;
+/** The mark of what is saved under that name now, or null. */
+function savedMark(ref: ConnectorRef): string | null {
+  const [provider, account] = ref.split(/:(.*)/s) as [ConnectorProviderName, string | undefined], cred = loadCredential(provider, undefined, account);
+  return cred && signInMark(cred);
+}
+
+/** The source of a sign-in, and for one with a name of its own the sign-in that source was named for. */
+export interface ChosenSource { sourceId: string; signIn?: string }
 /**
  * Where a sign-in's conversations go when the command names no source. Null for one with a name of its own whose owner
- * hasn't named a source: the scheduled one can have other readers than that account's owner wants, so an unattended sync
- * leaves it out.
+ * hasn't named a source since it was saved: nobody but the owner knows who may read that account, so nothing of it is
+ * brought in. Whoever syncs gives `signIn` along, and the sync refuses when it finds another one saved.
  */
+export async function chosenSource(engine: BrainEngine, ref: ConnectorRef): Promise<ChosenSource | null> {
+  if (!ref.includes(':')) return { sourceId: (await engine.getConfig(sourceIdKey())) || 'default' };
+  const signIn = savedMark(ref), sourceId = signIn && await engine.getConfig(ownSourceKey(ref, signIn));
+  return signIn && sourceId ? { sourceId, signIn } : null;
+}
+/** The source named last under that name, for the one line that says so after a new sign-in. */
+export async function formerSource(engine: BrainEngine, ref: ConnectorRef): Promise<string | null> {
+  return ref.includes(':') ? (await engine.getConfig(lastSourceKey(ref))) || null : null;
+}
 export async function sourceOfSignIn(engine: BrainEngine, ref: ConnectorRef): Promise<string | null> {
-  return ref.includes(':') ? (await engine.getConfig(ownSourceKey(ref))) || null : (await engine.getConfig(sourceIdKey())) || 'default';
+  return (await chosenSource(engine, ref))?.sourceId ?? null;
 }
-/** Keeps the source its owner named. A name that no source has is not kept. */
+/** Keeps the source its owner named, for the sign-in that is saved now. A name that no source has is not kept. */
 export async function chooseSourceOfSignIn(engine: BrainEngine, ref: ConnectorRef, sourceId: string): Promise<void> {
-  if (ref.includes(':') && (await engine.executeRaw('SELECT 1 FROM sources WHERE id=$1', [sourceId])).length) await engine.setConfig(ownSourceKey(ref), sourceId);
+  const signIn = ref.includes(':') ? savedMark(ref) : null;
+  if (signIn === null || !(await engine.executeRaw('SELECT 1 FROM sources WHERE id=$1', [sourceId])).length) return;
+  await engine.setConfig(ownSourceKey(ref, signIn), sourceId);
+  await engine.setConfig(lastSourceKey(ref), sourceId);
 }
-/** Said where an unattended sync leaves out a sign-in whose source isn't chosen yet. */
+/** Said where a sync leaves out a sign-in whose source isn't chosen yet. */
 export const sourceNotChosen = (ref: ConnectorRef): string => `its source isn't chosen yet. Name it once, and every later sync uses it: gbrain connectors sync ${connectorRefArgs(ref).join(' ')} --source <id>`;
 
 /** Write a per-source stamp; the scheduled source retires the legacy scalar. */

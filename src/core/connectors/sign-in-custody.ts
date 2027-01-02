@@ -5,7 +5,7 @@
 import { basename, dirname } from 'node:path';
 import { VERSION } from '../../version.ts';
 import { CredentialError } from '../creds/errors.ts';
-import { assertSecretFileUncommitted } from '../creds/git-guard.ts';
+import { assertSecretFileUncommitted, savedKeysInGitHistory } from '../creds/git-guard.ts';
 import { savedKeysEncrypted } from '../creds/vault-custody.ts';
 import { credentialsPath } from '../creds/vault.ts';
 import { meetingProvider } from '../meetings/providers/index.ts';
@@ -42,6 +42,13 @@ export async function readableSignInNotices(vaultPath: string = credentialsPath(
   if (home === null || !SIGN_IN_PROVIDERS.some(provider => readableCopies(provider, home).length > 0) || !await savedKeysEncrypted(vaultPath)) return [];
   const inGit = gitRefuses(vaultPath);
   return readableSignIns(home).map(left => ({ code: 'custody_sign_in_readable', message: inGit && left.why === 'not_taken_over' ? `The ${NAMES[left.provider]} sign-in is not encrypted yet. ${inGit}` : readableNote(left) }));
+}
+
+/** What to do about keys that were committed before they were encrypted, or null. GBrain changes no history. */
+export async function committedKeysNote(vaultPath: string = credentialsPath()): Promise<string | null> {
+  const home = homeOf(vaultPath);
+  return home !== null && savedKeysInGitHistory(dirname(vaultPath)) && await savedKeysEncrypted(vaultPath)
+    ? 'Git has commits with files that hold your saved keys. A key that was committed before you turned encryption on can still be read there. Replace it at its service.' : null;
 }
 
 /** Why nothing is saved into the vault while Git would commit it, or null. */

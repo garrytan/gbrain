@@ -19,7 +19,7 @@ import { readStdinPayload } from '../../core/stdin-read.ts';
 import { ConnectorClient, probeFailure } from '../../core/connectors/client.ts';
 import { commitConnectorCredentialAsync, deleteCredentialAsync, loadCredential, signInPath } from '../../core/connectors/credentials.ts';
 import { getConnectorProvider, isConnectorProviderName } from '../../core/connectors/registry.ts';
-import { connectorRef, connectorRefArgs } from '../../core/connectors/config-keys.ts';
+import { connectorRef, connectorRefArgs, formerSource } from '../../core/connectors/config-keys.ts';
 import { accountFlagValue, accountGivenTwice, takeAccountFlag } from './account-flag.ts';
 import { isTokenProviderName, type ChatHistoryProvider, type ConnectorCredential, type ConnectorProviderName, type ProbeResult } from '../../core/connectors/types.ts';
 
@@ -133,20 +133,20 @@ async function probeAndReport(provider: ChatHistoryProvider, cred: ConnectorCred
   return false;
 }
 
-function printFirstRun(provider: ConnectorProviderName, account?: string): void {
-  const named = connectorRefArgs(connectorRef(provider, account)).join(' ');
+async function printFirstRun(engine: BrainEngine, provider: ConnectorProviderName, account?: string): Promise<void> {
+  const ref = connectorRef(provider, account), named = connectorRefArgs(ref).join(' '), before = await formerSource(engine, ref);
   console.log(
     [
       '',
       'Next steps:',
       `  gbrain connectors sync ${named} --dry-run     # preview how many conversations`,
-      `  gbrain connectors sync ${named} --limit 5      # import a small sample first`,
+      `  gbrain connectors sync ${named}${named === provider ? '' : ' --source <id>'} --limit 5      # import a small sample first`,
       `  gbrain conversation-parser scan conversations/${provider === 'chatgpt' ? 'chatgpt' : 'claude'}/<slug>  # validate one page`,
       `  gbrain connectors sync ${named}                # import everything`,
       '',
       ...(named === provider ? [] : [
-        `Each reader of a source can read its conversations. Name one for this account with --source <id>, and every later sync uses it. Without it, they go to the same one as your other ${provider} conversations.`,
-        `Automatic syncs of ${provider} include this account once you named its source.`, '']),
+        `Each reader of a source can read its conversations. So name one for this account with --source <id>, and every later sync uses it. Until then nothing of it is brought in.`,
+        ...(before === null ? [] : [`What was saved under this name before went to the source ${before}. If this is the same account, go on there with: gbrain connectors sync ${named} --source ${before}`]), '']),
       `To keep it synced automatically (opt-in; polls your account on a schedule):`,
       `  gbrain config set connectors.${provider}.auto_sync true`,
       `  gbrain autopilot --install`,
@@ -154,7 +154,7 @@ function printFirstRun(provider: ConnectorProviderName, account?: string): void 
   );
 }
 
-export async function runConnectorAuth(_engine: BrainEngine, args: string[]): Promise<void> {
+export async function runConnectorAuth(engine: BrainEngine, args: string[]): Promise<void> {
   const { provider, flags } = parseFlags(args);
   if (isTokenProviderName(provider)) {
     const { runApiTokenAuth } = await import('./auth-token.ts');
@@ -178,7 +178,7 @@ export async function runConnectorAuth(_engine: BrainEngine, args: string[]): Pr
   } else if (flags.tryOauth && prov.oauth) {
     const ok = await tryOauth(prov, flags);
     if (ok) {
-      printFirstRun(provider, flags.account);
+      await printFirstRun(engine, provider, flags.account);
       return;
     }
     console.error('OAuth did not yield conversation-history access — falling back to the cookie lane.');
@@ -232,7 +232,7 @@ export async function runConnectorAuth(_engine: BrainEngine, args: string[]): Pr
   }
   await commitConnectorCredentialAsync(cred);
   console.log(`Saved ${connectorRef(provider, flags.account)} credential to ${signInPath(provider, flags.account)} (0600).`);
-  printFirstRun(provider, flags.account);
+  await printFirstRun(engine, provider, flags.account);
 }
 
 async function tryOauth(prov: ChatHistoryProvider, flags: AuthFlags): Promise<boolean> {
