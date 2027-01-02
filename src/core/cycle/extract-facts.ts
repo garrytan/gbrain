@@ -67,7 +67,7 @@ import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { withEngineScope } from '../engine-scope.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
 import { withoutCallerAccess } from '../search/private-visibility.ts';
-import { askToWiden, endedHolds, heldWidenings, holdOfRow, restatedPrivateRows, returnEndedHolds, rowsOpenBefore, type EndedHold } from '../trust/fence-guard.ts';
+import { askedWidenings, askToWiden, endedHolds, heldWidenings, holdOfRow, restatedPrivateRows, returnEndedHolds, rowsOpenBefore, type EndedHold } from '../trust/fence-guard.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { withWriteTrust } from '../persistence/context.ts';
 import { deriveTrust, recordTaintEdges } from '../trust/taint.ts';
@@ -647,7 +647,7 @@ async function repeatsWithoutOwnFact(db: BrainEngine, sourceId: string, slug: st
     const row = involved.get(Number(f.row_num));
     return row?.claim === f.fact && row.visibility === 'world' && f.visibility !== 'world' ? [[row.rowNum, f]] : [];
   });
-  const held = await heldWidenings(db, sourceId, narrower.map(([, f]) => Number(f.id)));
+  const held = await askedWidenings(db, sourceId, narrower.map(([, f]) => Number(f.id)));
   const waiting = new Set([...ended, ...narrower.filter(([, f]) => held.has(Number(f.id))).map(([row]) => row)]);
   const among = waiting.size ? repeatedFenceRows(rows.filter(r => !waiting.has(r.rowNum))) : repeats;
   const gone = [...repeats.keys()].filter(row => !among.has(row) && !live.has(row) && !ended.has(row) && involved.get(row)!.visibility === 'world');
