@@ -825,7 +825,12 @@ function madeFromPrivateInlineSql(p: string): string {
         CROSS JOIN LATERAL (SELECT named.slugs || ARRAY(SELECT a.canonical_slug FROM slug_aliases a WHERE a.source_id = ${m}.source_id AND a.alias_slug = ANY(named.slugs)
           UNION ALL SELECT h.new_slug FROM slug_rename_history h WHERE h.source_id = ${m}.source_id AND h.old_slug = ANY(named.slugs)) AS slugs OFFSET 0) now_named
         JOIN pages o ON o.source_id = ${m}.source_id AND o.slug = ANY(now_named.slugs)
-      UNION ALL SELECT l.to_page_id FROM links l WHERE l.from_page_id = ${m}.id AND l.link_source = 'concept-provenance' AND l.link_type = 'synthesized_from'
+      UNION ALL SELECT input.id FROM links l CROSS JOIN LATERAL (SELECT l.to_page_id AS id
+          UNION ALL SELECT o.id FROM pages i JOIN pages o ON o.source_id = i.source_id AND o.slug = ANY(ARRAY[i.frontmatter->>'source_slug'] || ARRAY(
+            SELECT a.canonical_slug FROM slug_aliases a WHERE a.source_id = i.source_id AND a.alias_slug = i.frontmatter->>'source_slug'
+            UNION ALL SELECT h.new_slug FROM slug_rename_history h WHERE h.source_id = i.source_id AND h.old_slug = i.frontmatter->>'source_slug'))
+          WHERE i.id = l.to_page_id AND i.type <> 'atom' AND i.frontmatter ? 'source_slug') input
+        WHERE l.from_page_id = ${m}.id AND l.link_source = 'concept-provenance' AND l.link_type = 'synthesized_from'
         AND (${m}.type = 'question' OR (${m}.type = 'concept' AND ${m}.frontmatter->>'synthesized_by' IS NOT NULL))`;
   return `(CASE WHEN ${p}.type IN ('atom', 'question', 'concept', 'event') OR ${p}.frontmatter ? 'derived_from' THEN EXISTS (
     WITH RECURSIVE lineage(id) AS (SELECT first.id FROM (${origins(p)}) first

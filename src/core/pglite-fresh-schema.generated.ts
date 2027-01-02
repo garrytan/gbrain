@@ -1356,6 +1356,10 @@ BEGIN
   ELSIF p_type = 'question' OR (p_type = 'concept' AND fm->>'synthesized_by' IS NOT NULL) THEN
     RETURN QUERY SELECT l.to_page_id FROM links l
       WHERE l.from_page_id = p_id AND l.link_source = 'concept-provenance' AND l.link_type = 'synthesized_from';
+    RETURN QUERY SELECT o.id FROM links l JOIN pages i ON i.id = l.to_page_id JOIN pages o ON o.source_id = i.source_id AND o.slug = ANY(ARRAY[i.frontmatter->>'source_slug'] || ARRAY(
+        SELECT a.canonical_slug FROM slug_aliases a WHERE a.source_id = i.source_id AND a.alias_slug = i.frontmatter->>'source_slug'
+        UNION ALL SELECT h.new_slug FROM slug_rename_history h WHERE h.source_id = i.source_id AND h.old_slug = i.frontmatter->>'source_slug'))
+      WHERE l.from_page_id = p_id AND l.link_source = 'concept-provenance' AND l.link_type = 'synthesized_from' AND i.type <> 'atom' AND i.frontmatter ? 'source_slug';
   END IF;
   IF named IS NOT NULL THEN
     RETURN QUERY SELECT o.id FROM pages o WHERE o.source_id = p_source_id AND o.slug = ANY(named || ARRAY(

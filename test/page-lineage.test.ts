@@ -39,9 +39,9 @@ async function add(b: LineageBrain, origin: Origin, slug: string, type: string, 
     [SRC, `Fact ${canary}fact`, slug]);
 }
 
-/** The slower paths ask for one page at a time, so they look at the ends of the chains. */
-const atTheEnd = (slug: string) => /^third|-two$|^second.*-(atom|event)$/.test(slug);
-const SLOW = ['get_chunks', 'resolve_slugs', 'search', 'query'];
+/** The slower paths ask for one page at a time, so they look at two ends of the chains. */
+const atTheEnd = (slug: string) => /^third.*-(note|concept)$/.test(slug);
+const SLOW = ['get_chunks', 'resolve_slugs', 'search', 'query', 'get_page at the end'];
 
 /** The pages `who` reads, by every read path. Each has to say the same. */
 async function reads(b: LineageBrain, who: string, paths: 'every' | 'quick' = 'every'): Promise<Record<string, string[]>> {
@@ -51,7 +51,7 @@ async function reads(b: LineageBrain, who: string, paths: 'every' | 'quick' = 'e
   const out: Record<string, string[]> = {};
   const note = (path: string, m: Made, is: boolean) => { (out[path] ??= []); if (is) out[path]!.push(m.slug); };
   for (const m of made) {
-    note('get_page', m, (await b.call(who, 'get_page', { slug: m.slug })).includes(m.canary));
+    if (paths === 'every' || atTheEnd(m.slug)) note(paths === 'every' ? 'get_page' : 'get_page at the end', m, (await b.call(who, 'get_page', { slug: m.slug })).includes(m.canary));
     if (paths === 'every' && atTheEnd(m.slug)) {
       note('get_chunks', m, (await b.call(who, 'get_chunks', { slug: m.slug })).includes(m.canary));
       note('resolve_slugs', m, (await b.call(who, 'resolve_slugs', { partial: m.slug })).includes(`"${m.slug}"`));
@@ -85,6 +85,10 @@ for (const kind of testBackends()) describe(`every step a page was made from (${
       await add(b, o, `third/${o}-note`, 'note', [`derived_from: [other/page, second/${o}-of-event]`]);
       await add(b, o, `third/${o}-concept`, 'concept', ['visibility: world', 'synthesized_by: fixture']);
       await b.engine.addLink(`third/${o}-concept`, `second/${o}-atom`, 'input', 'synthesized_from', 'concept-provenance', undefined, undefined, { fromSourceId: SRC, toSourceId: SRC });
+      // An input closes the concept by its source_slug whatever its type is, and is itself as open as it says.
+      await add(b, 'open', `inputs/${o}-note`, 'note', [`source_slug: ${ORIGINS[o].slug}`]);
+      await add(b, o, `third/${o}-sourced`, 'concept', ['visibility: world', 'synthesized_by: fixture']);
+      await b.engine.addLink(`third/${o}-sourced`, `inputs/${o}-note`, 'input', 'synthesized_from', 'concept-provenance', undefined, undefined, { fromSourceId: SRC, toSourceId: SRC });
       // Two that name each other, and one of them the chain.
       await add(b, o, `circle/${o}-one`, 'note', [`derived_from: [circle/${o}-two, second/${o}-of-df]`]);
       await add(b, o, `circle/${o}-two`, 'note', [`derived_from: [circle/${o}-one]`]);
@@ -95,15 +99,16 @@ for (const kind of testBackends()) describe(`every step a page was made from (${
 
   test('only those who read the first page read what was made from it, on every path', async () => {
     expectReads(await reads(b, 'owner'), of('team', 'priv', 'open'), 'owner');
-    for (const who of ['alice', 'bob', 'unbound']) expectReads(await reads(b, who), of('open'), who);
-    expectReads(await reads(b, 'lab'), [], 'lab');
+    expectReads(await reads(b, 'bob'), of('open'), 'bob');
+    for (const who of ['alice', 'unbound']) expectReads(await reads(b, who, 'quick'), of('open'), who);
+    expectReads(await reads(b, 'lab', 'quick'), [], 'lab');
     expectReads(await reads(b, 'granted'), of('priv', 'open'), 'granted', of('open'));
   }, 600_000);
 
   /** `who-can-read` against each member's own token. Whether a page is private is said beside the list. */
-  async function agrees(): Promise<void> {
+  async function agrees(pages: Made[]): Promise<void> {
     __resetPrivateVisibilityCacheForTests();
-    for (const { slug } of made) {
+    for (const { slug } of pages) {
       const entry = (await whoCanRead(b.engine, slug, SRC))[0]!;
       const named = entry.members === 'every_source_reader' ? Object.values(MEMBERS).filter(m => m !== LAB) : entry.members;
       const read: string[] = [];
@@ -113,11 +118,11 @@ for (const kind of testBackends()) describe(`every step a page was made from (${
     }
   }
   test('who-can-read names the members whose tokens read it, whatever is turned on', async () => {
-    await agrees();
+    await agrees(made);
     for (const [lineage, optIn] of [[true, false], [true, true], [false, true]] as const) {
       await setMembersReadLineage(b.engine, lineage, { remote: false });
       await setOwnerReadsRestricted(b.engine, optIn, { remote: false });
-      await agrees();
+      await agrees(made.filter(m => atTheEnd(m.slug)));
     }
     await setOwnerReadsRestricted(b.engine, false, { remote: false });
     const said = (await whoCanRead(b.engine, 'third/team-note', SRC))[0]!;

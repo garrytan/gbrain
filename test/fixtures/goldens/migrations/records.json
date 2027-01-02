@@ -6377,8 +6377,8 @@
         "idempotent": true,
         "name": "page_lineage",
         "sql": {
-          "length": 10076,
-          "sha256": "f64a996177238cdeab858beb8a5928a820014d13910fba9499c1ace71af7e2d6"
+          "length": 10705,
+          "sha256": "ad693951890d3028f1b6780ff5246d4b82961d21531ea34d7a24192cc61e8e19"
         },
         "sqlFor": "absent",
         "transaction": "absent",

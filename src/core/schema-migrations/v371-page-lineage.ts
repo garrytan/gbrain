@@ -8,8 +8,8 @@ import type { Migration } from './types.ts';
 // gbrain_declared_slugs is declaredSlugsSql (src/core/search/declared-origins.ts) as it was at this version: the slugs
 // a `derived_from` names, links included; test/page-lineage.test.ts holds the two together. gbrain_page_origins is one step: those pages, an
 // atom's `source_slug`, a Life Chronicle event's `event.depth` and a concept's or question's concept-provenance inputs,
-// each also where a rename moved it. gbrain_page_lineage follows those steps to the end; a page it has met isn't followed
-// again, so a circle ends. Deleted pages count, as in every origin rule.
+// each also where a rename moved it; an input names its own origin in `source_slug` whatever its type, as in v305.
+// gbrain_page_lineage follows those steps to the end; a page it has met isn't followed again, so a circle ends. Deleted pages count, as in every origin rule.
 //
 // gbrain_made_from_private is the privacy part over that list (madeFromPrivateSql in private-visibility.ts): an explicit
 // visibility: private counts, as it did for one step.
@@ -59,6 +59,10 @@ BEGIN
   ELSIF p_type = 'question' OR (p_type = 'concept' AND fm->>'synthesized_by' IS NOT NULL) THEN
     RETURN QUERY SELECT l.to_page_id FROM links l
       WHERE l.from_page_id = p_id AND l.link_source = 'concept-provenance' AND l.link_type = 'synthesized_from';
+    RETURN QUERY SELECT o.id FROM links l JOIN pages i ON i.id = l.to_page_id JOIN pages o ON o.source_id = i.source_id AND o.slug = ANY(ARRAY[i.frontmatter->>'source_slug'] || ARRAY(
+        SELECT a.canonical_slug FROM slug_aliases a WHERE a.source_id = i.source_id AND a.alias_slug = i.frontmatter->>'source_slug'
+        UNION ALL SELECT h.new_slug FROM slug_rename_history h WHERE h.source_id = i.source_id AND h.old_slug = i.frontmatter->>'source_slug'))
+      WHERE l.from_page_id = p_id AND l.link_source = 'concept-provenance' AND l.link_type = 'synthesized_from' AND i.type <> 'atom' AND i.frontmatter ? 'source_slug';
   END IF;
   IF named IS NOT NULL THEN
     RETURN QUERY SELECT o.id FROM pages o WHERE o.source_id = p_source_id AND o.slug = ANY(named || ARRAY(
