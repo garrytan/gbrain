@@ -2347,8 +2347,16 @@ export async function extractStaleFromDB(
         if (written === 'lock_busy') { skippedLockBusy++; continue; }
         if ('unknownSource' in written) { unknownSource.push({ slug: page.slug, source_id: page.source_id, missing_source: written.unknownSource }); continue; }
         linksCreated += written.created;
-        const timelineText = fullContent ?? await segmentedTimelineText(engine, snapshot.page);
-        await retractRemovedTimelineEntries(engine, page.slug, page.source_id, timelineText, { expectedRevision: snapshot.revision });
+        let timelineText: string | Awaited<ReturnType<typeof segmentedTimelineText>>;
+        try {
+          timelineText = fullContent ?? await segmentedTimelineText(engine, snapshot.page);
+          await retractRemovedTimelineEntries(engine, page.slug, page.source_id, timelineText, { expectedRevision: snapshot.revision });
+        } catch (error: unknown) {
+          const f = classifyItemFailure(error);
+          if (f.scope !== 'item' || f.class !== 'content') throw error;
+          contentFailures.push(`${page.source_id}:${page.slug}: ${f.code}: ${f.message.slice(0, 500)}`);
+          continue;
+        }
         for (const entry of typeof timelineText === 'string' ? parseTimelineEntries(timelineText) : timelineText.entries) {
           timelineRows.push({ slug: page.slug, date: entry.date, source: entry.source, summary: entry.summary, detail: entry.detail || '', source_id: page.source_id });
         }
