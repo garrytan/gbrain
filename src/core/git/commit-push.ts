@@ -1388,8 +1388,8 @@ function advanceWithLock(root: string, target: string, expectedHead: string, onl
     }
     return advanceLocked(root, target, expectedHead);
   } catch (e) {
-    // The push has landed; only the files here wait for what an earlier update left.
-    if (!(e instanceof OperationError) || e.code !== 'storage_error') throw e;
+    // The push has landed; only the files here wait, for what an earlier update left or for Git to be able to write them.
+    if (!(e instanceof OperationError) || !['storage_error', 'git_unavailable'].includes(e.code)) throw e;
     return { checkout: 'lagging', reason: `${e.message.replace(/ Nothing was changed\.$/, '')} ${e.suggestion ?? ''}`.trim() };
   } finally {
     lock.release();

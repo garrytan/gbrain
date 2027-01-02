@@ -1440,6 +1440,7 @@ test/salience-future-dates.test.ts
 test/save-names-purged-rows.test.ts
 test/saved-is-not-called-unsaved.test.ts
 test/saved-key-goes-first.test.ts
+test/saved-notes-keep-permissions.test.ts
 test/saved-rule-shared-check.test.ts
 test/saves-beside-refresh-import.test.ts
 test/saves-never-wait-for-facts-11880.test.ts

@@ -621,6 +621,57 @@ console.log(JSON.stringify(await commitAndPush({ repo: ${JSON.stringify(reader)}
     expect(remote('mine.md')).toBe('My own note.');
   }, 60_000);
 
+  test('notes that Git never reached: an edit made since stays, committed or not, also after the next update that fails', async () => {
+    const file = `${LONG}End.\n`, commit = (text: string) => { put(reader, 'zz.md', text); return commitInChild('zz.md'); };
+    store('cat');
+    put(writer, 'zz.md', file); publish('three');
+    expect(await sync()).toBe('pulled');
+    put(writer, 'zz.md', `Today.\n${file}`); put(writer, 'z.bin', 'v3\n'); publish('four');
+    store('bash /not-installed');
+    expect(pullInChild('sync').status).not.toBe(0);
+    expect([read('zz.md'), read('z.bin')]).toEqual([file, null]);
+    put(reader, 'zz.md', file.slice(0, 8_000));
+    expect(pullInChild('sync').status).not.toBe(0);
+    expect(read('zz.md')).toBe(file.slice(0, 8_000));
+    for (const length of [5_000, 3_000]) {
+      expect(commit(file.slice(0, length))).not.toContain('put it back');
+      expect([read('zz.md'), git(reader, 'show', 'HEAD:zz.md')]).toEqual([file.slice(0, length), file.slice(0, length).trimEnd()]);
+      expect(pullInChild('sync').status).not.toBe(0);
+      expect(read('zz.md')).toBe(file.slice(0, length));
+    }
+  }, 60_000);
+
+  for (const how of ['full disk', 'kill'] as const) test(`a note the person had deleted before the update, ${how}: it stays deleted, and the commit takes only that`, async () => {
+    rmSync(at('long.md'));
+    if (how === 'full disk') {
+      fullDiskFor('merge');
+      expect(pullInChild('sync').status).not.toBe(0);
+      expect(read('long.md')).toBeNull();
+      fullDiskFor();
+    } else {
+      store(`kill -9 $(ps -o ppid= -p $PPID) $PPID; cat`);
+      expect(pullInChild('sync').signal).toBe('SIGKILL');
+      rmSync(join(reader, '.git', 'index.lock'), { force: true });
+      store('cat');
+      expect(read('long.md')).toBe(incoming['long.md']);
+      truncateSync(at('long.md'), 5_000);
+    }
+    expect(commitInChild('long.md')).not.toContain('long.md was missing');
+    expect(read('long.md')).toBeNull();
+    expect(git(reader, 'log', '-1', '--diff-filter=D', '--name-only', '--format=', '--', 'long.md')).toBe('long.md');
+  }, 60_000);
+
+  test('a commit that reached the remote is not called failed while Git can\'t write the incoming files', async () => {
+    store('bash /not-installed');
+    for (const text of ['One.\n', 'Two.\n']) {
+      put(reader, 'mine.md', text);
+      const pushed = inChild(`const { commitAndPush } = await import(${JSON.stringify(join(MODULES, 'git/commit-push.ts'))});
+console.log(JSON.stringify(await commitAndPush({ repo: ${JSON.stringify(reader)}, cwd: ${JSON.stringify(reader)}, paths: ['mine.md'], message: 'my note' })));`);
+      expect(JSON.parse(pushed.stdout)).toMatchObject({ outcome: 'pushed_checkout_lagging', checkout: 'lagging', lagging_reason: expect.stringContaining('could not fast-forward') });
+      expect(remote('mine.md')).toBe(text.trim());
+    }
+  }, 60_000);
+
   for (const how of ['at once', 'after a kill']) test(`a move back to an older commit that stopped: the notes are put back ${how}`, async () => {
     const older = head();
     expect(await sync()).toBe('pulled');

@@ -30,8 +30,12 @@ import { validGitDir } from './skipped-paths.ts';
 
 const NOTE = 'gbrain-unfinished-move.json';
 
-/** A move from commit `from` to `to`; `own`: incoming files that already differed from `from` when it started. */
-interface Move { from: string; to: string; own: string[] }
+/**
+ * A move from commit `from` to `to`; `own`: incoming files that already differed from `from` when it started; `gone`: those
+ * the person had deleted, which Git writes again all the same. `waiting`: gbrain has looked since Git stopped, and only
+ * these are left of it; whatever else differs by now is the person's.
+ */
+interface Move { from: string; to: string; own: string[]; gone?: string[]; waiting?: string[] }
 /** `staged`: the index does not hold what HEAD does. `arriving`: the file's name in the incoming commit, when the disk takes it for the same file (`notes.md`, `Notes.md`). `blob`: what that commit holds there. `unnamed`: the file is here, but its name is not UTF-8, so gbrain can't open it. */
 interface Changed { path: string; added: boolean; removed: boolean; staged: boolean; missing: boolean; blob: string; unnamed: boolean; arriving?: string }
 /** A file gbrain may put back, and the stat of the copy it read (null: there was none). */
@@ -152,8 +156,8 @@ function writeNote(root: string, move: Move): void {
 
 const dropNote = (root: string) => rmSync(noteAt(root), { force: true });
 
-/** Put these files back as HEAD has them; those Git could not write (the disk is still full, the filter still fails) are returned. */
-function putBack(top: string, files: Leftover[]): string[] {
+/** Put these files back as HEAD has them, except `gone` ones, which only go; those Git could not write (the disk is still full, the filter still fails) are returned. */
+function putBack(top: string, files: Leftover[], gone: Set<string>): string[] {
   for (const file of files) {
     if (!file.read || !sameCopy(file.read, statHere(top, file.path))) continue; // written since it was read: not Git's leftover
     replaceFile(join(top, file.path), null, file.sha);
@@ -165,7 +169,7 @@ function putBack(top: string, files: Leftover[]): string[] {
     git(top, ['update-index', '-q', '--refresh']);
     return written;
   };
-  const kept = files.filter(file => !file.added && free(top, file.path)).map(file => file.path);
+  const kept = files.filter(file => !file.added && !gone.has(file.path) && free(top, file.path)).map(file => file.path);
   if (!kept.length || write(kept)) return [];
   const at = head(top);
   return kept.filter(path => {
@@ -202,8 +206,9 @@ function undo(root: string, top: string, move: Move, mine: (path: string) => boo
   if (!changed) return null;
   const since = at === move.from ? null : git(top, ['log', '-m', '-z', '--format=', '--name-only', '--no-renames', '--root', move.from === nothing(top) ? at : `${move.from}..${at}`]);
   if (since && since.code !== 0) return null;
-  const own = new Set([...move.own, ...lines(since?.stdout ?? '')]);
-  const open = changed.filter(file => !own.has(file.path) && !mine(file.path)), unnamed = open.filter(file => file.unnamed).map(file => file.path);
+  const own = new Set(move.own), gone = new Set(move.gone), waiting = move.waiting && new Set(move.waiting), committed = new Set(lines(since?.stdout ?? ''));
+  const maybe = (file: Changed) => waiting ? waiting.has(file.path) : gone.has(file.path) ? !file.missing : !own.has(file.path);
+  const open = changed.filter(file => maybe(file) && !committed.has(file.path) && !mine(file.path)), unnamed = open.filter(file => file.unnamed).map(file => file.path);
   const gits = leftovers(top, open.filter(file => !file.unnamed),
     (held, file) => {
       const arriving = versionOf(held, top, move.to, file.arriving ?? file.path);
@@ -214,12 +219,12 @@ function undo(root: string, top: string, move: Move, mine: (path: string) => boo
     if (attempt < 5) return undo(root, top, move, mine, attempt + 1);
     throw opError('git_index_locked', `Another git process kept changing ${top} while gbrain looked at what an earlier update left there. Nothing was changed.`, 'Retry when it is done.', { retryable: true });
   }
-  const back = gits.length ? putBack(top, gits) : [], left = [...back, ...unnamed];
+  const back = gits.length ? putBack(top, gits, gone) : [], left = [...back, ...unnamed];
   if (!left.length) dropNote(root);
-  else if (gits.length > back.length) try { // those that are back, and those gbrain wrote, are no leftovers from here on, whatever the others still wait for
-    writeNote(root, { ...move, own: [...new Set([...move.own, ...changed.map(file => file.path).filter(mine), ...gits.map(file => file.path).filter(path => !back.includes(path))])] });
+  else if (!waiting || left.length < waiting.size) try { // Git has stopped, so what is not left of it now never will be
+    writeNote(root, { from: move.from, to: move.to, own: [], waiting: left });
   } catch { /* silent-read-ok: no room; the old note stays, and is asked again */ }
-  return { put: gits.length - back.length, left, unsure: unsureOf(gits, left) };
+  return { put: gits.length - back.length, left, unsure: unsureOf(gits.filter(file => !gone.has(file.path)), left) };
 }
 
 /**
@@ -296,8 +301,8 @@ export function startMove(root: string, target: string): () => Unfinished | null
   if (cut.length) throw cutShort(top, cut);
   const changed = moves && changedHere(top, from, to);
   if (!changed) return () => null;
-  const missing = new Set(left);
-  const move: Move = { from, to, own: changed.filter(file => !missing.has(file.path)).map(file => file.path) };
+  const waiting = new Set(left), mine = changed.filter(file => !waiting.has(file.path)), deleted = (file: Changed) => file.missing && !file.removed;
+  const move: Move = { from, to, own: mine.filter(file => !deleted(file)).map(file => file.path), gone: mine.filter(deleted).map(file => file.path) };
   try { writeNote(root, move); } catch (error) {
     throw stopped(`gbrain could not write in the Git folder of ${top} (${(error as Error).message}), so it did not start to update the files there. Nothing was changed.`,
       'Make room on the disk (or fix what keeps gbrain from writing there), then run the same command again.');
