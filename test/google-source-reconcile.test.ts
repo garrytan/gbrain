@@ -590,18 +590,20 @@ describe('gmail --full with an empty or cut-off list', () => {
     });
   }, 60_000);
 
-  test('a sign-in for another account takes nothing', async () => {
+  for (const others of [[], [mail(0)].map((m) => ({ ...m, id: '18ff000000000001', threadId: '17ff000000000001' }))]) test(`a sign-in for another account ${others.length ? 'with mail' : 'without mail'} takes nothing`, async () => {
     await withMail(async ({ dir, fx, vault, mails, ids }) => {
-      fx.messages = [];
+      fx.messages = others;
+      fx.history = [others.map((m) => m.threadId)];
       fx.profileEmail = 'b@example.com';
       const { result, err } = await capturedStderr(() => sweep(dir, fx, vault, { full: true }));
       expect([result.status, result.deleted]).toEqual(['partial', 0]);
       expect(err).toContain('the sign-in is for another Google account than a@example.com, so no email page was removed');
-      expect(await emailSlugs()).toHaveLength(6);
-      expect(await waiting()).toEqual(ids);
+      expect(await emailSlugs()).toHaveLength(6 + others.length);
+      expect(await waiting()).toEqual(expect.arrayContaining(ids));
       fx.messages = [mails[0]!];
       fx.profileEmail = undefined;
-      expect((await sweep(dir, fx, vault, { full: true })).deleted).toBe(5);
+      fx.history = [];
+      expect((await sweep(dir, fx, vault, { full: true })).deleted).toBe(5 + others.length);
       expect(await waiting()).toEqual([ids[0]!]);
     });
   });
