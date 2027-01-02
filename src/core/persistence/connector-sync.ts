@@ -784,11 +784,11 @@ export class ManagedConnectorSync {
       { source_id: this.sourceId, worktree_id: this.binding.worktree_id, slug }, snapshot, serializePageToMarkdown(snapshot.page, snapshot.tags));
     return snapshot?.page ?? null;
   }
-  /** `purged` marks a skip because the content matches a page purge tombstone (#8938), so the caller derives nothing from it. */
-  async importMarkdown(sourcePath: string, content: string): Promise<{ slug: string; chunks: number; status: 'imported' | 'skipped'; created: boolean; purged?: true; pending?: true; writeId?: string }> {
+  /** `item`: the collector's item the page shows; a page that names another one, or none, is left alone. `purged` marks a skip because the content matches a page purge tombstone (#8938), so the caller derives nothing from it. */
+  async importMarkdown(sourcePath: string, content: string, item?: string): Promise<{ slug: string; chunks: number; status: 'imported' | 'skipped'; created: boolean; purged?: true; pending?: true; writeId?: string }> {
     const slug = slugifyPath(sourcePath);
     content = await withStoredLabels(this.engine, this.sourceId, content, slug);
-    const done = await this.submit('connector_v2_import', slug, sourcePath, { content });
+    const done = await this.submit('connector_v2_import', slug, sourcePath, { content }, false, item);
     if (!done.row) return { slug, chunks: 0, status: 'skipped', created: false, ...(done.purged ? { purged: true as const } : {}) };
     if (done.pending) return { slug, chunks: 0, status: 'imported', created: done.created, pending: true, writeId: done.row.id };
     return { slug, chunks: Number(done.row.outcome?.chunks ?? 0), status: done.row.outcome?.noop ? 'skipped' : 'imported', created: done.row.outcome?.status === 'created' };
@@ -1150,13 +1150,14 @@ export class ManagedConnectorSync {
     }
   }
   /** `inflight`: a cursor save still pending after its wait is kept as the run's in-flight save instead of stopping the sweep. */
-  private async submit(kind: ConnectorIntentKind, slug: string, sourcePath: string | null, extra: Partial<ConnectorIntent>, inflight = false):
+  private async submit(kind: ConnectorIntentKind, slug: string, sourcePath: string | null, extra: Partial<ConnectorIntent>, inflight = false, item?: string):
     Promise<{ row: WriteRequest | null; pending: boolean; created: boolean; purged?: true }> {
     await this.awaitPagePending(slug);
     await this.awaitPageMirror(slug);
     const reads = callReads(this.engine);
     await this.recover(slug, reads);
     const snapshot = await this.engine.readPageSnapshot(slug, { sourceId: this.sourceId, includeDeleted: true });
+    if (item !== undefined && snapshot && snapshot.page.frontmatter.collector_item !== item) throw opError('page_identity_changed', 'The page at this path shows something else.', `${slug} in ${this.sourceId} was written since the collector looked, so its item is set aside and nothing was written.`);
     if (kind === 'connector_v2_google_receipts') {
       if (!snapshot || snapshot.page.id !== extra.googlePageId) throw opError('page_identity_changed', 'The historical Gmail page was deleted or recreated.',
         `Page ${slug} in ${this.sourceId} was deleted or recreated after the attachment repair read it, so its receipts were not patched. Read the current page, then run gbrain google attachments backfill --source ${this.sourceId} again.`,

@@ -52,6 +52,7 @@ type Work = (run: CollectorRun) => Promise<CollectorEnd | void>;
 interface SourceRow { id: string; incarnation: string; archived: boolean; config: Record<string, unknown> }
 interface Aside extends AsideItem { /** The write that failed on a managed brain. */ requestId?: string }
 interface State { version: 1; source_id: string; incarnation: string; aside: Aside[]; last_run: CollectorRunResult | null; last_good_at: number | null }
+interface OpenWrite { slug: string; writeId?: string; part?: string }
 interface Positions extends Record<string, unknown> { /** By part, each as JSON text. */ positions: Record<string, string> }
 
 export interface CollectorRunOutcome {
@@ -194,9 +195,8 @@ class BrainRun {
   private positions = new Map<string, string>();
   private changed = false;
   private writtenOut = Date.now();
-  /** Accepted and not seen to land, by item. */
-  private readonly saving = new Map<string, { slug: string; writeId: string; part?: string }>();
-  private readonly deleting = new Map<string, string>();
+  /** The last write of an item, accepted and not seen to land. Without `writeId` it is a deletion. */
+  private readonly open = new Map<string, OpenWrite>();
   /** One call at a time, whatever a collector sends at once. */
   private last: Promise<unknown> = Promise.resolve();
   private over = false;
@@ -231,7 +231,7 @@ class BrainRun {
       result.stopped = stop ?? { reason: 'failing', message: thrown instanceof Error ? thrown.message : String(thrown) };
     }
     this.over = true;
-    if (this.signal.aborted && !outcome.fault) result.stopped = this.lost.signal.aborted ? LOST : result.stopped ?? collectorStopOf(null, this.signal);
+    if (this.signal.aborted && !outcome.fault) result.stopped = this.accountLost() ? LOST : result.stopped ?? collectorStopOf(null, this.signal);
     const stop = result.stopped;
     if (stop?.reason === 'lock_lost') return;
     if (stop && ['signed_out', 'permission_missing', 'failing'].includes(stop.reason)) {
@@ -247,14 +247,12 @@ class BrainRun {
   private async end(): Promise<void> {
     const { result } = this.outcome;
     await this.managed?.drainPending();
-    for (const [item, { slug, writeId, part }] of this.saving) {
-      const became = this.managed!.writeOutcome(writeId);
+    for (const [item, write] of this.open) {
+      const became = this.became(write);
       if (became === 'pending') result.pending++;
-      else if (became !== 'failed') { this.forget(item); if (became === 'committed') result.saved++; }
-      else this.refuse({ item, part }, 'write_failed', 'The brain accepted the page and then could not write it.', slug, (await getWriteRequestById(this.engine, writeId))?.request_id);
+      else if (became !== 'failed') this.forget(item);
+      else this.refuse({ item, part: write.part }, 'write_failed', 'The brain accepted the page and then could not write it.', write.slug, (await getWriteRequestById(this.engine, write.writeId!))?.request_id);
     }
-    const open = this.managed?.pendingSlugs();
-    for (const [item, slug] of this.deleting) if (open!.has(slug)) result.pending++; else { this.forget(item); result.deleted++; }
     result.finishedAt = Date.now();
     result.aside = this.aside.size;
     this.state.last_run = { ...result, stopped: result.stopped && { ...result.stopped, message: sanitizeForJsonb(result.stopped.message.slice(0, 500)) } };
@@ -298,7 +296,7 @@ class BrainRun {
       signal: this.signal,
       position<P>(part = '') { return JSON.parse(positions.get(part) ?? 'null') as P | null; },
       keep: (position, part = '') => queued(async () => {
-        if (this.signal.aborted && collectorStopOf(null, this.signal)!.reason === 'lock_lost') throw new CollectorStoppedError(LOST);
+        if (this.accountLost()) throw new CollectorStoppedError(LOST);
         assertConnectorIdentity({ part });
         const text = JSON.stringify(position ?? null);
         if (text === (positions.get(part) ?? 'null')) return;
@@ -316,13 +314,16 @@ class BrainRun {
         await this.check();
         const stop = collectorStopOf(error, this.signal);
         if (stop) throw new CollectorStoppedError(stop);
+        await this.supersede(item.item);
         const { code, message } = classifyConnectorError(error);
         const own = (error as { code?: unknown } | null)?.code;
         this.putAside(item, typeof own === 'string' ? own : code, message);
       }),
-      aside: () => [...aside.values()].filter(({ item, tryAgainAt }) => tryAgainAt <= Date.now() && !this.saving.has(item) && !this.deleting.has(item)).map(({ requestId: _, ...item }) => item),
+      aside: () => [...aside.values()].filter(({ item, tryAgainAt }) => tryAgainAt <= Date.now() && !this.open.has(item)).map(({ requestId: _, ...item }) => item),
     };
   }
+
+  private accountLost(): boolean { return this.signal.aborted && collectorStopOf(null, this.signal)!.reason === 'lock_lost'; }
 
   /** In the transaction of a write: nothing is written once the account went to another run. */
   private async fence(tx: Pick<BrainEngine, 'executeRaw'>): Promise<void> {
@@ -358,17 +359,34 @@ class BrainRun {
     }
   }
 
-  /** Waits until what was accepted is in, so that the pages of an item are all there to be found. */
+  /** What became of an accepted write, counted once it is in. A deletion that failed stays `pending`: the position waits for it. */
+  private became({ slug, writeId }: OpenWrite): 'pending' | 'committed' | 'purged' | 'failed' {
+    const became = writeId ? this.managed!.writeOutcome(writeId) : this.managed!.pendingSlugs().has(slug) ? 'pending' : 'committed';
+    if (became === 'committed') this.outcome.result[writeId ? 'saved' : 'deleted']++;
+    return became;
+  }
+
+  /** Before anything new about an item: its open write lands first, and what comes now decides whether the item stays set aside. */
+  private async supersede(item: string): Promise<void> {
+    const write = this.open.get(item);
+    if (!write) return;
+    await this.landed();
+    this.open.delete(item);
+    this.became(write);
+  }
+
+  /** Waits until what was accepted is in, earlier runs included, so that the pages of an item are all there to be found. */
   private async landed(): Promise<void> {
-    if (!this.managed?.pendingSlugs().size) return;
+    if (!this.managed) return;
     await this.managed.drainPending();
-    const open = await this.engine.executeRaw(`SELECT 1 FROM persistence_requests WHERE source_id=$1 AND source_incarnation=$2::uuid AND intent->>'kind'='connector_v2_import' AND NOT (state = ANY($3::text[])) LIMIT 1`,
+    const open = await this.engine.executeRaw(`SELECT 1 FROM persistence_requests WHERE source_id=$1 AND source_incarnation=$2::uuid AND intent->>'kind' IN ('connector_v2_import','connector_v2_delete') AND NOT (state = ANY($3::text[])) LIMIT 1`,
       [this.row.id, this.row.incarnation, [...TERMINAL_STATES]]);
     if (open.length) throw new ConnectorWaitBudgetStop();
   }
 
   private async savePage(page: CollectorPage): Promise<PageSaved> {
     await this.check();
+    await this.supersede(page.item);
     const { engine, managed, row: { id } } = this;
     const { result, summary } = this.outcome;
     const wanted = slugifyPath(page.path);
@@ -376,7 +394,7 @@ class BrainRun {
     if (problem) return this.refuse(page, problem.code, problem.message);
     const markdown = withItem({ ...page, markdown: sanitizeForJsonb(page.markdown) }, this.source.account.service);
     if (markdown === null) return this.refuse(page, 'invalid_page', 'The page has no header, or one that can\'t name its item.');
-    if (this.saving.has(page.item) || managed?.pendingSlugs().has(wanted)) await this.landed();
+    if (managed?.pendingSlugs().has(wanted)) await this.landed();
     return this.attempt(page, wanted, async (): Promise<PageSaved> => {
       if (await purgedPageOfItem(engine, id, markdown, wanted)) { this.forget(page.item); return { status: 'removed_by_owner' }; }
       const own = (await pagesNamingItem(engine, id, 'collector_item', page.item)).filter(known => known.own);
@@ -390,7 +408,7 @@ class BrainRun {
       if (managed) {
         const failed = this.aside.get(page.item)?.requestId;
         if (failed) await writeHeldRetryPointer(engine, id, failed);
-        const done = await managed.importMarkdown(path, markdown);
+        const done = await managed.importMarkdown(path, markdown, page.item);
         if (done.purged) { this.forget(page.item); return { status: 'removed_by_owner' }; }
         if (done.status === 'imported') {
           summary.chunksCreated += done.chunks;
@@ -401,10 +419,10 @@ class BrainRun {
             summary.factsRetired += (await retireFactsFromPage(engine, { sourceId: id, slug, reason: retireReason, managed: true })).retired;
           }
         }
-        if (done.pending) this.saving.set(page.item, { slug, writeId: done.writeId!, part: page.part });
+        if (done.pending) this.open.set(page.item, { slug, writeId: done.writeId!, part: page.part });
         saved = { status: done.pending ? 'pending' : done.status === 'imported' ? 'saved' : 'unchanged', slug };
       } else saved = { status: await publishConnectorPage(this.ctx, { relPath: path, markdown, commitMessage: '', privateMessage: '', retireReason }) === 'unchanged' ? 'unchanged' : 'saved', slug };
-      if (saved.status !== 'pending') { this.forget(page.item); this.saving.delete(page.item); result[saved.status as 'saved' | 'unchanged']++; }
+      if (saved.status !== 'pending') { this.forget(page.item); result[saved.status as 'saved' | 'unchanged']++; }
       return saved;
     });
   }
@@ -430,12 +448,13 @@ class BrainRun {
   private async takeAway(item: string, proof: DeletionProof): Promise<PageDeleted> {
     if (proof !== 'service_deleted' && proof !== 'read_empty') throw new TypeError('A page is deleted only when the service said so.');
     await this.check();
+    await this.supersede(item);
     const page = await this.ownPage(item);
     if (!page) { this.forget(item); return { status: 'absent' }; }
     const { slug } = page;
     return this.attempt({ item }, slug, async (): Promise<PageDeleted> => {
       await deleteConnectorPage(this.ctx, `${slug}.md`, '', `the item was deleted at ${this.source.account.service}`);
-      if (this.managed?.pendingSlugs().has(slug)) { this.deleting.set(item, slug); return { status: 'pending', slug }; }
+      if (this.managed?.pendingSlugs().has(slug)) { this.open.set(item, { slug }); return { status: 'pending', slug }; }
       this.forget(item);
       this.outcome.result.deleted++;
       return { status: 'deleted', slug };

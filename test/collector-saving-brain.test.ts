@@ -301,6 +301,46 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
         expect((await pages(source))['posts/1']).toContain('One.');
       });
 
+      test('what came last about an item decides whether it stays set aside', async () => {
+        const { store, source } = await open();
+        await held(async release => {
+          const result = await store.withAccount(source, async run => {
+            for (const item of ['1', '2']) expect((await run.savePage(pageOf(item, 'First.'))).status).toMatch(/saved|pending/);
+            setTimeout(release, 200);
+            expect((await run.savePage(pageOf('1', 'Second.', { markdown: 'No header.' }))).status).toBe('refused');
+            await run.setAside({ item: '2' }, new Error('unreadable'));
+            await run.keep(2);
+          });
+          expect(result).toMatchObject({ saved: 2, pending: 0, aside: 2, stopped: null });
+        }, 15_000);
+        await due(source);
+        await store.withAccount(source, async run => {
+          expect(run.position<number>()).toBe(2);
+          expect(run.aside().map(({ item }) => item)).toEqual(['1']);
+        });
+        expect(Object.keys(await pages(source)).sort()).toEqual(['posts/1', 'posts/2']);
+      }, 30_000);
+
+      test('a page that a broken-off run still had on its way is not written over by another item', async () => {
+        const { store, source } = await open();
+        await held(async release => {
+          await store.withAccount(source, async run => { await run.savePage(pageOf('1', 'One.')); await make().loseLock(source); });
+          const readPageSnapshot = engine.readPageSnapshot;
+          try {
+            await store.withAccount(source, async run => {
+              engine.readPageSnapshot = (async (...args: Parameters<typeof readPageSnapshot>) => {
+                engine.readPageSnapshot = readPageSnapshot;
+                release();
+                while (!(await engine.executeRaw("SELECT 1 FROM persistence_requests WHERE source_id=$1 AND state='committed'", [source.id])).length) await Bun.sleep(20);
+                return readPageSnapshot.apply(engine, args);
+              }) as typeof readPageSnapshot;
+              expect(await run.savePage(pageOf('2', 'Two.', { path: 'posts/1.md' }))).toMatchObject({ status: 'refused', code: 'page_identity_changed' });
+            });
+          } finally { engine.readPageSnapshot = readPageSnapshot; }
+        });
+        expect((await pages(source))['posts/1']).toContain('One.');
+      }, 30_000);
+
       test('a position waits for the pages accepted before it', async () => {
         const { store, source } = await open();
         await store.withAccount(source, async run => { await run.keep(1); });
