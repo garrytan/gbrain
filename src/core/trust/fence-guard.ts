@@ -54,7 +54,7 @@ import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { OWNER_ONLY_READ_MODE_FN, ownerOnlyForm, ownerOnlySourceSql, ownerOnlyTimelineSql } from '../access/owner-only.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
 import { restoreFactRow, type FactPreimage } from '../generations/adapters/fact-rows.ts';
-import { FACT_FENCE_KIND, fenceOwnerKey, readFenceBlocks, type FenceBlocks } from '../generations/fence.ts';
+import { readFenceBlocks, type FenceBlocks } from '../generations/fence.ts';
 import { parseFactsFenceFor } from '../facts-fence.ts';
 
 
@@ -114,8 +114,9 @@ async function rowStayed(db: Pick<BrainEngine, 'executeRaw'>, sourceId: string, 
     const read = [blocks.body, blocks.timeline].flatMap(block => block === null ? [] : [parseFactsFenceFor(block, { slug: hold.slug })]);
     return !read.length || read.some(r => r.warnings.length > 0 || r.facts.some(f => f.active && f.rowNum === hold.row_num && f.claim === hold.fact && f.visibility === 'world'));
   };
-  const saves = await db.executeRaw<{ fence: FenceBlocks }>(`SELECT completeness->'fence' AS fence FROM derived_generations WHERE source_id = $1 AND kind = '${FACT_FENCE_KIND}' AND owner_key = $2
-      AND state <> 'held' AND id >= $3::bigint AND jsonb_typeof(completeness->'fence') = 'object'`, [sourceId, fenceOwnerKey(hold.slug), generation]);
+  const saves = await db.executeRaw<{ fence: FenceBlocks }>(`WITH RECURSIVE since AS (SELECT id, superseded_by, completeness FROM derived_generations WHERE id = $1::bigint
+      UNION ALL SELECT g.id, g.superseded_by, g.completeness FROM since s JOIN derived_generations g ON g.id = s.superseded_by AND g.id > s.id)
+    SELECT completeness->'fence' AS fence FROM since WHERE jsonb_typeof(completeness->'fence') = 'object'`, [generation]);
   if (!saves.every(save => has(save.fence))) return false;
   const versions = await db.executeRaw<{ compiled_truth: string; timeline: string | null }>(`SELECT v.compiled_truth, v.timeline FROM page_versions v JOIN pages p ON p.id = v.page_id
     WHERE p.source_id = $1 AND p.slug = $2 AND v.snapshot_at >= $3::timestamptz AND v.compiled_truth IS NOT NULL AND v.is_deleted IS NOT TRUE`, [sourceId, hold.slug, ended]);
@@ -160,6 +161,18 @@ export async function restatedPrivateRows(tx: BrainEngine, sourceId: string, slu
   for (const copy of await withEngineScope(tx, () => tx.listTrustedPrivateCopies(sourceId, slug, restated.map(r => ({ row_num: r.row_num, fact: r.fact, entity: r.entity_slug ?? null,
     said_by: r.claim_origin ? claimOriginTier(r.claim_origin) : null }))))) held.set(Number(copy.row_num), { from: copy.visibility, copy: { id: Number(copy.id), trust_tier: copy.trust_tier } });
   return held;
+}
+
+/** Of `rows`, the numbers of those whose fact was open for everyone when it ended, on a page that never had a narrower fact in the same words with a question to widen it. */
+export async function rowsOpenBefore(db: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slug: string, rows: readonly FenceFact[]): Promise<number[]> {
+  if (!rows.length) return [];
+  return (await db.executeRaw<{ row_num: number }>(`SELECT r.row_num FROM jsonb_to_recordset($3::text::jsonb) AS r(row_num integer, fact text)
+    WHERE EXISTS (SELECT 1 FROM facts w JOIN derived_generation_items i ON i.item_key = 'fact:' || w.id AND i.action = 'retired'
+        WHERE w.source_id = $1 AND w.source_markdown_slug = $2 AND w.fact = r.fact AND w.expired_at IS NOT NULL AND (i.preimage->>'row_num')::integer = r.row_num
+          AND i.preimage->>'visibility' = 'world' AND i.preimage->>'expired_at' IS NULL)
+      AND NOT EXISTS (SELECT 1 FROM facts c JOIN trust_proposals tp ON tp.related_table = 'facts' AND tp.related_id = c.id AND tp.before_state->'visibility' IS NOT NULL
+        WHERE c.source_id = $1 AND c.source_markdown_slug = $2 AND c.fact = r.fact AND c.visibility <> 'world')`,
+  [sourceId, slug, JSON.stringify(rows.map(r => ({ row_num: r.row_num, fact: r.fact })))])).map(r => Number(r.row_num));
 }
 
 const liveRowAt = async (db: BrainEngine, sourceId: string, slug: string, rowNum: number) => (await db.executeRaw<{ id: number; trust_tier: string }>(

@@ -16,7 +16,7 @@ import { parseFactsFence } from '../src/core/facts-fence.ts';
 import { factFenceItems, factPreimages, factRetireItem } from '../src/core/generations/adapters/fact-rows.ts';
 import { FACT_FENCE_KIND, publishFenceGeneration, readFenceBlocks } from '../src/core/generations/fence.ts';
 import { operationsByName, type OperationContext } from '../src/core/operations.ts';
-import { withCoordinatedWrite, withWriteTrust } from '../src/core/persistence/context.ts';
+import { withCoordinatedWrite, withTrustPromotion, withWriteTrust } from '../src/core/persistence/context.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { stampClaimOrigins } from '../src/core/trust/claim-origin-rows.ts';
 import { decideTrustProposal } from '../src/core/trust/proposals.ts';
@@ -61,6 +61,8 @@ class Brain {
   editSentence = () => this.byHand(this.text().replace('Short.', 'Another sentence.'));
   #write = (run: (tx: BrainEngine, stored: NonNullable<Awaited<ReturnType<BrainEngine['getPage']>>>) => Promise<unknown>) => this.engine.transaction(tx => withCoordinatedWrite(tx, ['default'],
     async () => run(tx, (await tx.getPage(KARIN, { sourceId: 'default' }))!), TEST_WRITE_ATTRIBUTION));
+  set = (sql: string, params: unknown[] = []) => this.#write(tx => tx.executeRaw(sql, params));
+  confirm = (id: number) => this.#write(tx => withTrustPromotion(tx, 'user_confirmed', () => tx.executeRaw("UPDATE facts SET trust_tier='user_confirmed' WHERE id=$1", [id])));
   #rows = () => extractFactsFromFenceText(parseFactsFence(this.text()).facts, KARIN, 'default');
   /** What the nightly run of 0.60.897.0 did with a later row in the words of an earlier private one. */
   nightOf897 = async (id: number) => {
@@ -137,17 +139,18 @@ for (const backend of testBackends()) describe(backend, () => {
     });
   }
 
-  for (const [how, tell] of [
+  for (const ownConfirmed of [false, true]) for (const [how, tell] of [
     ['an agent on this machine', async (b: Brain) => {
       await b.byHand(page.replace(/\| 1 \|.*\n/, ''));
       for (const visibility of ['private', 'world']) expect(await b.told({ visibility })).toBe('inserted');
     }],
     ['the page', (b: Brain) => b.byHand(b.text().replace(/(\| )1( \|.*\| )private( \|.*\n)/, '$&$12$2world$3'))],
-  ] as const) scenario(`a fact told privately and later for everyone is there for everyone again after the update: told through ${how}`, async b => {
+  ] as const) scenario(`a fact told privately and later for everyone is there for everyone again after the update: told through ${how}${ownConfirmed ? ', the private one confirmed' : ''}`, async b => {
     await tell(b);
     const live = (await b.facts()).filter(f => f.live);
     expect(live.map(f => f.visibility)).toEqual(['private', 'world']);
     expect(await b.everyoneHears()).toBe(true);
+    if (ownConfirmed) await b.confirm(live[0]!.id);
     await b.nightOf897(live[1]!.id);
     expect(await b.everyoneHears()).toBe(false);
     for (let night = 0; night < 2; night++) {
@@ -184,6 +187,8 @@ for (const backend of testBackends()) describe(backend, () => {
     expect(await b.everyoneHears()).toBe(true);
   });
 
+  const confirmed = (b: Brain) => b.engine.executeRaw("SELECT id, row_num FROM facts WHERE visibility='world' AND trust_tier='user_confirmed' AND expired_at IS NULL");
+  const belowTheRepetition = (text: string) => text.replace(/\| 2( \|.*\n)/, (row, rest) => `${row}| 3${rest.replace('origin: user, told to an agent', '')}`);
   const staysOpen = async (b: Brain) => {
     for (const next of [b.night, b.night, b.editSentence, b.night]) {
       await next();
@@ -198,8 +203,45 @@ for (const backend of testBackends()) describe(backend, () => {
     const asked = (await b.engine.executeRaw<{ id: number }>("SELECT id FROM trust_proposals WHERE status='pending' AND related_id <> $1", [copy.id])).map(p => Number(p.id));
     expect(asked).toHaveLength(1);
     expect((await decideTrustProposal(b.engine, asked[0]!, 'accept', { confirmation: { via: 'tty' } })).status).toBe('accepted');
-    expect(await b.everyoneHears()).toBe(true);
+    const told = await confirmed(b);
+    expect(told).toHaveLength(1);
     await staysOpen(b);
+    expect(await confirmed(b)).toEqual(told);
+  });
+
+  for (const ended of [false, true]) scenario(`a fact that the owner writes on the page for everyone and confirms stays confirmed below a repetition that ${ended ? 'an older version ended' : 'waits'}`, async b => {
+    const { copy } = await repeated(b);
+    if (ended) await b.nightOf897(copy.id);
+    await b.byHand(belowTheRepetition(b.text()));
+    await b.confirm((await b.facts()).find(f => f.live && f.visibility === 'world')!.id);
+    const told = await confirmed(b);
+    expect(told).toHaveLength(1);
+    await staysOpen(b);
+    expect(await confirmed(b)).toEqual(told);
+  });
+
+  scenario('a fact that somebody writes on the page for everyone stays there below two repetitions', async b => {
+    await repeated(b);
+    expect(await b.agentRepeats()).toBe('inserted');
+    await b.byHand(b.text().replace(/\| 3( \|.*\n)/, (row, rest) => `${row}| 4${rest.replace('origin: user, told to an agent', '')}`));
+    await staysOpen(b);
+    expect((await b.facts()).filter(f => f.live).map(f => [f.visibility, f.row_num])).toEqual([['private', 1], ['private', 2], ['private', 3], ['world', 4]]);
+  });
+
+  scenario('a second repetition that has no fact of its own stays a repeat after the owner forgets his fact', async b => {
+    const { own, copy } = await repeated(b);
+    await b.nightOf897(copy.id);
+    await b.night();
+    await b.byHand(b.text().replace(/\| 2( \|.*\n)/, '$&| 3$1'));
+    await b.set('UPDATE facts SET expired_at=now(), row_num=NULL WHERE row_num=3');
+    await b.set("UPDATE trust_proposals SET status='superseded' WHERE related_id <> $1", [copy.id]);
+    await b.byHand(b.text().replace(/\| 1 \|.*\n/, ''));
+    await b.set('UPDATE facts SET expired_at=now(), row_num=NULL WHERE row_num=3');
+    expect((await b.facts()).some(f => f.id === own.id && f.live)).toBe(false);
+    for (let night = 0; night < 2; night++) {
+      await b.night();
+      expect(await b.everyoneHears()).toBe(false);
+    }
   });
 
   for (const [when, before] of [
@@ -209,7 +251,7 @@ for (const backend of testBackends()) describe(backend, () => {
   ] as const) scenario(`a fact that somebody writes on the page for everyone after ${when} stays there for everyone`, async b => {
     const { copy } = await repeated(b);
     await before(b, copy.id);
-    await b.byHand(b.text().replace(/\| 2( \|.*\n)/, (row, rest) => `${row}| 3${rest.replace('origin: user, told to an agent', '')}`));
+    await b.byHand(belowTheRepetition(b.text()));
     await staysOpen(b);
     expect((await b.facts()).filter(f => f.live).map(f => [f.visibility, f.row_num])).toEqual([['private', 1], ['private', 2], ['world', 3]]);
   });

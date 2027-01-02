@@ -67,7 +67,7 @@ import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { withEngineScope } from '../engine-scope.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
 import { withoutCallerAccess } from '../search/private-visibility.ts';
-import { askToWiden, endedHolds, heldWidenings, holdOfRow, restatedPrivateRows, returnEndedHolds, type EndedHold } from '../trust/fence-guard.ts';
+import { askToWiden, endedHolds, heldWidenings, holdOfRow, restatedPrivateRows, returnEndedHolds, rowsOpenBefore, type EndedHold } from '../trust/fence-guard.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { withWriteTrust } from '../persistence/context.ts';
 import { deriveTrust, recordTaintEdges } from '../trust/taint.ts';
@@ -251,7 +251,8 @@ async function refuseDestructiveReconcileOnStaleCache(
  * write gate at it (an owner page never runs it). Held rows go to
  * write_gate_holds, rejected rows are skipped; inserted rows get input edges
  * and flag receipts. A row that restates a more trusted private fact is saved
- * private and the owner is asked, as on a page write (trust/fence-guard.ts).
+ * private and the owner is asked, as on a page write (trust/fence-guard.ts),
+ * unless its fact was open before it ended.
  */
 type ReconcileRow = Parameters<BrainEngine['insertFacts']>[0][number] & Pick<FenceExtractedFact, 'claim_origin'>;
 async function insertReconciledFacts<F extends ReconcileRow>(
@@ -263,6 +264,7 @@ async function insertReconciledFacts<F extends ReconcileRow>(
   const allowed = inserts.filter((_, i) => decisions[i].action === 'insert');
   const flags = decisions.filter(d => d.action === 'insert');
   const restated = await restatedPrivateRows(tx, sourceId, slug, allowed);
+  for (const row of await rowsOpenBefore(tx, sourceId, slug, allowed.filter(f => restated.has(f.row_num)))) restated.delete(row);
   const inserted = allowed.length === 0 ? { inserted: 0, ids: [] as number[] }
     : await tx.insertFacts(allowed.map(f => ({ ...f, ...(restated.has(f.row_num) ? { visibility: restated.get(f.row_num)!.from as ReconcileRow['visibility'] } : {}), superseded_by_row: undefined })), { source_id: sourceId }); // gbrain-allow-direct-insert: extract_facts cycle phase reconciles fence → DB
   await stampClaimOrigins(tx, inserted.ids, allowed, () => derivation.trust);
@@ -330,7 +332,7 @@ async function listExistingFactsForPage(
   return withoutCallerAccess(() => withEngineScope(engine, () => engine.executeRaw<ExistingPageFact>(
     `SELECT id, fact, source, row_num, superseded_by, expired_at, kind, visibility, notability, context,
             valid_from, valid_until, confidence, claim_metric, claim_value, claim_unit, claim_period,
-            embedding IS NOT NULL AS has_embedding,
+            trust_tier, embedding IS NOT NULL AS has_embedding,
             (NOT ${REDERIVE_READABLE_SQL} OR EXISTS (SELECT 1 FROM needs_rederive nr WHERE nr.derived_table = 'facts' AND nr.derived_id = facts.id::text AND nr.reason <> 'input_lowered')) AS needs_rederive
        FROM facts
       WHERE source_id = $1
@@ -555,7 +557,7 @@ async function planFenceReconcile(db: BrainEngine, page: PageFenceInput, slug: s
   // #1781: duplicate ACTIVE rows (same claim and source) index once.
   const existing = await listExistingFactsForPage(db, slug, sourceId);
   const holds = ended ?? await endedHolds(db, sourceId, slug);
-  const duplicates = await repeatsOfReadableRows(db, sourceId, parsed.facts, existing, holds);
+  const duplicates = await repeatsWithoutOwnFact(db, sourceId, parsed.facts, existing, holds);
   const extracted = await filterPurgedExtractedFacts(
     db,
     sourceId,
@@ -629,15 +631,23 @@ async function planFenceReconcile(db: BrainEngine, page: PageFenceInput, slug: s
   return { fenceRows: parsed.facts.length, copies, read, extracted, matched, stale: retired, updates, toInsert, returning, replaced, kept, chain, inSync };
 }
 
-/** The repeated rows of a facts table (`repeatedFenceRows`). A row that says `world` while its fact is held narrower is no row another one repeats: what the owner tells for everyone below it stays. */
-async function repeatsOfReadableRows(db: BrainEngine, sourceId: string, rows: ParsedFact[], existing: readonly ExistingPageFact[], holds: readonly EndedHold[]): Promise<Map<number, number>> {
-  const repeats = repeatedFenceRows(rows), first = new Set(repeats.values());
-  const wide = rows.filter(r => first.has(r.rowNum) && r.visibility === 'world');
-  const narrower = existing.filter(f => f.expired_at == null && f.visibility !== 'world' && wide.some(r => r.rowNum === Number(f.row_num) && r.claim === f.fact));
-  const held = await heldWidenings(db, sourceId, narrower.map(f => Number(f.id)));
-  const waiting = new Set([...narrower.filter(f => held.has(Number(f.id))).map(f => Number(f.row_num)),
-    ...wide.filter(r => holdOfRow(holds, { row_num: r.rowNum, fact: r.claim, visibility: r.visibility })).map(r => r.rowNum)]);
-  return waiting.size ? repeatedFenceRows(rows.filter(r => !waiting.has(r.rowNum))) : repeats;
+/**
+ * The rows of a facts table that repeat another (`repeatedFenceRows`) and have no fact of their own to keep. Two kinds of row stay:
+ * one the owner confirmed for everyone, and one whose fact stands below a row that says `world` while its fact is held narrower,
+ * because what somebody told for everyone is no repeat of what nobody else can read.
+ */
+async function repeatsWithoutOwnFact(db: BrainEngine, sourceId: string, rows: ParsedFact[], existing: readonly ExistingPageFact[], holds: readonly EndedHold[]): Promise<Map<number, number>> {
+  const repeats = repeatedFenceRows(rows);
+  if (!repeats.size) return repeats;
+  const involved = new Map(rows.filter(r => repeats.has(r.rowNum) || [...repeats.values()].includes(r.rowNum)).map(r => [r.rowNum, r]));
+  const live = new Map(existing.filter(f => f.expired_at == null && involved.get(Number(f.row_num))?.claim === f.fact).map(f => [Number(f.row_num), f]));
+  const ended = new Set([...involved.values()].filter(r => holdOfRow(holds, { row_num: r.rowNum, fact: r.claim, visibility: r.visibility })).map(r => r.rowNum));
+  const narrower = [...live].filter(([row, f]) => f.visibility !== 'world' && involved.get(row)!.visibility === 'world');
+  const held = await heldWidenings(db, sourceId, narrower.map(([, f]) => Number(f.id)));
+  const waiting = new Set([...ended, ...narrower.filter(([, f]) => held.has(Number(f.id))).map(([row]) => row)]);
+  const among = waiting.size ? repeatedFenceRows(rows.filter(r => !waiting.has(r.rowNum))) : repeats;
+  const confirmed = (f?: ExistingPageFact) => f?.visibility === 'world' && f.trust_tier === 'user_confirmed';
+  return new Map([...repeats].filter(([row, of]) => (!confirmed(live.get(row)) || confirmed(live.get(of))) && (among.has(row) || !live.has(row) && !ended.has(row))).map(([row, of]) => [row, among.get(row) ?? of]));
 }
 
 /**
