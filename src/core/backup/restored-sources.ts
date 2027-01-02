@@ -2,13 +2,16 @@
  * The settings a source keeps when a backup restore detaches it. A restore replaces the config of a source whose
  * connector or checkout it detaches (quarantine.ts), so nothing of the old machine can run. Besides the display settings
  * these survive: `owner_only` (written out, because the source kind that can imply it is dropped with the connector), an
- * `extract_atoms` opt-out, the kind of a skills source, which keeps it out of automatic routing (#13025), and OWNER_CHOICES.
- * They say how gbrain treats the source's pages and files; none names a path, an account or a key, and none starts anything.
+ * `extract_atoms` opt-out, the kind of a skills source, which keeps it out of automatic routing (#13025), which account a
+ * collector's source belongs to, and OWNER_CHOICES. They say how gbrain treats the source's pages and files; none names a
+ * path or a key, and none starts anything: automatic sync is off until the owner turns it on.
  * The restore names every other setting it takes away.
  */
 import { isOwnerOnlySourceConfig, OWNER_ONLY_FLAG } from '../access/owner-only.ts';
+import { COLLECTOR_KIND } from '../connectors/collector-config.ts';
 import { extractAtomsOffConfig } from '../cycle/source-atom-policy.ts';
 import type { BrainEngine } from '../engine.ts';
+import { isMessageApp } from '../messages/types.ts';
 import { parseSourceConfig } from '../sources-load.ts';
 
 /** The kinds of a source that holds skill bundles, not pages. */
@@ -24,12 +27,22 @@ const OWNER_CHOICES = [
   'precedence', 'role', 'pull_strategy', 'slug_root_mode',
 ] as const;
 
+/**
+ * What a collector's source is found by, with what the owner chose for it. Without them the next collecting would make a
+ * second source for the same account, and what was collected between the backup and the restore would be in neither.
+ * A source of chats comes back owner-only: new messages go into it at once, so its owner shares it again himself.
+ */
+const COLLECTOR_IDENTITY = ['kind', 'service', 'account_id', 'account_label', 'settings'] as const;
+
+const kept = (config: Record<string, unknown>, keys: readonly string[]): Record<string, unknown> => Object.fromEntries(keys.filter(key => Object.hasOwn(config, key)).map(key => [key, config[key]]));
+
 export function settingsKeptOnRestore(config: Record<string, unknown>): Record<string, unknown> {
   return {
-    ...(isOwnerOnlySourceConfig(config) ? { [OWNER_ONLY_FLAG]: true } : {}),
+    ...(isOwnerOnlySourceConfig(config) || config.kind === COLLECTOR_KIND && isMessageApp(config.service) ? { [OWNER_ONLY_FLAG]: true } : {}),
     ...(extractAtomsOffConfig(config) ? { extract_atoms: false } : {}),
     ...(SKILL_SOURCE_KINDS.has(config.kind) ? { kind: config.kind } : {}),
-    ...Object.fromEntries(OWNER_CHOICES.filter(key => Object.hasOwn(config, key)).map(key => [key, config[key]])),
+    ...(config.kind === COLLECTOR_KIND ? kept(config, COLLECTOR_IDENTITY) : {}),
+    ...kept(config, OWNER_CHOICES),
   };
 }
 
