@@ -19,7 +19,7 @@ import { importFromContent, verifyPageReadable, type ParsedPage } from '../impor
 import { classifyImportHold, comparableFrontmatter, frontmatterBodyOffset, frontmatterHoldMessageWithoutKeys, needsEmptyTimelineSentinel, parseMarkdown, resolveParsedSubtype, splitBody, serializePageToMarkdown, resolveSourceLocalFilePath, type ParsedMarkdown, type ParseOpts } from '../markdown.ts';
 import { alignWithStored } from './align-stored.ts';
 import { keepStoredFlushStart, trimBody } from '../trim-body.ts';
-import { keptWithoutTag, secretOnlyInRawText } from './kept-import-file.ts';
+import { keptWithoutTag, secretOnlyInRawStream, secretOnlyInRawText } from './kept-import-file.ts';
 import { markedFileText, type MarkedText } from './label-mark-text.ts';
 import { assertLargePageReplacement, emptyOverwriteRefusal } from './large-page-guard.ts';
 import { readCanonicalAsImported } from '../frontmatter-inference.ts';
@@ -146,7 +146,7 @@ import { suppliedTrustMarkerView } from '../trust/channel.ts';
 import { gateInput } from '../trust/gate-outcomes.ts';
 import { captureBenignSegmentedTagAck, captureBenignTranscriptAck, reapplyPreservedTranscriptAck, resolvePageGateAfterApply, tagsHaveInstructionHit, type PriorAcknowledgedReceipt } from '../trust/transcript-metadata-edit.ts';
 import { PUSH_SCAN_MAX_FILE_BYTES } from '../page-size-policy.ts';
-import { fileContentHash, FileBytes, isStreamedContent, LARGE_FILE_MIN_BYTES, StreamedFileContent } from './large-file.ts';
+import { contentPieces, fileContentHash, FileBytes, isStreamedContent, LARGE_FILE_MIN_BYTES, StreamedFileContent } from './large-file.ts';
 import { bindOrigin } from './origin-guard.ts';
 import { assertGuestWriterAtPublication, insertGuestMark, refuseRemoteGuestDelete } from '../guests/admission.ts';
 import { skipsGuestNote } from '../guests/derived.ts';
@@ -610,17 +610,20 @@ export async function prepareFileTarget(engine: BrainEngine, row: Pick<WriteRequ
 /**
  * `text` with the label lines changed (label-mark-text.ts), differing from the page with that label in nothing it did not
  * already differ in; else the fields it would newly differ in. A page imported before gbrain read a title, type or date
- * from the path of a file without a header holds the plain reading, so that one is tried as well.
+ * from the path of a file without a header holds the plain reading, so that one is tried as well. `head`: `text` is only
+ * the head of a file too large to hold, so its body says nothing, and all it says beside the body has to be the page's.
  */
-export async function markedFile(engine: BrainEngine, slug: string, sourcePath: string, text: string, edit: LabelEdit, snapshot: PageSnapshot, activePack?: ParseOpts['activePack']): Promise<MarkedText | { keys: string[] }> {
-  snapshot = (await materializedSnapshot(engine, snapshot))!;
+export async function markedFile(engine: BrainEngine, slug: string, sourcePath: string, text: string, edit: LabelEdit, snapshot: PageSnapshot, activePack?: ParseOpts['activePack'], head = false): Promise<MarkedText | { keys: string[] }> {
+  snapshot = head ? { ...snapshot, page: { ...withoutBody(snapshot.page), compiled_truth: '', timeline: '' } as PageSnapshot['page'] } : (await materializedSnapshot(engine, snapshot))!;
   const page = { ...snapshot.page, frontmatter: labelEditedFrontmatter(snapshot.page.frontmatter ?? {}, edit) };
-  const held = new Set(await fileSnapshotDifference(engine, slug, text, snapshot, sourcePath, activePack));
+  const differs = async (content: string, from: PageSnapshot) => (await fileSnapshotDifference(engine, slug, content, from, sourcePath, activePack)).filter(key => !head || (key !== 'body' && key !== 'timeline'));
+  const held = new Set(await differs(text, snapshot));
+  if (head && held.size) return { keys: [...held] };
   let keys: string[] | null = null;
   for (const infer of [true, false]) {
     const marked = markedFileText(slug, sourcePath, text, edit, activePack, infer);
     if (!marked) continue;
-    const added = (await fileSnapshotDifference(engine, slug, marked.text, { ...snapshot, page }, sourcePath, activePack)).filter(key => !held.has(key));
+    const added = (await differs(marked.text, { ...snapshot, page })).filter(key => !held.has(key));
     if (!added.length) return marked;
     keys ??= added;
   }
@@ -631,31 +634,34 @@ const MARK_PIECE_BYTES = 1024 * 1024;
 /**
  * The file a label mark publishes over one that holds the page: its own bytes with the label lines changed. It must still hold
  * the page, with the label, or the mark refuses and names what differs. A file too large for one string is changed in its
- * head and the rest is copied piece by piece. `secrets`: gbrain's own rendering would not show a secret the header has.
+ * head and the rest is copied piece by piece. `secrets`: the file, text included, shows a secret that gbrain's own rendering
+ * of the page does not (one in a comment or in a withdrawn row).
  */
-async function labelMarkFile(engine: BrainEngine, file: { slug: string; path: string; before: Buffer | FileBytes; sourcePath: string; snapshot: PageSnapshot; activePack?: ParseOpts['activePack']; content: string | Uint8Array | StreamedFileContent | null },
+async function labelMarkFile(engine: BrainEngine, file: { slug: string; path: string; before: Buffer | FileBytes; sourcePath: string; snapshot: PageSnapshot; activePack?: ParseOpts['activePack']; content: string | Uint8Array | StreamedFileContent },
   mark: NonNullable<NonNullable<Parameters<typeof prepareFileTarget>[5]>['labelMark']>): Promise<{ content: string | StreamedFileContent; secrets: boolean }> {
   const { slug, path, before, sourcePath, snapshot, activePack } = file;
-  const frontmatter = labelEditedFrontmatter(snapshot.page.frontmatter ?? {}, mark.edit);
-  const rendered = typeof file.content === 'string' ? file.content : serializePageToMarkdown({ ...withoutBody(snapshot.page), frontmatter, compiled_truth: '', timeline: '' }, snapshot.tags);
-  const header = (text: string) => typeof file.content === 'string' ? text : /^\uFEFF?\s*---[ \t]*\r?\n[\s\S]*?\n---[ \t]*(?:\r?\n|$)/.exec(text)?.[0] ?? '';
+  const secrets = async (content: string | StreamedFileContent) => typeof content === 'string' && typeof file.content === 'string' ? secretOnlyInRawText(content, file.content)
+    : secretOnlyInRawStream(contentPieces(engine, content), () => contentPieces(engine, file.content));
   if (before.length <= PUSH_SCAN_MAX_FILE_BYTES && !segmentedOverCeiling(snapshot.page)) {
     const marked = await markedFile(engine, slug, sourcePath, Buffer.from(before.subarray()).toString('utf8'), mark.edit, snapshot, activePack);
     if (!('text' in marked)) throw labelEditRefused(snapshot.page, marked.keys, mark.edit);
     mark.read?.(marked);
-    return { content: marked.text, secrets: secretOnlyInRawText(header(marked.text), rendered) };
+    return { content: marked.text, secrets: await secrets(marked.text) };
   }
   const head = Buffer.from(before.subarray(0, FRONTMATTER_HEAD_MAX_BYTES));
-  const at = head.lastIndexOf(10) + 1;
-  const marked = markedFileText(slug, sourcePath, head.subarray(0, at).toString('utf8'), mark.edit, activePack);
-  if (!marked || !Buffer.from(head.subarray(0, at).toString('utf8'), 'utf8').equals(head.subarray(0, at))) throw labelEditRefused(snapshot.page, [], mark.edit);
+  let at = head.lastIndexOf(10) + 1;
+  // A first line longer than the head has no line end to cut at; the cut falls between two characters.
+  if (!at) for (at = head.length - 1; at > 0 && (head[at]! & 0xc0) === 0x80;) at--;
+  const text = head.subarray(0, at).toString('utf8');
+  const marked = Buffer.from(text, 'utf8').equals(head.subarray(0, at)) ? await markedFile(engine, slug, sourcePath, text, mark.edit, snapshot, activePack, true) : { keys: [] };
+  if (!('text' in marked)) throw labelEditRefused(snapshot.page, marked.keys, mark.edit);
   const content = await StreamedFileContent.measure(engine, async function* () {
     yield marked.text;
     const bytes = FileBytes.open(path);
     try { for (let from = at; from < bytes.length; from += MARK_PIECE_BYTES) yield bytes.subarray(from, from + MARK_PIECE_BYTES); } finally { bytes.close(); }
   });
-  content.frontmatter = frontmatter;
-  return { content, secrets: secretOnlyInRawText(header(marked.text), rendered) };
+  content.frontmatter = labelEditedFrontmatter(snapshot.page.frontmatter ?? {}, mark.edit);
+  return { content, secrets: await secrets(content) };
 }
 
 /** prepareFileTarget's comparison of the file at `path` (`before`, its bytes or a piecewise reading) with the snapshot. */

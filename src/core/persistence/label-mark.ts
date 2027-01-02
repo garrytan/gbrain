@@ -20,6 +20,7 @@ import type { PageSnapshot } from '../page-state/types.ts';
 import { loadActivePackForEngine } from '../schema-pack/engine-resolution.ts';
 import { raisePageLabelGuard } from '../trust/page-write.ts';
 import { contentHash } from '../utils.ts';
+import { scannerSlugRootMode, scannerSourcePath } from '../write-through.ts';
 import { withTrustKeep } from './context.ts';
 import type { PreparedMutation } from './coordinator.ts';
 import { labelEditedFrontmatter, readLabelEdit, type LabelEdit } from './label-edit.ts';
@@ -27,6 +28,7 @@ import type { MarkedText } from './label-mark-text.ts';
 import type { StreamedFileContent } from './large-file.ts';
 import type { WriteRequest } from './model.ts';
 import { pageDatabaseOnlyPublication, prepareFileTarget, segmentedContentHash, unreadPageFile } from './page-prepare.ts';
+import { bindOrigin } from './origin-guard.ts';
 import { sealAppliedPage, segmentedRebuildOwed } from './segmented-apply.ts';
 
 export const LABEL_MARK_INTENT = 'managed_maintenance_page_label';
@@ -80,9 +82,11 @@ export async function prepareLabelMark(engine: BrainEngine, row: WriteRequest): 
   let marked: MarkedText | null = null;
   const file = row.worktree_id ? await prepareFileTarget(engine, row, snapshot, await labelMarkContent(engine, snapshot, edit), undefined,
     { activePack: pack?.manifest, labelMark: { edit, read: reading => { marked = reading; } } }) : undefined;
+  const sourcePath = file && file.content !== null && !snapshot.page.source_path ? scannerSourcePath(file.root, file.path, await scannerSlugRootMode(engine, row.source_id, file.root)) : undefined;
   return { observedRevision: snapshot.revision, file, ...await pageDatabaseOnlyPublication(engine, row, file),
     apply: async tx => {
       await applyLabelMark(tx, snapshot, edit, marked);
+      if (sourcePath) await bindOrigin(tx, { sourceId: row.source_id, slug: row.slug, sourcePath, onlyIfUnset: true });
       return { status: 'created_or_updated', slug: row.slug, source_id: row.source_id, chunks: 0, noop: false };
     } };
 }

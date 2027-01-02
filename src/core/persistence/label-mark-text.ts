@@ -49,5 +49,5 @@ export function markedFileText(slug: string, sourcePath: string, text: string, e
     return digest((key === 'title' ? page.title : key === 'type' ? page.type : key === 'tags' ? page.tags : page.frontmatter[key]) ?? null);
   };
   const lost = lines.filter(line => value(before, line) !== value(plain, line));
-  return fits(bom + block.replace('---\n', `---\n${lost.map(line => `${line}\n`).join('')}`) + bare, before);
+  return fits(bom + `---\n${lost.map(line => `${line}\n`).join('')}${block.slice(4)}` + bare, before);
 }

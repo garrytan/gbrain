@@ -113,6 +113,11 @@ export class StreamedFileContent {
 async function* pieces(source: AsyncIterable<string | Uint8Array>): AsyncIterable<Uint8Array> {
   for await (const piece of source) yield typeof piece === 'string' ? Buffer.from(piece, 'utf8') : piece;
 }
+/** The bytes of a file target's content, in pieces. */
+export async function* contentPieces(engine: BrainEngine, content: string | Uint8Array | StreamedFileContent): AsyncIterable<Uint8Array> {
+  if (content instanceof StreamedFileContent) yield* content.pieces(engine);
+  else yield typeof content === 'string' ? Buffer.from(content, 'utf8') : content;
+}
 export function isStreamedContent(content: unknown): content is StreamedFileContent { return content instanceof StreamedFileContent; }
 /** UTF-8 byte length of a file target's content. */
 export function fileContentBytes(content: string | Uint8Array | StreamedFileContent): number {

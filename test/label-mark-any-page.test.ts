@@ -15,12 +15,14 @@
  *    Postgres with DATABASE_URL.
  */
 import { describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { AuthInfo } from '../src/core/operations.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { importFile } from '../src/core/import-file.ts';
+import { readPageBodyPolicy } from '../src/core/page-body/limits.ts';
+import { importStreamedMarkdownFile } from '../src/core/page-body/streamed-import.ts';
 import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
 import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
 import { markedFileText } from '../src/core/persistence/label-mark-text.ts';
@@ -201,6 +203,43 @@ for (const backend of testBackends()) describe(`[${backend}] any page can be mad
     await performManagedSync(engine, { ...OPTS, full: true });
     for (const slug of slugs) expect({ slug, visibility: (await state(engine, slug)).visibility }).toEqual({ slug, visibility: 'private' });
   }, { databaseUrl, setup }), 240_000);
+
+  test('a secret that only the file still shows, in a purged row of a page in pieces, keeps the commit in the push check', () => managedBrain(async ({ engine, root }) => {
+    const secret = `ghp_${'a1B2c3D4e5F6'.repeat(3)}`, claim = `The deploy key is ${secret}`;
+    const text = (title: string) => `---\ntitle: ${title}\ntype: note\n---\n\n## Facts\n\n<!--- gbrain:facts:begin -->\n${FACT_ROWS}| 2 | ${title === 'Keyed' ? claim : 'Likes green tea'} | fact | 1.0 | world | medium | 2026-10-01 |  | test |  |\n<!--- gbrain:facts:end -->\n\n${LONG}`;
+    writeAll(root, { 'notes/keyed-example': text('Keyed'), 'notes/plain-example': text('Plain') }); commit(root);
+    await performManagedSync(engine, OPTS); await settleManagedGitEffects(engine);
+    await engine.executeRaw(`INSERT INTO fact_purges (source_id, visibility, subject, fact_hash, actor, reason) SELECT 'default', 'world', '*', gbrain_fact_fingerprint(c), 'local_cli:test', 'page purge' FROM unnest($1::text[]) c`, [[claim, 'Likes green tea']]);
+    for (const [slug, adopted] of [['notes/keyed-example', true], ['notes/plain-example', false]] as const) {
+      expect((await kept(engine, 'default', slug)).body_storage).toBe('segmented');
+      await markPrivate(engine, [slug]); await settleManagedGitEffects(engine);
+      expect(git(root, 'show', '--stat=200', '--format=', 'HEAD')).toContain(`${slug}.md`);
+      expect({ slug, adopted: git(root, 'log', '-1', '--format=%B').includes('gbrain-adopted:') }).toEqual({ slug, adopted });
+    }
+  }, { databaseUrl, setup }), 240_000);
+
+  test('a file too large to hold as one string changes by the label alone', () => managedBrain(async ({ engine, root }) => {
+    const big = LONG.repeat(Math.ceil((26 * 1024 * 1024) / LONG.length));
+    const shapes = { 'meetings/2026-01-02-big-example': `Quokka call notes.\n\n${big}`, 'notes/big-line-example': `\uFEFF${'Quokka é '.repeat(40_000)}\n\n${big}` };
+    writeAll(root, shapes); commit(root);
+    // An import that reads a file without a header as it is, before the brain is managed: no title or date from its path.
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+    for (const slug of Object.keys(shapes)) {
+      const path = join(root, `${slug}.md`);
+      expect(await importStreamedMarkdownFile(engine, path, `${slug}.md`, { noEmbed: true, sourceId: 'default', inferFrontmatter: false }, statSync(path), await readPageBodyPolicy(engine))).toMatchObject({ status: 'imported' });
+    }
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+    for (const [slug, text] of Object.entries(shapes)) {
+      const before = await kept(engine, 'default', slug);
+      await markPrivate(engine, [slug]); await settleManagedGitEffects(engine);
+      const bom = text.startsWith('\uFEFF') ? '\uFEFF' : '', file = onDisk(root, slug);
+      expect({ slug, head: file.slice(0, 120), whole: file === bom + BLOCK + text.slice(bom.length) }).toEqual({ slug, head: (bom + BLOCK + text.slice(bom.length)).slice(0, 120), whole: true });
+      expect({ slug, ...await kept(engine, 'default', slug) }).toEqual({ slug, ...before });
+    }
+    const marked = Object.fromEntries(await Promise.all(Object.keys(shapes).map(async slug => [slug, await state(engine, slug)] as const)));
+    await performManagedSync(engine, { ...OPTS, full: true }); await settleManagedGitEffects(engine);
+    for (const slug of Object.keys(shapes)) expect({ slug, ...await state(engine, slug) }).toEqual({ slug, ...marked[slug]!, visibility: 'private' });
+  }, { databaseUrl, setup }), 600_000);
 
   test('without managed persistence, the same files in a checkout take the label the same way', async () => {
     const home = mkdtempSync(join(tmpdir(), 'gbrain-label-mark-'));

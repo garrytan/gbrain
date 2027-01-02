@@ -248,7 +248,7 @@ export async function labelMarkRefusal(engine: BrainEngine, snapshot: PageSnapsh
     if (error.detail !== 'file_database_drift') return null;
     const local = (error as OperationError & { localEdit?: { root: string; path: string } }).localEdit;
     let text: string | null = null;
-    try { if (local && statSync(local.path).size <= PUSH_SCAN_MAX_FILE_BYTES) text = readSyncFile(local.root, local.path)?.toString('utf8') ?? null; }
+    try { if (local && !segmentedOverCeiling(snapshot.page) && statSync(local.path).size <= PUSH_SCAN_MAX_FILE_BYTES) text = readSyncFile(local.root, local.path)?.toString('utf8') ?? null; }
     catch { text = null; } // silent-read-ok: an unreadable file leaves the refusal standing, without naming what differs.
     return { reason: 'file_database_drift', keys: local && text !== null ? await fileSnapshotDifference(engine, slug, text, snapshot, relative(local.root, local.path).split(sep).join('/')) : [],
       next: local ? `gbrain sources reconcile ${sourceId} ${slug} --preview` : error.suggestion ?? '', error };
