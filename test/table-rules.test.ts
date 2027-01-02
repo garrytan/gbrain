@@ -29,7 +29,8 @@ import { resolveRepairScope, runRepair } from '../src/core/repair/core.ts';
 import { orphanChildrenRepair } from '../src/core/repair/orphan-children.ts';
 import { tableRulesRepair } from '../src/core/repair/table-rules.ts';
 import { lostTableRules, MAIN_TABLES, repairTableRules, tableRulesLine } from '../src/core/table-rules.ts';
-import { dropSetAsideOfErased, dropSetAsideOfSource, openSetAside, setAsideAccess, setAsideRows } from '../src/core/set-aside.ts';
+import { dropSetAsideOfErased, openSetAside, setAsideAccess, setAsideRows } from '../src/core/set-aside.ts';
+import { deleteSourceRow } from '../src/core/source-delete.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -263,7 +264,7 @@ for (const kind of testBackends()) describe(`rules of the main tables (${kind})`
     for (const [what, source, pages] of [['link between them', null, [one, two]], ['of one', 'one', [one]], ['of a page that moved from one to two', 'one', [two]], ['of two', 'two', [two]],
       ['no page, of one', 'one', []], ['nobody knows', null, []]] as const)
       await rows("INSERT INTO gbrain_repair.set_aside (table_name, why, row_data, source_id, page_ids) VALUES ('links', 'missing_parent', jsonb_build_object('context', $1::text), $2, $3::text::bigint[])", [what, source, `{${pages.join(',')}}`]);
-    await engine.transaction(async tx => dropSetAsideOfSource(tx, 'one'));
+    expect(await deleteSourceRow(engine, 'one')).toBe(true);
     expect((await rows<{ what: string }>("SELECT row_data->>'context' AS what FROM gbrain_repair.set_aside ORDER BY id")).map(row => row.what)).toEqual(['of a page that moved from one to two', 'of two', 'nobody knows']);
   }, 60_000);
 

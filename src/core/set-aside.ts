@@ -49,8 +49,9 @@ export async function setAsideRows(engine: Sql): Promise<number> {
   return await hasSetAside(engine) ? Number((await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM gbrain_repair.set_aside'))[0]?.n ?? 0) : 0;
 }
 
+const PAGE_ERASED = `EXISTS (SELECT 1 FROM unnest(s.page_ids) AS n(id) WHERE NOT ${PAGE_THERE('n.id')})`;
 /** The rows of those of the pages `$1` that are gone, also from the copies. */
-export const SET_ASIDE_OF_ERASED_SQL = `FROM gbrain_repair.set_aside s WHERE s.page_ids && $1::bigint[] AND EXISTS (SELECT 1 FROM unnest(s.page_ids) AS n(id) WHERE NOT ${PAGE_THERE('n.id')})`;
+export const SET_ASIDE_OF_ERASED_SQL = `FROM gbrain_repair.set_aside s WHERE s.page_ids && $1::bigint[] AND ${PAGE_ERASED}`;
 
 /** Called after every step that erases these pages, or copies of them, for good. */
 export async function dropSetAsideOfErased(tx: Sql, pageIds: readonly number[]): Promise<number> {
@@ -71,13 +72,13 @@ export async function renumberSetAside(tx: Sql, kept: { id: number; page_id: num
     : `UPDATE gbrain_repair.set_aside SET page_ids = ${renumbered} WHERE ${rows}`, [kept.page_id, to]);
 }
 
-/** The rows `s` of a source: those with a page in it, live or as a copy. A page can move to another source, so the source noted counts only for a row without pages. */
+/** The rows `s` that can state something of a source that is there, for the claims purged in it: those with a page in it, live or as a copy. A page can move to another source, so the source noted counts only for a row without pages. */
 export const setAsideOfSourceSql = (source: string) => `(CASE WHEN s.page_ids = '{}' THEN s.source_id IS NULL OR s.source_id = ${source}
   ELSE EXISTS (SELECT 1 FROM unnest(s.page_ids) AS n(id) WHERE EXISTS (SELECT 1 FROM pages p WHERE p.id = n.id AND p.source_id = ${source}) OR EXISTS (SELECT 1 FROM kept_pages k WHERE (k.id = -n.id OR k.page_id = n.id AND n.id <> 0) AND k.source_id = ${source})) END)`;
 
-/** Called before a source goes: it takes its rows along, also those that belong to a page of another source too, as their links do. One whose source is unknown stays. */
+/** Called once a source and its pages are gone: it takes its rows along, also those that belong to a page of another source too, as their links do. One without a page or a source stays. */
 export async function dropSetAsideOfSource(tx: Sql, sourceId: string): Promise<void> {
-  if (await hasSetAside(tx)) await tx.executeRaw(`DELETE FROM gbrain_repair.set_aside s WHERE ${setAsideOfSourceSql('$1')} AND NOT (s.page_ids = '{}' AND s.source_id IS NULL)`, [sourceId]);
+  if (await hasSetAside(tx)) await tx.executeRaw(`DELETE FROM gbrain_repair.set_aside s WHERE s.page_ids = '{}' AND s.source_id = $1 OR ${PAGE_ERASED}`, [sourceId]);
 }
 
 /**
