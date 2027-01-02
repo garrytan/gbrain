@@ -135,6 +135,19 @@ describe('Slack day page render', () => {
     expect(lines(less)).toEqual(lines(shown.filter((_, i) => i !== first + 1)));
   });
 
+  test('a line that two messages share stays with the one that kept it, and of two that begin alike the edited one keeps its text', () => {
+    const standing = (texts: string[], change: (body: string) => string, seconds = 0) => {
+      const made = slackDayMessages(input({ messages: texts.map((text, i) => ({ ts: ts(9, seconds ? 0 : i, seconds * i), user: 'UALICE0001', text })), replies: new Map() }));
+      const found = slackStandingLines(change(`# #general\n\n${made.flatMap(m => m.lines).join('\n')}\n`), made);
+      return made.map(m => found.get(m.ts)?.map(line => line.replace(/^\*\*.*?\*\* \(.*?\): ?/, '')) ?? null);
+    };
+    const shared = ['Sent slides.\nThanks!', 'Reviewed.\nThanks!'];
+    expect(standing(shared, body => body.replace(/^.*Reviewed\.$/m, ''))).toEqual([['Sent slides.', 'Thanks!'], ['', 'Thanks!']]);
+    expect(standing(shared, body => body.replace('Thanks!', 'Thank you!').replace(/^.*Reviewed\.$/m, ''))).toEqual([['Sent slides.', 'Thank you!'], ['', 'Thanks!']]);
+    expect(standing(['Update:\nOld.', 'Update:\nAt 3pm.\nBring the deck.'], body => body.replace(/^.*Update:\nOld\.\n/m, '').replace('3pm', '4pm'), 5)).toEqual([null, ['Update:', 'At 4pm.', 'Bring the deck.']]);
+    expect(standing(['Ok', 'Ship it\nDetail B'], body => body.replace(/^.*Ok\n/m, '').replace('Ship it', 'Hold on'), 5)).toEqual([null, ['Hold on', 'Detail B']]);
+  });
+
   test('the place of a message that was taken off reads as a message again, and a text somebody wrote there isn\'t taken for it', () => {
     const [m, r] = slackDayMessages(input({ messages: [{ ts: ts(9), user: 'UALICE0001', text: 'Ready?\nAt nine.', reply_count: 1 }], replies: new Map([[ts(9), [{ ts: ts(10), user: 'UBOB000001', text: 'Yes.' }]]]) }));
     for (const of of [m!, r!, { ...m!, lines: [m!.lines[0]!.replace(' Ready?', '')] }]) {

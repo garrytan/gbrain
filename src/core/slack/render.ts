@@ -270,29 +270,34 @@ export const slackPlaceOf = (m: SlackPageMessage): SlackPageMessage => ({ ...m, 
 /**
  * What stands on a page now of each of its messages, `made`, as they were when it was saved: its lines, also changed ones,
  * and nothing for one that somebody took off. In one minute the same text comes first, then the same first line, then the
- * one most alike. Without its first line, the rest of a message stands between the messages around it.
+ * one most alike; the lines below decide between two that are about as alike. Without its first line, the rest of a message stands between the messages around it.
  */
 export function slackStandingLines(text: string, made: readonly SlackPageMessage[]): Map<string, string[]> {
-  const blocks = messageBlocks(text), left = Map.groupBy(blocks, b => b.minute), blockOf = new Map<SlackPageMessage, SlackPageBlock>();
+  const left = Map.groupBy(messageBlocks(text), b => b.minute), blockOf = new Map<SlackPageMessage, SlackPageBlock>();
   const first = (m: { lines: string[] }) => m.lines[0]!.trimEnd(), wordsOf = (m: { lines: string[] }) => new Set(first(m).split(/\s+/));
-  const pairs = made.flatMap(m => (left.get(minuteOf(m.ts)) ?? []).map(b => {
-    const [is, was] = [wordsOf(b), wordsOf(m)];
-    return { m, b, alike: textOf(b) === textOf(m) ? 3 : first(b) === first(m) ? 2 : is.intersection(was).size / is.union(was).size };
-  })).sort((a, b) => b.alike - a.alike);
+  const alike = (b: SlackPageBlock, m: SlackPageMessage) => {
+    if (textOf(b) === textOf(m)) return 4;
+    const [is, was] = [wordsOf(b), wordsOf(m)], rest = m.lines.slice(1);
+    return (first(b) === first(m) ? 2 : is.intersection(was).size / is.union(was).size) + (rest.length && rest.filter(line => b.lines.includes(line, 1)).length / rest.length / 10);
+  };
   const taken = new Set<SlackPageBlock>();
-  for (const { m, b } of pairs) if (!blockOf.has(m) && !taken.has(b)) { blockOf.set(m, b); taken.add(b); }
-  const found = new Map([...blockOf].map(([m, b]) => [m.ts, [...b.lines]])), all = withoutOwnText(text).split('\n');
+  for (const { m, b } of made.flatMap(m => (left.get(minuteOf(m.ts)) ?? []).map(b => ({ m, b, alike: alike(b, m) }))).sort((a, b) => b.alike - a.alike)) {
+    if (!blockOf.has(m) && !taken.has(b)) { blockOf.set(m, b); taken.add(b); }
+  }
+  const found = new Map([...blockOf].map(([m, b]) => [m.ts, [...b.lines]])), all = withoutOwnText(text).split('\n'), below = new Map<number, string[]>();
+  const count = (lines: readonly string[], line: string) => lines.filter(one => one === line).length;
   for (const [i, m] of made.entries()) {
     if (blockOf.has(m) || m.lines.length < 2) continue;
-    const last = made.findLastIndex((o, at) => at < i && blockOf.has(o)), next = made.find((o, at) => at > i && blockOf.has(o)), before = made[last];
-    const between = all.slice(before ? blockOf.get(before)!.at + 1 : 0, next ? blockOf.get(next)!.at : undefined);
-    const take = (line: string) => { const at = between.indexOf(line); return at >= 0 && between.splice(at, 1).length > 0; };
-    before?.lines.slice(1).forEach(take);
-    for (const o of made.slice(last + 1, i)) found.get(o.ts)?.slice(1).forEach(take);
-    const rest = m.lines.slice(1).filter(take), above = before && found.get(before.ts)!;
-    if (!rest.length) continue;
-    for (const line of above ? rest : []) { const at = above!.lastIndexOf(line); if (at > 0) above!.splice(at, 1); }
-    found.set(m.ts, [saying(m, ''), ...rest]);
+    const last = made.findLastIndex((o, at) => at < i && blockOf.has(o)), before = made[last], block = before && blockOf.get(before)!, above = before && found.get(before.ts)!;
+    if (!below.has(last)) {
+      const next = made.find((o, at) => at > i && blockOf.has(o));
+      below.set(last, all.slice(block ? block.at + block.lines.length : 0, next && blockOf.get(next)!.at));
+    }
+    const rest = m.lines.slice(1).filter(line => {
+      const from = above && count(above, line) > count(before!.lines, line) ? above : below.get(last)!, at = from.lastIndexOf(line);
+      return at >= 0 && from.splice(at, 1).length > 0;
+    });
+    if (rest.length) found.set(m.ts, [saying(m, ''), ...rest]);
   }
   return found;
 }
