@@ -126,7 +126,7 @@ export function ownTextBeside(page: Rendered, render: Rendered, last: { sure: bo
 
 async function ownTextOf(engine: BrainEngine, page: Page, render: Rendered, connector: ConnectorKind): Promise<string[]> {
   const compiled_truth = bodyUnread(page) ? (await materializeSegmentedBody(engine, Number(page.id), page.source_id)).compiled_truth : page.compiled_truth;
-  return ownTextBeside({ ...page, compiled_truth } as Rendered, render, await lastRender(engine, page, connector));
+  return ownTextBeside({ title: page.title, frontmatter: page.frontmatter, compiled_truth }, render, await lastRender(engine, page, connector));
 }
 
 const GBRAIN_FENCE_HEADING_RE = /^## (?:Facts|Takes)[ \t]*\n\s*(?=<!--- gbrain:(?:facts|takes):begin)/gm;

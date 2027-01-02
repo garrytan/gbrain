@@ -44,6 +44,9 @@ import { getCliOptions, cliOptsToProgressOptions } from '../cli-options.ts';
 import { planPageFileRemovals } from '../connectors/page-file-removal.ts';
 import { pagesNamingItem, withStoredLabels } from '../connectors/owner-labels.ts';
 import { slugifyPath } from '../sync.ts';
+import { closePages } from '../brain-copy/bring-close.ts';
+import { LockStolenError } from '../db-lock.ts';
+import { readPageTrustState, writePageLabels } from '../trust/page-handlers.ts';
 import { canHandOver, keptApart, storedConnectorPage } from '../connectors/fence-carry.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { emptyGoogleState as emptyState, googleStateFile, importRendered, isUsageLimit, loadPrivateSenders, markPartial, myAddressSet, readGoogleState, writeGoogleState, type ActivePack, type GoogleSyncDeps, type GoogleSyncSummary } from './sweep-shared.ts';
@@ -799,49 +802,53 @@ async function retierPrivatePages(g: GmailSweep): Promise<'aborted' | void> {
   if (list.hashes.length === banked.size && list.hashes.every((h) => banked.has(h))) return;
   const addresses = [...list.addresses].filter((a) => !banked.has(entryHash(a)));
   const domains = [...list.domains].filter((d) => !banked.has(entryHash('@' + d)));
-  let rows: Array<{ slug: string; source_path: string | null; tid: string | null }> = [];
+  let rows: Array<{ slug: string; source_path: string | null; tid: string | null; is_private: boolean; own: boolean }> = [];
   if (addresses.length > 0 || domains.length > 0) {
-    rows = await deps.engine.executeRaw<{ slug: string; source_path: string | null; tid: string | null }>(
-      `SELECT slug, source_path, frontmatter->>'thread_id' AS tid FROM pages
-        WHERE source_id = $1 AND deleted_at IS NULL AND slug LIKE 'emails/%'
+    rows = (await deps.engine.executeRaw<Omit<(typeof rows)[number], 'own'>>(
+      `SELECT slug, source_path, frontmatter->>'thread_id' AS tid, COALESCE(frontmatter->>'visibility', '') = 'private' AS is_private FROM pages
+        WHERE source_id = $1 AND deleted_at IS NULL
           AND NOT (COALESCE(frontmatter->>'visibility', '') = 'private' AND COALESCE(frontmatter->>'extract_atoms', '') = 'false'
                    AND COALESCE(frontmatter->>'facts_backstop', '') = 'false')
           AND jsonb_typeof(frontmatter->'participants') = 'array'
           AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(frontmatter->'participants') a
-                       WHERE lower(a) = ANY($2::text[]) OR split_part(lower(a), '@', 2) = ANY($3::text[]))`,
+                       WHERE lower(a) = ANY($2::text[]) OR split_part(lower(a), '@', 2) = ANY($3::text[]))
+        ORDER BY slug`,
       [deps.sourceId, addresses, domains],
-    );
+    )).map((row) => ({ ...row, own: false }));
+    const own = new Set((rows.length ? await pagesNamingItem(deps.engine, deps.sourceId, 'thread_id') : []).filter((p) => p.own && p.live && p.type === 'email').map((p) => p.slug));
+    for (const row of rows) row.own = own.has(row.slug) && /^[A-Za-z0-9]{1,128}$/.test(row.tid ?? '');
   }
   const byThread = new Map<string, Array<{ slug: string; source_path: string | null }>>();
-  for (const r of rows) {
-    if (!r.tid || !/^[A-Za-z0-9]{1,128}$/.test(r.tid)) continue;
-    byThread.set(r.tid, [...(byThread.get(r.tid) ?? []), { slug: r.slug, source_path: r.source_path }]);
-  }
+  for (const r of rows) if (r.own) byThread.set(r.tid!, [...(byThread.get(r.tid!) ?? []), { slug: r.slug, source_path: r.source_path }]);
   let failed = 0;
   let limited = false;
   let failure: string | null = null;
   let rewritten = 0;
   let unsettled = 0;
-  for (const [tid, naming] of [...byThread].slice(0, RETIER_MAX_THREADS)) {
+  // A page of somebody's own has the sender's words too. It gets the private mark and stays as it is otherwise, wherever it is and whatever was purged.
+  for (const { slug } of rows.filter((r) => !r.own && !r.is_private)) {
     if (deps.opts.signal?.aborted) return 'aborted';
-    const own = new Set((await querySourceEmailPages(deps, tid)).map((p) => p.slug));
-    const threadPages = naming.filter((p) => own.has(p.slug));
-    // A page of somebody's own has the sender's words too. It keeps its text and becomes private.
-    for (const { slug, source_path } of naming.filter((p) => !own.has(p.slug))) try {
-      const page = await storedConnectorPage(deps.engine, deps.sourceId, slug, 'private re-tier');
+    try {
+      const page = await readPageTrustState(deps.engine, deps.sourceId, slug);
       if (!page) continue;
-      const text = applyTierFrontmatter(serializePageToMarkdown(page, await deps.engine.getTags(slug, { sourceId: deps.sourceId })), 'private');
-      if (await importRendered(deps, source_path ?? `${slug}.md`, text, g.activePack, g.summary, g.countedSlugs) === null) {
-        unsettled++;
-        deps.log(`[google] ${slug} could not be made private, so it is retried next sweep`);
-      } else rewritten++;
+      try {
+        await writePageLabels(deps.engine, { sourceId: deps.sourceId, slug, expectedRevision: page.revision, tier: page.tier, labels: { visibility: 'private' }, confirmation: { via: 'preview_hash' }, inFile: true });
+      } catch (e) {
+        if (e instanceof LockStolenError) throw e;
+        // Its file has an edit that isn't in the brain yet, say. Who may read the page doesn't wait for that.
+        await closePages(deps.engine, [page.pageId]);
+        deps.log(`[google] ${slug} is private now in this brain, but its file doesn't say so: ${e instanceof Error ? e.message : String(e)}`);
+      }
+      rewritten++;
     } catch (e) {
       if (deps.managed) rethrowConnectorWriteError(e);
       failed++;
       failure = e instanceof Error ? e.message : String(e);
       deps.log(`[google] making ${slug} private failed (retried next sweep): ${failure}`);
     }
-    if (!threadPages.length) continue;
+  }
+  for (const [tid, threadPages] of [...byThread].slice(0, RETIER_MAX_THREADS)) {
+    if (deps.opts.signal?.aborted) return 'aborted';
     const seen: { thread?: GmailThreadData; tier?: IngestTier; slug?: string | null; excludedSettled?: boolean; deletedSlugs?: Set<string>; movedPending?: boolean; pendingWriteId?: string } = {};
     try {
       await processThread(deps, g.gmail, tid, g.activePack, g.summary, g.countedSlugs, seen);

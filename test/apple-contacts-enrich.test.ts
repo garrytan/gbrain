@@ -38,6 +38,12 @@ const send = async (o: ContactsWriteOpts) => { sent.push(o); return answer(o) as
 const run = () => runAppleContactsSync(engine, sourceId, cfg, { ...options } as SyncOpts, { log: () => {}, enrichSend: send });
 const person = (slug: string, title: string, frontmatter: Record<string, unknown>, source = 'default') =>
   engine.putPage(slug, { type: 'person', title, compiled_truth: title + ' is a placeholder.', timeline: '', frontmatter } as never, { sourceId: source } as never);
+/** A contact's page as Google's sync writes it. */
+async function byGoogle(slug: string, resourceName: string, displayName: string, emails: string[], phones: string[] = []) {
+  const { compiled_truth, title, frontmatter } = parseMarkdown(renderPersonPage({ resourceName, displayName, emails, phones, organization: null, title: null, groups: [], deleted: false }, false)!.markdown);
+  await engine.putPage(slug, { type: 'person', title, compiled_truth, timeline: '', frontmatter } as never, { sourceId: 'google-a' } as never);
+  await engine.executeRaw(`UPDATE pages SET write_origin='{"channel":"connector:google"}' WHERE source_id='google-a' AND slug=$1`, [slug]);
+}
 const card = (given: string, email: string, extra: Partial<StubContact> = {}): StubContact => ({ given_name: given, family_name: 'Example', emails: [{ label: null, value: email }], ...extra });
 const ownerCtx = (remote = false) => ({ engine, config: { engine: engine.kind }, remote, dryRun: false, sourceId: 'default', logger: { info() {}, warn() {}, error() {} } }) as never;
 
@@ -74,8 +80,7 @@ beforeAll(async () => {
     provenance: 'mail-extract', content_origin: 'inferred', infer_entity: false });
 
   await engine.executeRaw('INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,NULL,$2::text::jsonb)', ['google-a', JSON.stringify({ kind: 'google' })]);
-  const google = (slug: string, title: string, emails: string[], phones: string[] = []) =>
-    person(slug, title, { google_contact_id: 'people/' + slug, emails, ...(phones.length ? { phones } : {}) }, 'google-a');
+  const google = (slug: string, title: string, emails: string[], phones: string[] = []) => byGoogle(slug, 'people/' + slug, title, emails, phones);
   await google('contacts/alice', 'Alice Example', ['alice@example.invalid', 'alice.work@example.invalid']);
   await google('contacts/shared', 'Shared Inbox', ['bob@example.invalid', 'twin@example.invalid', 'shared.extra@example.invalid']);
   await google('contacts/carol', 'Carol Example', ['carol@example.invalid'], ['+1 555 555 0177']);
@@ -181,20 +186,44 @@ describe('apple contacts enrichment (repo-less brain)', () => {
     for (const [source, page] of [[sourceId, twinCard!.id], ...twins.map(t => ['default', t.id] as const)] as const) {
       await engine.executeRaw("INSERT INTO entity_identities (entity_id, source_id, page_id) VALUES ('ent-twin-example', $1, $2)", [source, page]);
     }
-    await person('contacts/twin-only', 'Twin Only', { google_contact_id: 'people/contacts/twin-only', emails: ['twin@example.invalid', 'twin.alt@example.invalid'] }, 'google-a');
+    await byGoogle('contacts/twin-only', 'people/contacts/twin-only', 'Twin Only', ['twin@example.invalid', 'twin.alt@example.invalid']);
     const adds = (await proposeEnrichment(engine, sourceId, '1')).filter(p => p.change.op === 'add_value').map(p => p.change.id + ' ' + p.change.value);
     expect(adds.sort()).toEqual(['c-alice (555) 555-0123', 'c-alice alice.work@example.invalid']);
   });
 
   test("what Google's sync once wrote on a page of somebody's own goes on no card, and what is on its own page does", async () => {
-    const byGoogle = (slug: string) => engine.executeRaw(`UPDATE pages SET write_origin='{"channel":"connector:google"}' WHERE source_id='google-a' AND slug=$1`, [slug]);
     await person('people/my-alice', 'Alice Example', { google_contact_id: 'people/a9', emails: ['alice@example.invalid', 'alice.gone@example.invalid'] }, 'google-a');
-    const contact = { resourceName: 'people/a9', displayName: 'Alice Example', emails: ['alice@example.invalid', 'alice.now@example.invalid'], phones: [], organization: null, title: null, groups: [], deleted: false };
-    const { compiled_truth, title, frontmatter } = parseMarkdown(renderPersonPage(contact, false)!.markdown);
-    await engine.putPage('people/alice-example', { type: 'person', title, compiled_truth, timeline: '', frontmatter } as never, { sourceId: 'google-a' } as never);
-    for (const slug of ['people/my-alice', 'people/alice-example']) await byGoogle(slug);
+    await engine.executeRaw(`UPDATE pages SET write_origin='{"channel":"connector:google"}' WHERE source_id='google-a' AND slug='people/my-alice'`);
+    await byGoogle('people/alice-example', 'people/a9', 'Alice Example', ['alice@example.invalid', 'alice.now@example.invalid']);
     const values = (await proposeEnrichment(engine, sourceId, '1')).map(p => p.change.value);
     expect(values).toContain('alice.now@example.invalid');
     expect(values).not.toContain('alice.gone@example.invalid');
+  });
+
+  test("what a page of somebody's own says about a Google contact goes on no card", async () => {
+    await person('people/my-old-alice', 'Alice Example', { google_contact_id: 'people/a9', emails: ['alice@example.invalid', 'alice.copied@example.invalid'] }, 'google-a');
+    const values = (await proposeEnrichment(engine, sourceId, '1')).map(p => p.change.value);
+    expect(values).toContain('alice.now@example.invalid');
+    expect(values).not.toContain('alice.copied@example.invalid');
+  });
+
+  test("a page of somebody's own about a card doesn't stand for the card", async () => {
+    const [zoe, yan] = ['zoe@example.invalid', 'yan@example.invalid'];
+    await person('contacts/apple/zoe-example', 'Zoe Example', { [APPLE_CONTACT_ID_KEY]: 'c-zoe', emails: [zoe] }, sourceId);
+    await person('about/yan', 'Yan Example', { [APPLE_CONTACT_ID_KEY]: 'c-yan', emails: ['yan.before@example.invalid'] }, sourceId);
+    stub.upsert('c-zoe', card('Zoe', zoe));
+    stub.upsert('c-yan', card('Yan', yan));
+    await run();
+    const [own] = await engine.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND frontmatter->>'${APPLE_CONTACT_ID_KEY}'='c-zoe' AND slug <> 'contacts/apple/zoe-example'`, [sourceId]);
+    for (const slug of ['people/zoe-one', 'people/zoe-two']) await person(slug, slug, {});
+    const people = await engine.executeRaw<{ id: number }>("SELECT id FROM pages WHERE source_id='default' AND slug IN ('people/zoe-one','people/zoe-two')");
+    for (const [source, page] of [[sourceId, own!.id], ...people.map(p => ['default', p.id] as const)] as const) {
+      await engine.executeRaw("INSERT INTO entity_identities (entity_id, source_id, page_id) VALUES ('ent-zoe-example', $1, $2)", [source, page]);
+    }
+    await byGoogle('people/zoe-example', 'people/z1', 'Zoe Example', [zoe, 'zoe.alt@example.invalid']);
+    await byGoogle('people/yan-example', 'people/y1', 'Yan Example', ['yan.before@example.invalid', 'yan.alt@example.invalid']);
+    const values = (await proposeEnrichment(engine, sourceId, '1')).map(p => p.change.value);
+    expect(values).not.toContain('zoe.alt@example.invalid');
+    expect(values).not.toContain('yan.alt@example.invalid');
   });
 });

@@ -59,6 +59,7 @@ import { assertSourceFilePath, assertSourceFilesystemActive } from '../minions/s
 import { assertUnmanagedCanonicalWriter } from '../persistence/maintenance.ts';
 import { maintenanceAttribution, maintenanceTransaction, ownerSourceGateInput, trustMarkerChanged, writeTrustOfGate } from '../persistence/attribution.ts';
 import { assertImportBase } from '../page-state/import-guard.ts';
+import { keepItemLines } from '../connectors/owner-labels.ts';
 import { keepLeftOutLabels } from '../persistence/label-edit.ts';
 import { stabilizeSafetyAssessments } from '../persistence/reconcile-safety.ts';
 import { assertKeepsOtherFolder, slugCollisionSkip, decideImportIdentity, fileOriginUri, importRootOf } from '../import-identity.ts';
@@ -399,8 +400,11 @@ async function importScanned(engine: BrainEngine, input: { file: FileHandle; bom
     { slug, sourceId, stripped: false, writeGate, bodyBytes, defaultBytesBlock: input.policy.maxBytes });
   const existing = opts.coordinated ? opts.coordinated.snapshot?.page ?? null : await engine.getPage(slug, { sourceId, includeDeleted: true });
   if (existing?.deleted_at) return hold(slug, size, 'restoring a deleted page rewrites its body through the inline writer');
-  // A page write, unlike a file import, replaces the page: it keeps the labels its text leaves out.
-  if (existing && opts.content) keepLeftOutLabels(parsed, existing.frontmatter, !writer);
+  // A page write, unlike a file import, replaces the page: it keeps the labels and the item's lines that its text leaves out.
+  if (existing && opts.content) {
+    keepLeftOutLabels(parsed, existing.frontmatter, !writer);
+    await keepItemLines(engine, existing, parsed.frontmatter);
+  }
   if (existing) stabilizeSafetyAssessments(parsed.frontmatter, existing.frontmatter);
   if (writer) keepOwnerEmbedSkip(parsed.frontmatter, existing?.frontmatter);
   const sourceRoot = importRootOf(input.filePath, relativePath);

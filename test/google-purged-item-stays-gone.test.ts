@@ -704,6 +704,40 @@ for (const backend of testBackends()) describe(`a purged Google item stays out o
       if (managed) expect(s.files()).toContain('My own words.');
     }, 240_000);
 
+    for (const [what, slug, change] of [["at the contact's name", 'people/bob-example', (text: string) => text], ['that is at the name its title gives it', 'people/my-bob', (text: string) => text.replace('title: Bob Example', 'title: My Bob')]] as const) test(`a copy of the contact's page ${what}, brought in with gbrain import, stays as it is once that page was purged`, async () => {
+      const item = items.contacts!();
+      const s = await start(item, managed);
+      if (slug === 'people/bob-example') await s.mutate('put_page', { slug, content: `---\ntitle: Something\ntype: note\ngoogle_contact_id: ${CONTACT}\n---\n\nAn older note.\n` });
+      const first = (await s.sync(() => item.say('zebracorn one'))).find(page => page.slug !== slug)!;
+      const { page, tags } = (await engine.readPageSnapshot(first.slug, { sourceId: s.id }))!;
+      const expected_revision = (await engine.readPageSnapshot(slug, { sourceId: s.id }))?.revision;
+      await s.mutate('put_page', { slug, content: change(`${serializePageToMarkdown(page, tags).trim()}\n\nMy own words.\n`), ...(expected_revision ? { expected_revision } : {}) });
+      await engine.executeRaw(`UPDATE pages SET write_origin='{"channel":"import"}', content_author=NULL, content_author_hash=NULL WHERE source_id=$1 AND slug=$2`, [s.id, slug]);
+      await engine.executeRaw('DELETE FROM page_versions WHERE page_id=(SELECT id FROM pages WHERE source_id=$1 AND slug=$2)', [s.id, slug]);
+      const mine = (await s.live()).filter(other => other.slug === slug);
+      expect(mine).toHaveLength(1);
+      await s.purge(first.slug);
+      expect(await s.sync(() => item.say('zebracorn two'))).toEqual(mine);
+      expect(await s.sync(item.gone!)).toEqual(mine);
+      if (managed) expect(s.files()).toContain('My own words.');
+    }, 240_000);
+
+    for (const whose of ['whose first versions are gone', 'that somebody else wrote first'] as const) test(`a contact's new page beside its older one ${whose} is private when somebody's page about it is`, async () => {
+      const item = items.contacts!();
+      const s = await start(item, managed);
+      if (whose === 'whose first versions are gone') {
+        await s.sync(() => item.say('zebracorn one'));
+        await engine.executeRaw('UPDATE pages SET version_history_gap_at=now() WHERE source_id=$1', [s.id]);
+      } else {
+        await s.mutate('put_page', { slug: 'people/bob-example', content: `---\ntitle: Bob Example\ntype: person\ngoogle_contact_id: ${CONTACT}\n---\n\nMy own words.\n` });
+        await engine.executeRaw(`UPDATE pages SET write_origin='{"channel":"connector:google"}' WHERE source_id=$1`, [s.id]);
+      }
+      await s.mutate('put_page', { slug: 'notes/bob', content: `---\ntitle: My Bob\ntype: note\nvisibility: private\ngoogle_contact_id: ${CONTACT}\n---\n\nMy own words.\n` });
+      const told = (await s.sync(() => item.say('zebracorn two'))).filter(page => page.text.includes('zebracorn two'));
+      expect(told).toHaveLength(1);
+      expect((await engine.readPageSnapshot(told[0]!.slug, { sourceId: s.id }))!.page.frontmatter.visibility).toBe('private');
+    }, 240_000);
+
     test("somebody's own page with the name of the contact stays when that goes at Google", async () => {
       const item = items.contacts!();
       const s = await start(item, managed);

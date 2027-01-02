@@ -221,6 +221,19 @@ export function madeForItem<T extends NamingRow>(pages: readonly T[]): Set<T> {
   return new Set(found.filter(page => sure(page) || names.get(page.item!)!.size === 1 && isAtItsName(page)));
 }
 
+/** What a purge keeps of the item its page was made for, among the hashes in `page_purges`. */
+export const markOfItem = (item: Record<string, unknown>) => `item:${createHash('sha256').update(JSON.stringify(item)).digest('hex')}`;
+/** Once an item was purged, its text alone makes no page the item's: what is left, or came since, is somebody's copy. */
+export function forgetTextOfPurged(key: ItemId, rows: readonly NamingRow[], purged: ReadonlySet<string>): void {
+  for (const row of rows) if (row.made_for === 'text' && purged.has(markOfItem({ [key]: row.item }))) row.made_for = null;
+}
+async function forgetPurged(engine: BrainEngine, sourceId: string, key: ItemId, rows: readonly NamingRow[]): Promise<void> {
+  const marks = new Set(rows.filter(row => row.made_for === 'text').map(row => markOfItem({ [key]: row.item })));
+  if (!marks.size) return;
+  const found = await engine.executeRaw<{ mark: string }>('SELECT content_hash AS mark FROM page_purges WHERE source_id = $1 AND content_hash = ANY($2::text[])', [sourceId, [...marks]]);
+  forgetTextOfPurged(key, rows, new Set(found.map(row => row.mark)));
+}
+
 /** A page that names an item. `own`: it is the one a connector made for it. Any other is somebody's: no sync may write on it or delete it. */
 export interface NamingPage { slug: string; source_path: string | null; item: string; live: boolean; type: string; frontmatter: Record<string, unknown>; own: boolean }
 
@@ -229,6 +242,7 @@ export async function pagesNamingItem(engine: BrainEngine, sourceId: string, key
   const rows = await engine.executeRaw<Omit<NamingPage, 'own'> & NamingRow & { id: number; moved_to: number | null; item: string }>(
     `SELECT id, (SELECT (o.completed_keys->0->>'to')::bigint FROM op_checkpoints o WHERE o.op = '${PAGE_MOVED_ON_OP}' AND o.fingerprint = pages.id::text AND (o.completed_keys->0->>'deleted_at')::timestamptz = pages.deleted_at) AS moved_to, slug, title, source_path, frontmatter->>'${key}' AS item, ${contactsDirSql('pages', key)} AS dir, deleted_at IS NULL AS live, type, frontmatter, ${madeForSql('pages', key)} AS made_for, ${key === 'google_contact_id' ? keptPageSql('pages') : 'false'} AS kept
       FROM pages WHERE source_id = $1 AND ${id === undefined ? `frontmatter ? '${key}' AND frontmatter->>'${key}' IS NOT NULL` : `frontmatter @> jsonb_build_object('${key}', $2::text)`} ORDER BY id`, id === undefined ? [sourceId] : [sourceId, id]);
+  await forgetPurged(engine, sourceId, key, rows);
   // What is left at an earlier name has given its versions to the page they moved to, so that one tells who made both.
   const now = new Map(rows.map(row => [Number(row.id), row]));
   const pageOf = (row: (typeof rows)[number]) => row.moved_to === null ? undefined : now.get(Number(row.moved_to));
@@ -259,6 +273,23 @@ export function isPageOfItem(page: ItemPage, item: Frontmatter, contactsDir?: st
   return page.slug.startsWith('gh/') && lastPart(page.slug) === (item.number === undefined ? 'index' : String(item.number));
 }
 
+/** What names a GitHub page, whose repository may get another name. */
+const GITHUB_ITEM = ['repo', 'kind', 'number', 'created_at'];
+/**
+ * A text that replaces the page of an item whole keeps the lines that name the item and that it leaves out: without them
+ * the next change would make the item a second page, which doesn't have what this one says about its readers.
+ */
+export async function keepItemLines(engine: BrainEngine, page: Page, frontmatter: Frontmatter): Promise<void> {
+  const stored = headerOf(page.frontmatter), github = typeof stored.repo === 'string' && page.slug.startsWith('gh/');
+  const left = [...ITEM_IDS, ...(github ? GITHUB_ITEM : [])].filter(key => stored[key] != null && frontmatter[key] == null);
+  if (!left.length) return;
+  const [made] = await engine.executeRaw<{ made: boolean }>(`SELECT ${onceConnectorTextSql('pages')} AS made FROM pages WHERE id = $1`, [page.id]);
+  for (const key of left) {
+    const id = ITEM_IDS.find(name => name === key);
+    if (made?.made || (id ? (await pagesNamingItem(engine, page.source_id, id, String(stored[id]))).some(other => other.own && other.slug === page.slug) : isPageOfItem({ slug: page.slug, type: page.type, title: page.title, frontmatter: stored, text: false }, stored))) frontmatter[key] = stored[key];
+  }
+}
+
 /** The pages whose limits a render at `slug` keeps, and which of them are surely the item's. */
 async function pagesOfItem(engine: BrainEngine, sourceId: string, render: Frontmatter, slug: string) {
   const ids = await itemKeys(engine, sourceId, render);
@@ -278,10 +309,12 @@ async function pagesOfItem(engine: BrainEngine, sourceId: string, render: Frontm
   const named = (page: StoredPage) => ofThread(page) || isContact(render) && !page.outside && page.local && isPageOfItem(page, render, slug.slice(0, slug.lastIndexOf('/')));
   // The live page at `slug` is the one this write replaces: its limits count also when it is not surely the item's.
   const live = found.filter(page => page.live && known(page) && (page.slug === slug || sure(page) || named(page)));
+  const naming = found.filter(page => page.item === render[id!]);
+  if (id) await forgetPurged(engine, sourceId, id, naming);
+  const own = id && madeForItem(naming);
   // While the item has no sure page, all that may be left of one counts, also a person page with the contact's id: its owner may have given it another name.
   // So does every live page that names it: before, its news went there.
-  const pages = live.some(sure) ? live : found.filter(page => known(page) || page.slug !== slug && (page.live || isContact(render) && page.type === 'person'));
-  const own = id && madeForItem(found.filter(page => page.item === render[id]));
+  const pages = live.some(page => sure(page) && (!own || own.has(page))) ? live : found.filter(page => known(page) || page.slug !== slug && (page.live || isContact(render) && page.type === 'person'));
   return { pages, sure, known, own };
 }
 

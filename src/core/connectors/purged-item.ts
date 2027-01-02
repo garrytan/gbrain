@@ -6,18 +6,17 @@
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { parseMarkdown } from '../markdown.ts';
-import { endsInHashOf, isPageOfItem, isSurelyPageOfItem, ITEM_IDS, itemIds, keptPageSql, onceConnectorTextSql, pagesNamingItem } from './owner-labels.ts';
+import { endsInHashOf, isPageOfItem, isSurelyPageOfItem, ITEM_IDS, itemIds, keptPageSql, markOfItem, onceConnectorTextSql, pagesNamingItem } from './owner-labels.ts';
 
 const MARK = 'item:';
 const sha256Hex = (text: string) => createHash('sha256').update(text).digest('hex');
 /** The id of one page of a chat (`transcriptPartId`): the hash of the chat's id with the page's number. */
 const CHAT_PAGE = /^(.+-([0-9a-f]{12})[0-9a-f]{4}-p)[1-9]\d*$/;
-const markOf = (item: Record<string, unknown>) => `${MARK}${sha256Hex(JSON.stringify(item))}`;
 
 /** Whether a page of this item was deleted or purged here. */
 export async function wasHere(engine: BrainEngine, sourceId: string, item: Record<string, unknown>): Promise<boolean> {
   const [row] = await engine.executeRaw<{ was: boolean }>(`SELECT EXISTS (SELECT 1 FROM page_purges WHERE source_id=$1 AND content_hash=$2)
-    OR EXISTS (SELECT 1 FROM pages WHERE source_id=$1 AND deleted_at IS NOT NULL AND frontmatter @> $3::text::jsonb) AS was`, [sourceId, markOf(item), JSON.stringify(item)]);
+    OR EXISTS (SELECT 1 FROM pages WHERE source_id=$1 AND deleted_at IS NOT NULL AND frontmatter @> $3::text::jsonb) AS was`, [sourceId, markOfItem(item), JSON.stringify(item)]);
   return row!.was;
 }
 
@@ -39,13 +38,13 @@ async function pagesNaming(engine: BrainEngine, sourceId: string, item: Record<s
  * is the purge's own and says that it looked: without another one its page's name keeps no item out.
  */
 export async function purgedItemMarks(tx: BrainEngine, sourceId: string, pageId: number, requestId: string): Promise<string[]> {
-  const marks = [markOf({ purge: requestId })];
+  const marks = [markOfItem({ purge: requestId })];
   const [page] = await tx.executeRaw<LivePage>(`${pageSql} WHERE id=$1`, [pageId]);
   if (!page) return marks;
   const { id } = (page.frontmatter ?? {}) as Record<string, unknown>;
   if (typeof id === 'string' && CHAT_PAGE.test(id)) marks.push(`${MARK}${id}`);
   for (const item of itemIds((page.frontmatter ?? {}) as Record<string, unknown>)) {
-    if (isPageOfItem(page, item) && !(await pagesNaming(tx, sourceId, item, pageId)).some(other => other.sure)) marks.push(markOf(item));
+    if (isPageOfItem(page, item) && !(await pagesNaming(tx, sourceId, item, pageId)).some(other => other.sure)) marks.push(markOfItem(item));
   }
   return marks;
 }
@@ -76,7 +75,7 @@ export async function purgedPageOfItem(engine: BrainEngine, sourceId: string, ma
     )
     SELECT slug, true AS marked, true AS looked, EXTRACT(EPOCH FROM purged_at)::float8 AS at FROM marked
     UNION ALL SELECT slug, false, looked, EXTRACT(EPOCH FROM purged_at)::float8 FROM named WHERE of_item IS NOT TRUE
-    ORDER BY at DESC`, [sourceId, items.map(markOf), slug, ends.map(end => `%${end}%`)]);
+    ORDER BY at DESC`, [sourceId, items.map(markOfItem), slug, ends.map(end => `%${end}%`)]);
   const named = purges.filter(row => row.marked || row.slug === slug || ITEM_IDS.some(key => endsInHashOf(row.slug, render[key])));
   if (!named.length) return null;
   const pages = (await Promise.all(items.map(async item => (await pagesNaming(engine, sourceId, item, 0)).map(page => ({ ...page, its: isPageOfItem(page, item) }))))).flat();
