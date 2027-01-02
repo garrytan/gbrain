@@ -486,10 +486,26 @@ export function confirmDiskLeakLocally(
       ? (removedLower.includes(lower) || removedLower.includes(escaped) || (norm.length >= 4 && removedNorm.includes(norm)))
       : removedLines.some(line => line.trim().toLowerCase() === lower);
     if (!inRemoved) continue;
-    const exceedsLive =
+    // Issue 12954: a raw-form hit only confirms a removal when the live text
+    // does not still hold whitespace-equivalent copies of the claim in every
+    // form the disk text uses. Each distinct normalized form (the plain
+    // claim, and its fence-escaped cell form when the two differ) that is
+    // present on disk must have shrunk; if every form's normalized count
+    // held steady, the raw delta came from spacing or case, not removal.
+    const escapedNorm = normalizeWhitespaceLower(escaped);
+    const forms = norm.length >= 4 ? [norm] : [];
+    if (escapedNorm !== norm && escapedNorm.length >= 4) forms.push(escapedNorm);
+    const liveHoldsEquivalentCopy = forms.some(f => countOccurrences(diskNorm, f) > 0)
+      && forms.every(f => {
+        const diskCount = countOccurrences(diskNorm, f);
+        // A form the disk text does not use imposes no constraint.
+        return diskCount === 0 || diskCount <= countOccurrences(liveNorm, f);
+      });
+    const exceedsLive = !liveHoldsEquivalentCopy && (
       countOccurrences(diskLower, lower) > countOccurrences(liveLower, lower) ||
       countOccurrences(diskLower, escaped) > countOccurrences(liveLower, escaped) ||
-      (norm.length >= 4 && countOccurrences(diskNorm, norm) > countOccurrences(liveNorm, norm));
+      (norm.length >= 4 && countOccurrences(diskNorm, norm) > countOccurrences(liveNorm, norm))
+    );
     if (exceedsLive) textMatches++;
   }
   if (textMatches > 0) return { confirmation: 'withdrawn_text', matches: textMatches };
