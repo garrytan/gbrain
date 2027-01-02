@@ -66,10 +66,18 @@ export function entriesAt(top: string, commit: string, paths: string[]): Map<str
 
 const isSparse = (root: string) => git(root, ['config', '--type=bool', '--get', 'core.sparseCheckout']).stdout.trim() === 'true';
 
+/** Those of `paths` that a filter named in .gitattributes changes on the way into Git, Git LFS left out. */
+function ownFilter(top: string, paths: string[]): string[] {
+  const told = gitOk(top, ['check-attr', '-z', '--stdin', 'filter'], 'check-attr', { input: paths.map(p => `${p}\0`).join('') }).split('\0');
+  return paths.filter((_, i) => !['unspecified', 'unset', 'lfs'].includes(told[i * 3 + 2]!));
+}
+
 /**
  * Those of `paths` that hold exactly what `target` holds there, as `<mode> <oid>\t<path>` index records. Content counts as
- * Git would store it (line endings and clean filters applied), because the file itself stays as it is; a sparse checkout
- * may take the file off the disk, so there every byte has to match.
+ * Git would store it (line endings applied), because the file itself stays as it is. Every byte has to match in a sparse
+ * checkout, which may take the file off the disk, and for a file with a filter of its own, which may leave text out of what
+ * Git stores: the file would count as unchanged from then on, and the next move would replace it. Git LFS stores the hash
+ * of the whole file, so it leaves nothing out.
  */
 function sameAsIncoming(top: string, paths: string[], target: string): Map<string, string> {
   const incoming = entriesAt(top, target, paths);
@@ -84,9 +92,12 @@ function sameAsIncoming(top: string, paths: string[], target: string): Map<strin
     } catch { // silent-read-ok: a file that is gone or unreadable is not the same, so the move stops
     }
   }
-  if (files.length) {
-    const hashed = git(top, ['hash-object', ...(isSparse(top) ? ['--no-filters'] : []), '--stdin-paths'], { input: files.map(p => `${p}\n`).join(''), timeoutMs: 120_000 });
-    if (hashed.code === 0) hashed.stdout.split('\n').forEach((oid, i) => { if (files[i]) keep(files[i]!, oid); });
+  const filtered = !files.length ? null : isSparse(top) ? files : ownFilter(top, files);
+  for (const exact of [true, false]) {
+    const some = files.filter(p => filtered!.includes(p) === exact);
+    if (!some.length) continue;
+    const hashed = git(top, ['hash-object', ...(exact ? ['--no-filters'] : []), '--stdin-paths'], { input: some.map(p => `${p}\n`).join(''), timeoutMs: 120_000 });
+    if (hashed.code === 0) hashed.stdout.split('\n').forEach((oid, i) => { if (some[i]) keep(some[i]!, oid); });
   }
   return same;
 }

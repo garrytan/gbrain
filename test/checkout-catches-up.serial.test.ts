@@ -117,6 +117,20 @@ describe('files that already hold the incoming content never keep a checkout beh
     expect({ status: r.status, head: c.head(), file: read(c.here, 'out/b.md') }).toEqual({ status: 'lagging', head: c.before, file: 'new\r\n' });
   }, 60_000);
 
+  test('a line that the user\'s own Git filter leaves out of commits is never lost: the file counts as different, and is named', () => {
+    for (const path of ['note.md', 'new.md']) {
+      const c = checkout({ '.gitattributes': '*.md filter=drafts\n', 'note.md': 'old\n' }, there => put(there, path, 'new\n'));
+      git(c.here, 'config', 'filter.drafts.clean', "sed '/^%%/d'");
+      put(c.here, path, 'new\n%% only here\n');
+      const pulls = [pull(c)];
+      put(c.there, path, 'newer\n'); git(c.there, 'commit', '-qam', 'again'); git(c.there, 'push', '-q');
+      pulls.push(pull(c));
+      expect({ statuses: pulls.map(r => r.status), named: pulls[1]!.blocking.map((b: { path: string }) => b.path), file: read(c.here, path) }).toEqual({ statuses: ['lagging', 'lagging'], named: [path], file: 'new\n%% only here\n' });
+      put(c.here, path, 'newer\n');
+      expect({ status: pull(c).status, head: c.head() }).toEqual({ status: 'advanced', head: git(c.there, 'rev-parse', 'HEAD') });
+    }
+  }, 90_000);
+
   test('beside another writer: the move waits for the commit lock and then goes through', async () => {
     const c = checkout({ 'a.md': 'old\n' }, there => put(there, 'a.md', 'new\n'));
     put(c.here, 'a.md', 'new\n');
