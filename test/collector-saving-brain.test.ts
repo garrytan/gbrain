@@ -10,7 +10,7 @@ import { performSync } from '../src/commands/sync/perform.ts';
 import { ConnectorAuthError, ConnectorRateLimitedError } from '../src/core/connectors/client.ts';
 import { runCollectorSync } from '../src/core/connectors/collector-sync.ts';
 import { BrainCollectorStore, collectorLockId, COLLECTOR_STATE_OP } from '../src/core/connectors/saving-brain.ts';
-import type { Collector, CollectorPage, CollectorRun, CollectorSource } from '../src/core/connectors/saving.ts';
+import type { Collector, CollectorAddition, CollectorPage, CollectorRun, CollectorSource } from '../src/core/connectors/saving.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { activatePersistence } from '../src/core/persistence/activation.ts';
@@ -55,12 +55,12 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
     },
     removeSource: async source => { await removeSource(engine, { id: source.id, confirmDestructive: true, remote: false }); },
     loseLock: async source => { await engine.executeRaw('DELETE FROM gbrain_cycle_locks WHERE id=$1', [collectorLockId(source.account)]); },
-    addsText: false,
   });
   collectorStoreContract(`${backend}, ${managed ? 'with' : 'without'} the write journal`, make);
 
   describe(`a collector's pages and runs: ${backend}, ${managed ? 'with' : 'without'} the write journal`, () => {
     let accounts = 0;
+    let additions = 0;
     const open = async () => {
       const store = new BrainCollectorStore(engine, options);
       return { store, source: await store.openSource({ account: { service: 'front', id: `team-${++accounts}` }, ownerOnly: true }) };
@@ -75,7 +75,9 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
 
     test('a sync says what it did, and --full reads from the start', async () => {
       const { source } = await open();
-      expect(await sync(source, save(pageOf('1', 'One.')), { dryRun: true })).toMatchObject({ status: 'dry_run' });
+      const preview = sync(source, save(pageOf('1', 'One.')), { dryRun: true });
+      if (managed) await expect(preview).rejects.toMatchObject({ code: 'invalid_params' });
+      else expect(await preview).toMatchObject({ status: 'dry_run' });
       expect(await pages(source)).toEqual({});
       expect(await sync(source, save(pageOf('1', 'One.'), pageOf('2', 'Two.')))).toMatchObject({ status: 'synced', added: 2, modified: 0 });
       expect(await sync(source, save(pageOf('1', 'One.'), pageOf('2', 'Two, edited.')))).toMatchObject({ status: 'synced', added: 0, modified: 1 });
@@ -117,6 +119,14 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
       expect(left['notes/about-2']).toContain('My notes on two.');
     });
 
+    test('a page whose path has capitals is deleted too', async () => {
+      const { store, source } = await open();
+      await store.withAccount(source, async run => { await run.savePage(pageOf('1', 'One.', { path: 'posts/CGENERAL01/One.md' })); });
+      expect(Object.keys(await pages(source))).toEqual(['posts/cgeneral01/one']);
+      await store.withAccount(source, async run => { expect((await run.deletePage('1', 'service_deleted')).status).toMatch(/deleted|pending/); });
+      expect(await pages(source)).toEqual({});
+    });
+
     test('a page the owner made private stays private when its item changes', async () => {
       const { store, source } = await open();
       await store.withAccount(source, async run => { await run.savePage(pageOf('1', 'One.', { private: false })); });
@@ -126,6 +136,28 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
       await store.withAccount(source, async run => { expect((await run.savePage(pageOf('1', 'One, edited.', { private: false }))).status).toBe('saved'); });
       expect((await header(source, 'posts/1'))!.visibility).toBe('private');
       expect((await pages(source))['posts/1']).toContain('One, edited.');
+    });
+
+    test('a note the owner wrote is there once, however often its page is read, added to and saved', async () => {
+      const { store, source } = await open();
+      const times = (text: string, part: string) => text.split(part).length - 1;
+      const edit = async (change: (text: string) => string) => {
+        const { page, revision } = (await engine.readPageSnapshot('posts/1', { sourceId: source.id }))!;
+        await write(source, 'put_page', { slug: 'posts/1', expected_revision: revision, content: `---\n${Object.entries({ type: 'note', title: page.title, ...page.frontmatter }).map(([key, value]) => `${key}: ${JSON.stringify(value)}`).join('\n')}\n---\n\n${change(page.compiled_truth!)}\n` });
+      };
+      await store.withAccount(source, async run => { await run.savePage(pageOf('1', 'First line.\n\nSecond line.')); });
+      await edit(text => text.replace('First line.', 'First line.\n\nMy own remark.\n\nIt has two parts.'));
+      for (const n of [1, 2, 3]) await store.withAccount(source, async run => {
+        expect((await run.savePage(pageOf('1', '', { markdown: `${(await run.page('1'))!.trimEnd()}\n\nUpdate ${n}.\n` }))).status).toBe('saved');
+        expect((await run.savePage(pageOf('1', '', { markdown: (await run.page('1'))! }))).status).toBe('unchanged');
+      });
+      await edit(text => text.replace('Second line.', 'Second line.\n\nAnother remark.'));
+      for (const n of [4, 5]) await store.withAccount(source, async run => { await run.savePage(pageOf('1', '', { markdown: `${(await run.page('1'))!.trimEnd()}\n\nUpdate ${n}.\n` })); });
+      const text = (await pages(source))['posts/1']!;
+      for (const part of ['First line.', 'Second line.', 'My own remark.', 'It has two parts.', 'Another remark.', 'Update 1.', 'Update 5.', '## Notes added to this page']) expect([part, times(text, part)]).toEqual([part, 1]);
+      await store.withAccount(source, async run => { await run.savePage(pageOf('1', 'All new.')); });
+      const anew = (await pages(source))['posts/1']!;
+      for (const [part, n] of [['All new.', 1], ['First line.', 0], ['My own remark.', 1], ['Another remark.', 1]] as const) expect([part, times(anew, part)]).toEqual([part, n]);
     });
 
     test('only the owner reads a source that is his alone, from its first page on', async () => {
@@ -174,6 +206,78 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
       });
       expect(result).toMatchObject({ saved: 2, refused: 0, stopped: null });
     }, 60_000);
+
+    const day = (n: number, text: string, more: Partial<CollectorAddition> = {}): CollectorAddition =>
+      ({ item: 'chat/day', path: 'chat/day.md', part: 'chat', private: true, head: '---\ntype: note\ntitle: A chat\n---\n\nA chat.\n\n', text, requestId: `00000000-0000-4000-9000-${String(++additions * 100 + n).padStart(12, '0')}`, ...more });
+    const times = (text: string, part: string) => text.split(part).length - 1;
+
+    test('a day page keeps what is added, what the owner wrote, and whose text it is', async () => {
+      const { store, source } = await open();
+      const first = await store.withAccount(source, async run => {
+        expect(await run.addText(day(1, 'Good morning.\n'))).toEqual({ status: 'saved', slug: 'chat/day' });
+      });
+      expect(first).toMatchObject({ saved: 1, unchanged: 0, stopped: null });
+      const origin = async () => (await engine.executeRaw<{ trust: unknown }>('SELECT write_origin->>\'trust\' AS trust FROM pages WHERE source_id=$1 AND slug=$2', [source.id, 'chat/day']))[0]!.trust;
+      const trust = await origin();
+      const { page, revision } = (await engine.readPageSnapshot('chat/day', { sourceId: source.id }))!;
+      await write(source, 'put_page', { slug: 'chat/day', expected_revision: revision, content: `---\n${Object.entries({ type: 'note', title: page.title, ...page.frontmatter }).map(([key, value]) => `${key}: ${JSON.stringify(value)}`).join('\n')}\n---\n\n${page.compiled_truth}\n\nMy own note.\n` });
+      const again = day(2, 'Good evening.\n');
+      const second = await store.withAccount(source, async run => {
+        expect((await run.addText(again)).status).toBe('saved');
+        expect((await run.addText(again)).status).toBe('unchanged');
+      });
+      expect(second).toMatchObject({ saved: 1, unchanged: 1 });
+      const text = (await pages(source))['chat/day']!;
+      for (const part of ['A chat.', 'Good morning.', 'My own note.', 'Good evening.']) expect(times(text, part)).toBe(1);
+      expect(text.indexOf('My own note.')).toBeLessThan(text.indexOf('Good evening.'));
+      expect(await header(source, 'chat/day')).toMatchObject({ collector_item: 'chat/day', collector_part: 'chat', visibility: 'private' });
+      expect(await origin()).toEqual(trust);
+    });
+
+    test('a chat that became private closes its page before more is added', async () => {
+      const { store, source } = await open();
+      await store.withAccount(source, async run => { await run.addText(day(1, 'Open.\n', { private: false })); });
+      expect((await header(source, 'chat/day'))!.visibility).toBeUndefined();
+      await store.withAccount(source, async run => { expect((await run.addText(day(2, 'Closed.\n'))).status).toBe('saved'); });
+      expect((await header(source, 'chat/day'))!.visibility).toBe('private');
+      const text = (await pages(source))['chat/day']!;
+      for (const part of ['Open.', 'Closed.']) expect(times(text, part)).toBe(1);
+    });
+
+    test('a deleted day page is left as it is, so that restoring it brings everything back, and one removed for good stays away', async () => {
+      const { store, source } = await open();
+      await store.withAccount(source, async run => { await run.addText(day(1, 'Good morning.\n')); });
+      const before = (await pages(source))['chat/day']!;
+      const { revision } = (await engine.readPageSnapshot('chat/day', { sourceId: source.id }))!;
+      await write(source, 'delete_page', { slug: 'chat/day', expected_revision: revision });
+      const evening = day(2, 'Good evening.\n');
+      const result = await store.withAccount(source, async run => {
+        expect(await run.addText(evening)).toEqual({ status: 'deleted', slug: 'chat/day' });
+        expect(await run.outcome(evening.requestId)).toBe('none');
+      });
+      expect(result).toMatchObject({ saved: 0, refused: 0, aside: 0, stopped: null });
+      expect(await pages(source)).toEqual({});
+      await write(source, 'restore_page', { slug: 'chat/day', expected_revision: (await engine.readPageSnapshot('chat/day', { sourceId: source.id, includeDeleted: true }))!.revision });
+      expect((await pages(source))['chat/day']).toBe(before);
+      await store.withAccount(source, async run => { expect((await run.addText(evening)).status).toBe('saved'); });
+      await make().removeForGood(source, 'chat/day', 'chat/day');
+      await store.withAccount(source, async run => { expect(await run.addText(day(3, 'Good night.\n'))).toEqual({ status: 'removed_by_owner' }); });
+      expect(await pages(source)).toEqual({});
+    });
+
+    test('text the brain turns down is refused under its ID, isn\'t set aside, and the run goes on', async () => {
+      const { store, source } = await open();
+      const bad = day(1, '<!--- gbrain:facts:begin -->\n');
+      const result = await store.withAccount(source, async run => {
+        expect((await run.addText(bad)).status).toBe('refused');
+        expect(await run.outcome(bad.requestId)).toMatch(/none|ended/);
+        expect(run.aside()).toEqual([]);
+        expect((await run.addText(day(2, 'Fine.\n'))).status).toBe('saved');
+        await expect(run.addText(day(3, 'x', { requestId: 'not-one' }))).rejects.toThrow('UUID');
+      });
+      expect(result).toMatchObject({ refused: 1, aside: 0, stopped: null });
+      expect((await pages(source))['chat/day']).toContain('Fine.');
+    });
 
     test('a removed source leaves nothing of what was set aside', async () => {
       const { store, source } = await open();
@@ -258,6 +362,24 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
       };
       const fail = (source: CollectorSource) => engine.executeRaw("UPDATE persistence_requests SET state='failed', error_code='internal_error', error_message='synthetic' WHERE source_id=$1 AND NOT (state = ANY(ARRAY['committed','failed']))", [source.id]);
       const due = (source: CollectorSource) => engine.executeRaw("UPDATE op_checkpoints SET completed_keys=jsonb_set(completed_keys, '{0,aside,0,tryAgainAt}', '0') WHERE op=$1 AND completed_keys->0->>'source_id'=$2", [COLLECTOR_STATE_OP, source.id]);
+
+      test('text still on its way ends the run before a position passes it, and the next run adds it once', async () => {
+        const { store, source } = await open();
+        await store.withAccount(source, async run => { await run.addText(day(1, 'Good morning.\n')); await run.keep(1); });
+        const late = day(2, 'Good evening.\n');
+        await held(async release => {
+          const short = (await import('../src/core/persistence/connector-sync.ts')).connectorWaitBudget;
+          short.ms = 200;
+          const result = await store.withAccount(source, async run => { await run.addText(late); await run.keep(2); });
+          expect(result.stopped?.reason).toBe('run_limit');
+          release();
+        });
+        await store.withAccount(source, async run => {
+          expect(run.position<number>()).toBe(1);
+          expect((await run.addText(late)).status).toMatch(/saved|unchanged/);
+        });
+        expect(times((await pages(source))['chat/day']!, 'Good evening.')).toBe(1);
+      }, 60_000);
 
       test('an item tried again stays set aside until it is in the brain', async () => {
         for (const again of ['savePage', 'deletePage'] as const) {

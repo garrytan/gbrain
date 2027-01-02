@@ -146,6 +146,21 @@ export function withOwnTextSection(body: string, own: string[]): string {
 }
 
 /**
+ * `body`, which a collector may have made from the stored page (`CollectorRun.page`), without `own`, what somebody wrote
+ * there: it goes into the section. Text that doesn't have all of it was rendered anew and stays as it is.
+ */
+function withoutOwn(body: string, own: string[]): string {
+  const lines = body.split('\n');
+  for (const part of own) {
+    const wanted = part.split('\n').map(line => line.trimEnd());
+    const at = lines.findIndex((_, i) => wanted.every((line, n) => lines[i + n]?.trimEnd() === line));
+    if (at === -1) return body;
+    lines.splice(at, wanted.length + (lines[at - 1]?.trim() === '' && lines[at + wanted.length]?.trim() === '' ? 1 : 0));
+  }
+  return lines.join('\n');
+}
+
+/**
  * `body`, the text `render` is about to give the page at `slug`, with what somebody wrote on the page stored there. An item
  * that gets a new address, as an event does with its day or title and a contact with its name, takes the text along from
  * the page it leaves, which is deleted next. An item that comes back takes it from its hidden page. `leftFor`: those
@@ -159,6 +174,10 @@ export async function carryOwnText(engine: BrainEngine, connector: ConnectorKind
   }
   const own: string[] = [];
   for (const page of pages) own.push(...await ownTextOf(engine, page, render, connector));
+  if (connector === 'collector') {
+    const { rest, notes } = splitOwnText(body);
+    return withOwnTextSection(withoutOwn(rest, own.filter(part => part !== notes)), [...own, notes].filter(Boolean));
+  }
   return withOwnTextSection(body, own);
 }
 

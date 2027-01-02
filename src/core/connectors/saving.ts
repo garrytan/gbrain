@@ -90,6 +90,13 @@ export type PageSaved =
   /** Nothing was written. The item is set aside. */
   | { status: 'refused'; code: string; message: string };
 
+/**
+ * What became of text for a page. `deleted`: the item's page was deleted and can still be restored, with everything in it.
+ * Nothing was written; the text goes onto a page of its own, for another item. Text that is refused isn't set aside,
+ * because the collector still has it: `aside` can't ask the service for it again.
+ */
+export type TextAdded = PageSaved | { status: 'deleted'; slug: string };
+
 /** `service_deleted`: the service says this item is deleted. `read_empty`: a complete, successful read of exactly this item (a day of a chat) came back empty. */
 export type DeletionProof = 'service_deleted' | 'read_empty';
 
@@ -174,7 +181,12 @@ export interface CollectorRun {
    * pending. It has what the owner added, and the header lines the store writes; `savePage` takes it back with those.
    */
   page(item: string): Promise<string | null>;
-  addText(addition: CollectorAddition): Promise<PageSaved>;
+  /**
+   * Adds text at the end of an item's page, and makes the page when there is none. It answers once the text is in, so a
+   * message may be acknowledged after `saved` or `unchanged`. An item is written by `savePage` or by `addText`, not by
+   * both, and one page stays under about 1 MB: go on in a second one.
+   */
+  addText(addition: CollectorAddition): Promise<TextAdded>;
   outcome(requestId: string): Promise<AdditionOutcome>;
   deletePage(item: string, proof: DeletionProof): Promise<PageDeleted>;
   /** The items that have a page here, to compare with a complete list. One that is missing there has to be asked for by itself. */
