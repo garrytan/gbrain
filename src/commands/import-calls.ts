@@ -173,8 +173,8 @@ function firstLine(text: string): string {
 }
 
 /** The page one call file becomes: slug, title, date, and the redacted, structure-neutral content. */
-export function callPageFor(rel: string, text: string, mtimeMs: number, prefix: string, patterns: ImportRedactionPattern[], root?: string, pathId?: string): CallPage {
-  const redact = (s: string): string => redactCallPath(s, patterns).file;
+export function callPageFor(rel: string, text: string, mtimeMs: number, prefix: string, patterns: ImportRedactionPattern[], root?: string, pathId?: string, keepWords = true): CallPage {
+  const redact = (s: string): string => redactCallPath(s, patterns, keepWords).file;
   const name = redact(basename(rel).replace(CALL_FILE_RE, ''));
   const lead = LEADING_DATE_RE.exec(name);
   const line = redact(firstLine(text));
@@ -184,8 +184,8 @@ export function callPageFor(rel: string, text: string, mtimeMs: number, prefix: 
   const nameTitle = (fromName ? lead![2]! : name).split(/(<REDACTED:[^>]*>)/).map((part, i) => i % 2 ? part : part.replace(/[_-]+/g, ' ')).join('').trim();
   const lineTitle = line.replace(ANY_DATE_RE, '').replace(/^[\s:|,.-]+|[\s:|,.-]+$/g, '').trim();
   const rawTitle = ((fromName ? nameTitle || lineTitle : lineTitle || nameTitle) || 'call').slice(0, 120);
-  const path = redactCallPath(rel, patterns);
-  const redacted = redactSession({ meta: { harness: 'claude-export', sessionId: path.file, title: rawTitle }, messages: [{ role: 'user', timestamp: '', text }] }, { patterns, keepWords: true });
+  const path = redactCallPath(rel, patterns, keepWords);
+  const redacted = redactSession({ meta: { harness: 'claude-export', sessionId: path.file, title: rawTitle }, messages: [{ role: 'user', timestamp: '', text }] }, { patterns, keepWords });
   const title = redacted.session.meta.title ?? rawTitle;
   const body = neutralizeOutsideText(redacted.session.messages[0]!.text).replace(/\s+$/, '');
   const slugTitle = slugifySegment(title).slice(0, 80).replace(/-+$/, '') || 'call';
@@ -230,8 +230,8 @@ const callImportOf = (frontmatter: unknown): { file?: unknown; root?: unknown; p
 };
 
 /** A file path with the same credential redaction as the call's title, so a secret in a file name is never stored or printed. */
-export function redactCallPath(rel: string, patterns: ImportRedactionPattern[]): { file: string; redactions: number } {
-  const r = redactSession({ meta: { harness: 'claude-export', sessionId: '', title: rel }, messages: [] }, { patterns, keepWords: true });
+export function redactCallPath(rel: string, patterns: ImportRedactionPattern[], keepWords = true): { file: string; redactions: number } {
+  const r = redactSession({ meta: { harness: 'claude-export', sessionId: '', title: rel }, messages: [] }, { patterns, keepWords });
   return { file: r.session.meta.title ?? rel, redactions: r.redactionCount };
 }
 
@@ -324,9 +324,9 @@ export async function runCallImport(engine: BrainEngine, dir: string, args: stri
     const ci = callImportOf(frontmatter);
     return typeof ci?.path === 'string' ? ids.has(ci.path) : ci?.root === root && ci.file === page.file;
   };
-  /** The file's hash in a page saved while imports also masked every address (FORMERLY_MASKED). */
-  const formerHash = (path: string, rel: string): string =>
-    callPageFor(rel, readFileSync(path, 'utf8'), lstatSync(path).mtimeMs, prefix, [...FORMERLY_MASKED.map(regex => ({ regex, source: regex.source })), ...patterns]).hash;
+  /** The file's hashes in a page saved while imports took links and words for keys, and before that masked every address (FORMERLY_MASKED) too. */
+  const formerHashes = (path: string, rel: string): string[] => [[], FORMERLY_MASKED.map(regex => ({ regex, source: regex.source }))].map(masked =>
+    callPageFor(rel, readFileSync(path, 'utf8'), lstatSync(path).mtimeMs, prefix, [...masked, ...patterns], undefined, undefined, false).hash);
   const used = new Set<string>();
   let uncovered = 0;
   for (const path of files) {
@@ -369,7 +369,7 @@ export async function runCallImport(engine: BrainEngine, dir: string, args: stri
       else {
         const stored = memberIds(existing.page.frontmatter);
         await guard(slug, stored);
-        results.push({ ...base, status: [page.hash, formerHash(path, rel)].includes(String(callImportOf(existing.page.frontmatter)?.hash)) ? 'unchanged' : 'kept', ...scopeOf(stored, 'stored') });
+        results.push({ ...base, status: [page.hash, ...formerHashes(path, rel)].includes(String(callImportOf(existing.page.frontmatter)?.hash)) ? 'unchanged' : 'kept', ...scopeOf(stored, 'stored') });
       }
       continue;
     }

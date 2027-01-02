@@ -116,6 +116,7 @@ describe('a value after a password label is hidden there only', () => {
     ['a table', table('postgres'), table(MARK), 'Restart postgres first.'],
     ['a line that names a page', `Reset password: ${page}`, 'Reset password: <REDACTED:high_entropy_assignment>', `See [[notes/${page}]] and ${page}.md.`],
     ['a label with its value on the next line', 'password:\nwordpress2024', `password:\n${MARK}`, 'The wordpress2024 folder holds the old site.'],
+    ['a name with many consonants', 'password: postgresql', `password: ${MARK}`, 'Start postgresql first.'],
     ['a login pair', 'login: alice-example / springfield7', `login: alice-example / ${MARK}`, 'The springfield7 office opens at nine.'],
   ] as const) test(`${name} leaves the rest of the chat and its title readable`, () => {
     expect(redact([said, later], later)).toEqual([saved, later, later]);
@@ -134,6 +135,11 @@ describe('a value after a password label is hidden there only', () => {
         for (const text of redact([said, `retrying with ${value} now`], `staging ${value}`)) expect({ said, text, has: text.includes(value) }).toEqual({ said, text, has: false });
       }
     }
+  });
+  test('the same for app passwords, a short hash and random letters in one case', () => {
+    for (const value of [['qzvkmxwp', 'lrtnhsdj'].join(''), ['eamiruto', 'nelasopi'].join(''), 'hqzv-kmxw-plrt-nhsd', 'eami-ruto-nela-sopi', 'kafwep-jyqsyx-xozvuw', 'bdfa7391', ['wqxzkv', 'npbtrm'].join(''), ['QZVKMXWP', 'LRTNHSDJ'].join(''), 'xkQp/mVzR'])
+      for (const said of [`password: ${value}`, `SMTP_PASSWORD=${value}`, `Password:\n${value}`, table(value)])
+        for (const text of redact([said, `config/mail.ts now has pass: '${value}'`], `staging ${value}`)) expect({ said, text, has: text.includes(value) }).toEqual({ said, text, has: false });
   });
   test('a password of letters with a sign behind them in a table, and one of digits, is still hidden wherever the chat repeats it', () => {
     expect(redact([table('xKpqmVrt!'), 'retrying with xKpqmVrt! now'])).toEqual([table(MARK), `retrying with ${MARK} now`]);
