@@ -16,14 +16,24 @@ import { withRequestSignal } from '../src/core/request-signal.ts';
 import { makeFakeSql, type RecordedStatement } from './helpers/fake-postgres-sql.ts';
 
 const AGGREGATE = { page_count: '3', archived_page_count: '0', chunk_count: '4', embedded_count: '1', link_count: '2', tag_count: '5', timeline_entry_count: '6' };
-const kind = (stmt: RecordedStatement) => /search_embedding_column/.test(stmt.text) ? 'registry' : /GROUP BY type/.test(stmt.text) ? 'types' : /page_count/.test(stmt.text) ? 'aggregate' : 'other';
+const FAST_AGGREGATE = { chunk_count: '4', embedded_count: '1', link_count: '2', tag_count: '5', timeline_entry_count: '6' };
+const kind = (stmt: RecordedStatement) => /search_embedding_column/.test(stmt.text) ? 'registry'
+  : /has_archived/.test(stmt.text) ? 'guard'
+  : /GROUP BY type/.test(stmt.text) ? 'types'
+  : /page_count/.test(stmt.text) ? 'aggregate'
+  : /AS chunk_count/.test(stmt.text) ? 'fastAggregate'
+  : 'other';
 
 /** The engine on a fake that answers each of the three statements; `onStatement` runs as one is sent. */
 function engineWith(onStatement: (what: string) => void = () => undefined) {
   const fake = makeFakeSql(stmt => {
     const what = kind(stmt);
     onStatement(what);
-    return what === 'aggregate' ? [AGGREGATE] : what === 'types' ? [{ type: 'note', count: 3 }] : [];
+    return what === 'aggregate' ? [AGGREGATE]
+      : what === 'fastAggregate' ? [FAST_AGGREGATE]
+      : what === 'guard' ? [{ has_archived: false }]
+      : what === 'types' ? [{ type: 'note', count: 3 }]
+      : [];
   });
   const engine = new PostgresEngine();
   (engine as unknown as { _sql: unknown })._sql = fake.sql;

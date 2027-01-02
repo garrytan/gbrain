@@ -3231,6 +3231,73 @@ export class PostgresEngine implements BrainEngine {
     throwIfRequestAborted();
     const colId = await this.activeEmbeddingColId({ fallbackToLegacy: true });
     throwIfRequestAborted();
+
+    // Unscoped fast path: with no archived source, every archived-source
+    // predicate in the general query below is vacuously true and the query
+    // degenerates to plain counts of the live tables. The general query's
+    // correlated NOT EXISTS/EXISTS subqueries make the planner scan
+    // content_chunks twice and choose a root plan above every JIT threshold at
+    // live size (hundreds of thousands of chunks); this path instead reads
+    // content_chunks once (both counts in one pass) and derives page_count by
+    // summing the GROUP BY type counts, so archived_page_count is exactly 0.
+    // The one-row guard over the small sources table decides whether the
+    // general SQL is needed; scoped calls and archived-source brains keep the
+    // original statements untouched.
+    if (scope === null) {
+      const [archiveGuard] = await sql<{ has_archived: boolean }[]>`
+        SELECT EXISTS (SELECT 1 FROM sources s WHERE s.archived) AS has_archived
+      `;
+      throwIfRequestAborted();
+      if (!archiveGuard?.has_archived) {
+        // One jit-off read transaction: both statements stay together on one
+        // connection and JIT stays off even if a larger brain pushes the
+        // single-pass chunk count plan back over jit_above_cost.
+        return await this.jitOffRead(async tx => {
+          const [fast] = await tx<Array<{
+            chunk_count: string | number;
+            embedded_count: string | number;
+            link_count: string | number;
+            tag_count: string | number;
+            timeline_entry_count: string | number;
+          }>>`
+            SELECT
+              chunks.chunk_count,
+              chunks.embedded_count,
+              (SELECT count(*) FROM links) AS link_count,
+              (SELECT count(DISTINCT t.tag) FROM tags t JOIN pages p ON p.id = t.page_id) AS tag_count,
+              (SELECT count(*) FROM timeline_entries te JOIN pages p ON p.id = te.page_id) AS timeline_entry_count
+            FROM (
+              SELECT count(*) AS chunk_count,
+                     count(*) FILTER (WHERE cc.${tx.unsafe(colId)} IS NOT NULL) AS embedded_count
+                FROM content_chunks cc JOIN pages p ON p.id = cc.page_id
+            ) chunks
+          `;
+          throwIfRequestAborted();
+          const fastTypes = await tx<{ type: string; count: number }[]>`
+            SELECT type, count(*)::int as count FROM pages p WHERE p.deleted_at IS NULL
+            GROUP BY type ORDER BY count DESC
+          `;
+          const pages_by_type: Record<string, number> = {};
+          let page_count = 0;
+          for (const t of fastTypes) {
+            const count = Number(t.count);
+            pages_by_type[t.type] = count;
+            page_count += count;
+          }
+          return {
+            page_count,
+            archived_page_count: 0,
+            chunk_count: Number(fast.chunk_count),
+            embedded_count: Number(fast.embedded_count),
+            link_count: Number(fast.link_count),
+            tag_count: Number(fast.tag_count),
+            timeline_entry_count: Number(fast.timeline_entry_count),
+            pages_by_type,
+          };
+        });
+      }
+    }
+
     const [stats] = await sql`
       SELECT
         -- v0.26.5: exclude soft-deleted from page_count. Same posture as the
