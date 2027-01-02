@@ -129,6 +129,21 @@ async function ownTextOf(engine: BrainEngine, page: Page, render: Rendered, conn
   return ownTextBeside({ ...page, compiled_truth } as Rendered, render, await lastRender(engine, page, connector));
 }
 
+const GBRAIN_FENCE_HEADING_RE = /^## (?:Facts|Takes)[ \t]*\n\s*(?=<!--- gbrain:(?:facts|takes):begin)/gm;
+
+/**
+ * `page`, whole, as the connector last made it, word for word: without what somebody wrote, changed or deleted there since,
+ * as if the connector rendered it again. The next write carries somebody's text (`carryOwnText`) and gbrain's own tables.
+ */
+export async function pageAsRendered(engine: BrainEngine, page: Page, connector: ConnectorKind): Promise<Page> {
+  const last = await lastRender(engine, page, connector);
+  const made = last === null || last === 'page' ? page : last.text;
+  const fields = made === page ? page.frontmatter : { ...Object.fromEntries(Object.entries(page.frontmatter ?? {}).filter(([key]) => SYSTEM_KEYS.has(key))),
+    ...Object.fromEntries(Object.entries(made.frontmatter ?? {}).filter(([key]) => !SYSTEM_KEYS.has(key))) };
+  const text = splitOwnText(made.compiled_truth ?? '').rest.replace(GBRAIN_FENCE_HEADING_RE, '');
+  return { ...page, title: made.title || page.title, frontmatter: fields, compiled_truth: stripTakesFence(stripFactsFence(text)), timeline: '' };
+}
+
 /** Whether `to`, the page an item has now, has every line somebody wrote on `from`, the one it leaves. */
 export async function hasOwnText(engine: BrainEngine, from: Page, to: Page): Promise<boolean> {
   const kind = CONNECTOR_SOURCE_KINDS.find(kind => connectorItemKeys(kind).some(keys => keys.every(key => from.frontmatter?.[key] != null))) ?? 'google';
@@ -146,21 +161,6 @@ export function withOwnTextSection(body: string, own: string[]): string {
 }
 
 /**
- * `body`, which a collector may have made from the stored page (`CollectorRun.page`), without `own`, what somebody wrote
- * there: it goes into the section. Text that doesn't have all of it was rendered anew and stays as it is.
- */
-function withoutOwn(body: string, own: string[]): string {
-  const lines = body.split('\n');
-  for (const part of own) {
-    const wanted = part.split('\n').map(line => line.trimEnd());
-    const at = lines.findIndex((_, i) => wanted.every((line, n) => lines[i + n]?.trimEnd() === line));
-    if (at === -1) return body;
-    lines.splice(at, wanted.length + (lines[at - 1]?.trim() === '' && lines[at + wanted.length]?.trim() === '' ? 1 : 0));
-  }
-  return lines.join('\n');
-}
-
-/**
  * `body`, the text `render` is about to give the page at `slug`, with what somebody wrote on the page stored there. An item
  * that gets a new address, as an event does with its day or title and a contact with its name, takes the text along from
  * the page it leaves, which is deleted next. An item that comes back takes it from its hidden page. `leftFor`: those
@@ -174,10 +174,6 @@ export async function carryOwnText(engine: BrainEngine, connector: ConnectorKind
   }
   const own: string[] = [];
   for (const page of pages) own.push(...await ownTextOf(engine, page, render, connector));
-  if (connector === 'collector') {
-    const { rest, notes } = splitOwnText(body);
-    return withOwnTextSection(withoutOwn(rest, own.filter(part => part !== notes)), [...own, notes].filter(Boolean));
-  }
   return withOwnTextSection(body, own);
 }
 

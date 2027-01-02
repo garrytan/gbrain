@@ -16,6 +16,8 @@ import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { activatePersistence } from '../src/core/persistence/activation.ts';
 import { connectorWaitBudget } from '../src/core/persistence/connector-sync.ts';
 import { installFaultHook } from '../src/core/persistence/fault-points.ts';
+import { upsertFactRow } from '../src/core/facts-fence.ts';
+import { splitOwnText } from '../src/core/google/own-text-section.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { OperationError } from '../src/core/ops/contract.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
@@ -138,26 +140,80 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
       expect((await pages(source))['posts/1']).toContain('One, edited.');
     });
 
-    test('a note the owner wrote is there once, however often its page is read, added to and saved', async () => {
+    /** A page to add to: what it has now, and each later run's update at its end, as a collector without the older text does it. */
+    const noted = async (made: string, edit: (text: string) => string) => {
       const { store, source } = await open();
       const times = (text: string, part: string) => text.split(part).length - 1;
-      const edit = async (change: (text: string) => string) => {
+      const change = async (to: (text: string) => string, title?: string) => {
         const { page, revision } = (await engine.readPageSnapshot('posts/1', { sourceId: source.id }))!;
-        await write(source, 'put_page', { slug: 'posts/1', expected_revision: revision, content: `---\n${Object.entries({ type: 'note', title: page.title, ...page.frontmatter }).map(([key, value]) => `${key}: ${JSON.stringify(value)}`).join('\n')}\n---\n\n${change(page.compiled_truth!)}\n` });
+        await write(source, 'put_page', { slug: 'posts/1', expected_revision: revision, content: `---\n${Object.entries({ type: 'note', ...page.frontmatter, title: title ?? page.title }).map(([key, value]) => `${key}: ${JSON.stringify(value)}`).join('\n')}\n---\n\n${to(page.compiled_truth!)}\n` });
       };
-      await store.withAccount(source, async run => { await run.savePage(pageOf('1', 'First line.\n\nSecond line.')); });
-      await edit(text => text.replace('First line.', 'First line.\n\nMy own remark.\n\nIt has two parts.'));
-      for (const n of [1, 2, 3]) await store.withAccount(source, async run => {
-        expect((await run.savePage(pageOf('1', '', { markdown: `${(await run.page('1'))!.trimEnd()}\n\nUpdate ${n}.\n` }))).status).toBe('saved');
-        expect((await run.savePage(pageOf('1', '', { markdown: (await run.page('1'))! }))).status).toBe('unchanged');
+      const save = (to: (page: string) => string) => store.withAccount(source, async run => { expect((await run.savePage(pageOf('1', '', { markdown: to((await run.page('1'))!) }))).status).toMatch(/saved|unchanged|pending/); });
+      await store.withAccount(source, async run => { await run.savePage(pageOf('1', made)); });
+      await change(edit);
+      return { store, source, times, change, save, update: (n: number) => save(page => `${page.trimEnd()}\n\nUpdate ${n}.\n`), text: async () => (await pages(source))['posts/1']! };
+    };
+
+    test('a note the owner wrote is there once, however often its page is read, added to and saved', async () => {
+      const { store, source, times, change, update, text } = await noted('First line.\n\nSecond line.', text => text.replace('First line.', 'First line.\n\nMy own remark.\n\nIt has two parts.'));
+      await store.withAccount(source, async run => {
+        const given = (await run.page('1'))!;
+        expect(given).toContain('First line.\n\nSecond line.');
+        expect(given).not.toContain('remark');
       });
-      await edit(text => text.replace('Second line.', 'Second line.\n\nAnother remark.'));
-      for (const n of [4, 5]) await store.withAccount(source, async run => { await run.savePage(pageOf('1', '', { markdown: `${(await run.page('1'))!.trimEnd()}\n\nUpdate ${n}.\n` })); });
-      const text = (await pages(source))['posts/1']!;
-      for (const part of ['First line.', 'Second line.', 'My own remark.', 'It has two parts.', 'Another remark.', 'Update 1.', 'Update 5.', '## Notes added to this page']) expect([part, times(text, part)]).toEqual([part, 1]);
+      for (const n of [1, 2, 3]) {
+        await update(n);
+        await store.withAccount(source, async run => { expect((await run.savePage(pageOf('1', '', { markdown: (await run.page('1'))! }))).status).toBe('unchanged'); });
+      }
+      await change(text => text.replace('Second line.', 'Second line.\n\nAnother remark.'), 'My own title');
+      for (const n of [4, 5]) await update(n);
+      for (const part of ['First line.', 'Second line.', 'My own remark.', 'It has two parts.', 'Another remark.', 'My own title', 'Update 1.', 'Update 5.', '## Notes added to this page']) expect([part, times(await text(), part)]).toEqual([part, 1]);
       await store.withAccount(source, async run => { await run.savePage(pageOf('1', 'All new.')); });
-      const anew = (await pages(source))['posts/1']!;
-      for (const [part, n] of [['All new.', 1], ['First line.', 0], ['My own remark.', 1], ['Another remark.', 1]] as const) expect([part, times(anew, part)]).toEqual([part, n]);
+      for (const [part, n] of [['All new.', 1], ['First line.', 0], ['My own remark.', 1], ['Another remark.', 1], ['My own title', 1]] as const) expect([part, times(await text(), part)]).toEqual([part, n]);
+    });
+
+    test('a table of facts on the page is there once, with its rows', async () => {
+      const { times, change, update, text } = await noted('## Facts\n\nIt rained.', text => upsertFactRow(text, { claim: 'Alice likes tea.', kind: 'fact', confidence: 1, visibility: 'world', notability: 'medium', source: 'a note' }).body);
+      for (const n of [1, 2]) await update(n);
+      await change(text => upsertFactRow(text, { claim: 'Charlie likes milk.', kind: 'fact', confidence: 1, visibility: 'world', notability: 'medium', source: 'a note' }).body);
+      for (const n of [3, 4]) await update(n);
+      for (const part of ['It rained.', 'Alice likes tea.', 'Charlie likes milk.', 'gbrain:facts:begin', 'Update 1.', 'Update 4.']) expect([part, times(await text(), part)]).toEqual([part, 1]);
+      expect((await text()).startsWith('## Facts\n\nIt rained.')).toBe(true);
+    });
+
+    test("the service's text stays word for word when the owner wrote the same words", async () => {
+      const made = '## Status\n\nOpen\n\n```\nlog\n```\n\nFirst comment.';
+      for (const edit of [(text: string) => `${text}\n\nOpen\n\n\`\`\`\nmine\n\`\`\``, (text: string) => `My check: still\nOpen\n\n\`\`\`\nmine\n\`\`\`\n\n${text}`]) {
+        const { store, source, times, update, text } = await noted(made, edit);
+        for (const n of [1, 2]) await update(n);
+        const service = async () => (await text()).split('## Notes added to this page')[0]!.trim();
+        expect(await service()).toBe(`${made}\n\nUpdate 1.\n\nUpdate 2.`);
+        expect([times(await text(), 'mine'), times(await text(), 'log')]).toEqual([1, 1]);
+        for (const _ of [1, 2]) await store.withAccount(source, async run => { await run.savePage(pageOf('1', 'Alice:\n\nOpen\n\nCharlie:\n\nDone.')); });
+        expect(await service()).toBe('Alice:\n\nOpen\n\nCharlie:\n\nDone.');
+        expect(times(await text(), 'mine')).toBe(1);
+      }
+    });
+
+    test("gbrain's marks in the service's text are words of it", async () => {
+      const { times, update, text } = await noted('It starts with `<!--- gbrain:facts:begin -->`.\n\n```\n<!--- gbrain:own-text:begin -->\nquoted\n<!--- gbrain:own-text:end -->\n```\n\nLast words.', text => `${text}\n\nMy remark.`);
+      for (const n of [1, 2]) await update(n);
+      const now = await text();
+      expect(['It starts with', 'facts', 'quoted', 'Last words.', 'Update 1.', 'Update 2.', 'My remark.'].map(part => times(now, part))).toEqual([1, 1, 1, 1, 1, 1, 1]);
+    });
+
+    test('other line ends, and a note deleted or a dated entry added meanwhile, double nothing and bring nothing back', async () => {
+      const { source, times, change, save, update, text } = await noted('First line.', text => `${text}\n\nMy note, first half.  \nAnd its second half.`);
+      for (const _ of [1, 2, 3]) await save(page => page.replace(/^(---[^]*?\n---\n)([^]*)$/, (_all, header, body) => header + body.trimEnd().replaceAll('\n', '\r\n')));
+      for (const _ of [1, 2, 3]) await save(page => page.replace(/[ \t]+$/gm, ''));
+      for (const part of ['First line.', 'My note, first half.', 'And its second half.']) expect([part, times(await text(), part)]).toEqual([part, 1]);
+      await change(text => splitOwnText(text).rest.trimEnd());
+      await change(text => `${text}\n\n<!-- timeline -->\n\n- **2026-06-14** | Called Alice.`);
+      for (const n of [1, 2]) await update(n);
+      expect(times(await text(), 'My note')).toBe(0);
+      const { page } = (await engine.readPageSnapshot('posts/1', { sourceId: source.id }))!;
+      expect(times(`${page.compiled_truth}\n${page.timeline}`, 'Called Alice.')).toBe(1);
+      for (const part of ['First line.', 'Update 1.', 'Update 2.']) expect([part, times(await text(), part)]).toEqual([part, 1]);
     });
 
     test('only the owner reads a source that is his alone, from its first page on', async () => {

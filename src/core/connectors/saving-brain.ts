@@ -12,6 +12,7 @@ import { sanitizeForJsonb } from '../batch-rows.ts';
 import { fenceLockRow, LockStolenError, LockUnavailableError, withRefreshingLock, type DbLockHandle } from '../db-lock.ts';
 import type { BrainEngine } from '../engine.ts';
 import { retireFactsFromPage } from '../facts/retire.ts';
+import { pageAsRendered } from '../google/own-text.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import { connectorIdentity } from '../persistence/connector-identity.ts';
 import { connectorStateKey } from '../persistence/connector-state.ts';
@@ -173,6 +174,9 @@ async function readState(engine: BrainEngine, { id, incarnation }: SourceRow): P
 
 /** The path a page was saved with, whose letters can be larger than its slug's. */
 const pathOf = ({ slug, source_path }: { slug: string; source_path: string | null }) => source_path && slugifyPath(source_path) === slug ? source_path : `${slug}.md`;
+
+/** gbrain's marks in the text of a service are words, whether or not the collector escaped them: read as marks, `page()` would take what is between them for somebody's. */
+const withoutMarks = (markdown: string) => markdown.replace(/^(---\n[\s\S]*?\n---\n)([\s\S]*)$/, (_all, header: string, body: string) => header + body.replace(/(<!---\s*gbrain\s*):/gi, '$1\\:'));
 
 /** The page with the lines that name its item in the header, or null when its header can't take them. */
 function withItem(page: CollectorPage, service: string): string | null {
@@ -395,7 +399,7 @@ class BrainRun {
     const wanted = slugifyPath(page.path);
     const problem = pageProblem(page) ?? (wanted.split('/').length === page.path.split('/').length ? null : { code: 'invalid_path', message: 'A part of the path has no letter or digit.' });
     if (problem) return this.refuse(page, problem.code, problem.message);
-    const markdown = withItem({ ...page, markdown: sanitizeForJsonb(page.markdown) }, this.source.account.service);
+    const markdown = withItem({ ...page, markdown: withoutMarks(sanitizeForJsonb(page.markdown)) }, this.source.account.service);
     if (markdown === null) return this.refuse(page, 'invalid_page', 'The page has no header, or one that can\'t name its item.');
     if (managed?.pendingSlugs().has(wanted)) await this.landed();
     return this.attempt(page, wanted, async (): Promise<PageSaved> => {
@@ -442,7 +446,7 @@ class BrainRun {
     await this.check();
     const own = await this.ownPage(item);
     const page = own && await storedConnectorPage(this.engine, this.row.id, own.slug, 'collector page read');
-    return page ? serializePageToMarkdown(page, await this.engine.getTags(page.slug, { sourceId: this.row.id })) : null;
+    return page ? serializePageToMarkdown(await pageAsRendered(this.engine, page, COLLECTOR_KIND), await this.engine.getTags(page.slug, { sourceId: this.row.id })) : null;
   }
 
   /** Only once it is in the brain: until then a position that passed the item has nothing else to remember it by. */
