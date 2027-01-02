@@ -37,6 +37,7 @@ const EXPECTED_PATHS = [
   'test/fixtures/withdrawal-files/**',
   'scripts/require-executed-tests.ts',
   'scripts/run-with-receipt.sh',
+  'scripts/rust-next-tests.ts',
   '.github/workflows/rust-next.yml',
 ];
 
@@ -68,13 +69,24 @@ describe('rust-next.yml path scoping and durability jobs', () => {
     const linux = workflow.jobs['linux-x86_64'];
     const macos = workflow.jobs['macos-26-arm64-fullfsync'];
     // test/scripts/ci-runner-routing.test.ts evaluates the runner expression for each event.
-    expect(linux?.['runs-on']).toContain("'ubicloud-standard-4-ubuntu-2404' || 'ubuntu-latest'");
+    expect(linux?.['runs-on']).toContain("'ubicloud-standard-16-ubuntu-2404' || 'ubuntu-latest'");
     expect(macos?.['runs-on']).toBe('macos-26');
 
     const macosSteps = (macos?.steps ?? []).map(s => s.run ?? '').join('\n');
     expect(macosSteps).toContain('test "$(uname -m)" = "arm64"');
     expect(macosSteps).toContain('macos_fullfsync_file_and_dir_durability');
-    expect(macosSteps).toContain('cargo test --workspace --release --locked');
+    expect(macosSteps).toContain('bun scripts/rust-next-tests.ts --at-once 8');
+    const linuxSteps = (linux?.steps ?? []).map(s => s.run ?? '').join('\n');
+    expect(linuxSteps).toContain('bun scripts/rust-next-tests.ts --only together');
+    expect(linuxSteps).toContain('bun scripts/rust-next-tests.ts --only alone');
+    expect(readFileSync(join(ROOT, 'scripts/rust-next-tests.ts'), 'utf8')).toContain("['cargo', 'test', '--workspace', '--release', '--locked']");
+  });
+
+  test('every test file that needs the real engine runs on Linux', () => {
+    const linux = workflow.jobs['linux-x86_64']!.steps!.map(s => s.run ?? '').join('\n');
+    const parts = /parts=\(rust ([^)]+)\)/.exec(linux)![1]!.split(' ');
+    const files = [...new Bun.Glob('test/rust-next-*-engine.test.ts').scanSync(ROOT)].map(f => /rust-next-(.+)-engine/.exec(f)![1]!);
+    expect([...parts, 'move'].sort()).toEqual(files.sort());
   });
 
   test('moves brains on PGLite and on Postgres', () => {

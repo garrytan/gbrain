@@ -1,0 +1,1 @@
+**The Rust engine's checks finish sooner.** On Linux and macOS the Rust test programs now run side by side instead of one after another, and on Linux the tests that use the real engine through `gbrain` run at the same time too. The same tests run as before. The four programs that kill a brain after a set time, again and again, still run one at a time.

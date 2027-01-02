@@ -36,6 +36,7 @@ on:
       - 'test/fixtures/withdrawal-files/**'
       - 'scripts/require-executed-tests.ts'
       - 'scripts/run-with-receipt.sh'
+      - 'scripts/rust-next-tests.ts'
       - '.github/workflows/rust-next.yml'
   workflow_dispatch:
 
@@ -113,7 +114,7 @@ jobs:
     needs: scope
     if: needs.scope.outputs.needed == 'true'
     # Undo without a commit: gh variable set LINUX_JOBS_ON_GITHUB --body true (docs/TESTING.md#ci-runner-capacity).
-    runs-on: ${{ vars.LINUX_JOBS_ON_GITHUB != 'true' && github.repository == 'garrytan/gbrain' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'garrytan/gbrain') && 'ubicloud-standard-4-ubuntu-2404' || 'ubuntu-latest' }}
+    runs-on: ${{ vars.LINUX_JOBS_ON_GITHUB != 'true' && github.repository == 'garrytan/gbrain' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'garrytan/gbrain') && 'ubicloud-standard-16-ubuntu-2404' || 'ubuntu-latest' }}
     timeout-minutes: 60
     steps:
       - id: checkout
@@ -184,42 +185,52 @@ jobs:
         working-directory: rust-next/stage1-integrated
         run: |
           cargo clippy --workspace --all-targets --locked -- -D warnings
-      - name: Run full release test suite (including Linux strace fsync durability proof)
-        working-directory: rust-next/stage1-integrated
-        run: |
-          cargo test --workspace --release --locked
-        env:
-          # Also cuts the power and fills the disk, on disks of its own.
-          GBRAIN_POWER: '1'
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
         with:
           bun-version: 1.4.4
       - name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
-      - name: Ask, save, embed and follow folders with the real engine through gbrain
+      - name: Compile every test program and the engine
         shell: bash
         run: |
           set -euo pipefail
+          ( cd rust-next/stage1-integrated && cargo test --workspace --release --locked --no-run )
           # The command from the guide, word for word.
           command="$(grep -E '^cargo build .* --bin gbrain-engine$' docs/reference/engines-internals.md)"
           test "$(wc -l <<< "$command")" = 1
           $command
-          export GBRAIN_TEST_RUST_NEXT_BIN="$GITHUB_WORKSPACE/rust-next/stage1-integrated/target/release/gbrain-engine"
-          bash scripts/run-with-receipt.sh rust-next query-engine -- bun test --timeout=600000 test/rust-next-query-engine.test.ts
-          bash scripts/run-with-receipt.sh rust-next save-engine -- bun test --timeout=600000 test/rust-next-save-engine.test.ts
-          bash scripts/run-with-receipt.sh rust-next embed-engine -- bun test --timeout=600000 test/rust-next-embed-engine.test.ts
-          bash scripts/run-with-receipt.sh rust-next sources-engine -- bun test --timeout=600000 test/rust-next-sources-engine.test.ts
-          bash scripts/run-with-receipt.sh rust-next auth-engine -- bun test --timeout=600000 test/rust-next-auth-engine.test.ts
-          bash scripts/run-with-receipt.sh rust-next chats-engine -- bun test --timeout=600000 test/rust-next-chats-engine.test.ts
-          bash scripts/run-with-receipt.sh rust-next google-engine -- bun test --timeout=600000 test/rust-next-google-engine.test.ts
-          bash scripts/run-with-receipt.sh rust-next autopilot-engine -- bun test --timeout=600000 test/rust-next-autopilot-engine.test.ts
-          bash scripts/run-with-receipt.sh rust-next hooks-engine -- bun test --timeout=600000 test/rust-next-hooks-engine.test.ts
-          bash scripts/run-with-receipt.sh rust-next doctor-engine -- bun test --timeout=600000 test/rust-next-doctor-engine.test.ts
+      # Most of them wait for a disk or for a program they started, so they run at the same time.
+      - name: Run the full release test suite (with the Linux strace fsync durability proof), and ask, save, embed and follow folders with the real engine through gbrain
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$LOGS"
+          parts=(rust query save embed sources auth chats google autopilot hooks doctor) pids=() failed=()
+          for part in "${parts[@]}"; do
+            while [ "$(jobs -rp | wc -l)" -ge "$(nproc)" ]; do sleep 1; done
+            if [ "$part" = rust ]; then command=(bun scripts/rust-next-tests.ts --only together)
+            else command=(bash scripts/run-with-receipt.sh rust-next "$part-engine" -- bun test --timeout=600000 "test/rust-next-$part-engine.test.ts"); fi
+            ( SECONDS=0; trap 'echo "$part: $SECONDS s"' EXIT; "${command[@]}" ) > "$LOGS/$part.log" 2>&1 &
+            pids+=("$!")
+          done
+          for i in "${!parts[@]}"; do
+            rc=0; wait "${pids[$i]}" || rc=$?
+            echo "::group::${parts[$i]} (exit $rc)"; cat "$LOGS/${parts[$i]}.log"; echo "::endgroup::"
+            [ "$rc" -eq 0 ] || failed+=("${parts[$i]}")
+          done
+          tail -qn 1 "$LOGS"/*.log
+          [ "${#failed[@]}" -eq 0 ] || { echo "::error::failed: ${failed[*]} (its log is in the group above)"; exit 1; }
           bun scripts/require-executed-tests.ts "$GBRAIN_TEST_RECEIPT_DIR" rust-next
         env:
+          # Also cuts the power and fills the disk, on disks of its own.
+          GBRAIN_POWER: '1'
+          GBRAIN_TEST_RUST_NEXT_BIN: ${{ github.workspace }}/rust-next/stage1-integrated/target/release/gbrain-engine
           GBRAIN_TEST_REQUIRE_RUST_NEXT: '1'
           GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
+          LOGS: ${{ runner.temp }}/logs
+      - name: Run the tests that need the machine to themselves
+        run: bun scripts/rust-next-tests.ts --only alone
 
   # Moves whole brains there and back, which takes as long as everything else together.
   linux-move:
@@ -403,10 +414,11 @@ jobs:
           out="$(cargo test --release --locked -p gbrain-wal --lib fs::macos_fullfsync_tests::macos_fullfsync_file_and_dir_durability -- --exact --nocapture)"
           printf '%s\n' "$out"
           grep -q 'test result: ok\. 1 passed; 0 failed' <<< "$out"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        with:
+          bun-version: 1.4.4
       - name: Run full release test suite on macos-26
-        working-directory: rust-next/stage1-integrated
-        run: |
-          cargo test --workspace --release --locked
+        run: bun scripts/rust-next-tests.ts --at-once 8
 
   rust-addon-required:
     name: rust-addon-required
