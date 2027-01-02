@@ -23,12 +23,12 @@ const TABLE_MARK = /<!--- gbrain:(facts|takes|links):(begin|end) -->/g;
 const FULL_DAY = /^(?:\d{4}年\d{1,2}月\d{1,2}|\d{4}-\d{2}-\d{2})/;
 const DAY_FIRST = /^(?:\d{4}年\d{1,2}月\d{1,2}日?|\d{4}(?:-\d{2}){0,2})([\s:|–—-]*)(.*)$/;
 
-/** A line that says something. `key`: what happened, without its day, its source and its citation. */
-interface Said { text: string; key: string; code: boolean }
+/** A line that says something. `key`: what happened, without its day, its source and its citation. `dated`: it is an entry. */
+interface Said { text: string; key: string; code: boolean; dated?: boolean }
 /**
  * `said` is empty for a section that says nothing, `bare` is true if nothing at all stands in it. `dated`: it has a dated
- * line. `stored`: one GBrain stores. `entries`: that, or nothing but dated lines. `doubtful`: one way to read the code fences puts its
- * heading in an example.
+ * line. `stored`: one GBrain stores. `entries`: it holds entries of the Timeline. `doubtful`: one way to read the code fences puts its heading
+ * in an example.
  */
 interface Section { name: string; named: boolean; said: Said[]; bare: boolean; dated: boolean; stored: boolean; entries: boolean; below: boolean; written: boolean; doubtful: boolean; from: number; to: number; joined?: Section }
 type Held = 'closed' | 'open' | undefined;
@@ -109,7 +109,11 @@ function outlineOf(lines: string[], code: boolean[], marks: number[]): Outline {
     sections.push(section);
     listed = true;
   };
-  const close = (to: number) => { if (section) { section.to = to; section.entries = section.stored || (listed && section.dated); } };
+  const close = (to: number) => {
+    if (!section) return;
+    section.to = to;
+    section.entries = section.stored || (listed && section.dated && (section.below || IS_TIMELINE_NAME.test(section.name)));
+  };
   // Entries may stand above every heading.
   if (!marks.includes(0)) open('', true, 0);
   for (const [i, line] of lines.entries()) {
@@ -131,8 +135,10 @@ function outlineOf(lines: string[], code: boolean[], marks: number[]): Outline {
     if (said || table[i] || FENCE_LINE.test(line.trim())) own.bare = false;
     const step = code[i] ? 'other' : bareTimelineSectionLine(line, own.dated ? 1 : 0);
     const stored = !code[i] && !table[i] && (isDatedTimelineLine(line) || TIMELINE_HEADING_RE.test(line) || CITED_BULLET.test(line));
+    const dated = stored || step === 'bullet' || Boolean(said && !code[i] && FULL_DAY.test(said.text));
     if (stored) own.stored = true;
-    if (stored || step === 'bullet' || (said && !code[i] && FULL_DAY.test(said.text))) own.dated = true;
+    if (dated) own.dated = true;
+    if (said && dated) said.dated = true;
     if (!stored && step === 'other' && !written) listed = false;
     if (said) own.said.push(said);
   }
@@ -169,6 +175,8 @@ function sentOutline(body: string): Outline {
 
 const isKept = (section: Section): boolean => section.said.length > 0 && (section.below || section.name === TIMELINE || section.entries);
 
+/** It's an entry itself: `## 2026-04-01 — Signed the lease`. */
+const isDay = (section: Section): boolean => FULL_DAY.test(section.name.replace(/^#+ /, ''));
 /** Nothing in it has a day, so it can't stand for a section that has. */
 const isText = (section: Section): boolean => !section.dated && !section.bare;
 /** The same for a section of the old page. A list of years above the mark is no list of entries. */
@@ -176,9 +184,10 @@ const wasText = (section: Section): boolean => isText(section) || (section.dated
 
 /**
  * Does the new text bring a Timeline of its own, so that it counts as it is? With a mark it does. A mark that could stand
- * in an example does only if the old one could too. A `---` counts only above the heading the old one has, with entries if
- * that had some, and never if entries stand above the old mark. If the same heading stands above the old mark too, it needs a line of the one below, and if the old one
- * has a mark further down it never counts: then the `---` is a rule in the page's text.
+ * in an example does only if the old one could too, or if everything that stood below the old one is there. A `---` counts
+ * only above the heading the old one has, with entries if that had some, and never if entries stand above the old mark. If
+ * the same heading stands above the old mark too, it needs a line of the one below, and if the old one has a mark further
+ * down it never counts: then the `---` is a rule in the page's text.
  */
 function bringsItsOwn(was: Outline, now: Outline): boolean {
   const [mark] = now.marks, [stood] = was.marks;
@@ -186,15 +195,18 @@ function bringsItsOwn(was: Outline, now: Outline): boolean {
   const old = was.sections.find(section => section.from === stood), mine = now.sections.find(section => section.from === mark);
   const has = new Set(mine?.said.map(line => line.key)), isHis = ({ said }: Section) => said.length ? said.some(line => has.has(line.key)) : !has.size;
   if (timelineSentinelKind(now.lines[mark]!.trim()) === 'dash') {
-    if (was.marks.length !== 1 || !old?.named || old.name !== mine?.name || was.sections.some(section => isKept(section) && !wasText(section) && (!section.below || isText(mine)))) return false;
+    if (was.marks.length !== 1 || !old?.named || old.name !== mine?.name || was.sections.some(section => isKept(section) && (isDay(section) || !wasText(section)) && (!section.below || isText(mine)))) return false;
     const above = was.sections.filter(({ below, name }) => !below && name === mine.name);
     if (above.some(isHis) || (above.length && has.size && !isHis(old))) return false;
   }
   const held = now.held[mark];
   if (!held) return true;
+  const below = (outline: Outline) => outline.sections.filter(section => section.below).flatMap(section => section.said);
+  const stays = countOf(below(now).map(line => line.text)), known = countOf(below(was).map(line => line.text));
+  if (known.size && [...known].every(([text, count]) => (stays.get(text) ?? 0) >= count)) return true;
   if (stood === undefined || was.held[stood] !== held) return false;
-  const known = new Set(was.sections.filter(section => section.below).flatMap(section => section.said.map(line => line.key)));
-  return held === 'open' || now.sections.some(section => section.below && section.said.some(line => known.has(line.key)));
+  const keys = new Set(below(was).map(line => line.key));
+  return held === 'open' || below(now).some(line => keys.has(line.key));
 }
 
 /** An empty `## Timeline` or `## History` takes everything away, unless the page had it empty too. */
@@ -239,7 +251,8 @@ function cameBack(was: Section[], now: Section[]): Set<Section> {
 /**
  * `left`: the sections of the page's Timeline that the new text leaves out, each as it stood. `had`: the page has a
  * Timeline with something in it. `own`: the new text brings its own, maybe an empty one, so nothing counts as left out.
- * `named`: it has a mark or a heading of a Timeline, whatever the page had. `hidden`: other readers don't see all of `left`.
+ * `named`: it has a mark or a heading of a Timeline; one that could stand in an example counts only if the page had a
+ * Timeline. `hidden`: other readers don't see all of `left`.
  */
 export interface LeftOut { left: string[]; had: boolean; own: boolean; named: boolean; hidden: boolean }
 
@@ -265,7 +278,8 @@ export function leftOut(page: StoredText, body: string): LeftOut {
   }
   const kept = was.sections.filter(isKept), had = kept.some(section => section.below || IS_TIMELINE_NAME.test(section.name));
   const isMark = mark !== undefined && (now.held[mark] === undefined || (now.held[mark] === 'open' && timelineSentinelKind(now.lines[mark]!.trim()) === 'marker'));
-  const said = { had, named: isMark || now.sections.some(section => IS_TIMELINE_NAME.test(section.name) && section.from !== mark && !section.doubtful) };
+  const isHeaded = now.sections.some(section => IS_TIMELINE_NAME.test(section.name) && (had || (section.from !== mark && !section.doubtful)));
+  const said = { had, named: isMark || isHeaded };
   if (!kept.length || bringsItsOwn(was, now) || empties(was, now)) return { ...said, left: [], own: kept.length > 0, hidden: false };
   // An entry that came only inside a code block is an example. Code may come back as text.
   const textIn = (said: Said[], inCode: boolean) => countOf(said.filter(line => inCode || !line.code).map(line => line.text));
@@ -273,7 +287,10 @@ export function leftOut(page: StoredText, body: string): LeftOut {
   const byName = (outline: Outline) => Map.groupBy(outline.sections, section => section.name), old = byName(was), sent = byName(now);
   for (const name of new Set(kept.map(section => section.name))) for (const section of cameBack(old.get(name)!, sent.get(name) ?? [])) back.add(section);
   // An entry above every heading may have moved into the Timeline, where it stood too.
-  const isSent = (section: Section) => back.has(section) || section.said.every(({ text, code }) => (after[+code]!.get(text) ?? 0) >= (section.name ? before[+code]!.get(text)! : 1));
+  const isHere = (section: Section) => ({ text, code }: Said) => (after[+code]!.get(text) ?? 0) >= (section.name ? before[+code]!.get(text)! : 1);
+  // Below the mark, a section with a name of its own is no Timeline by that name: it came back if its entries did.
+  const isBack = (section: Section) => back.has(section) && (!section.below || IS_TIMELINE_NAME.test(section.name) || section.said.filter(line => line.dated).every(isHere(section)));
+  const isSent = (section: Section) => isBack(section) || section.said.every(isHere(section));
   const left = kept.filter(section => !isSent(section));
   const isHidden = ({ from, to, joined }: Section): boolean => was.hidden.slice(from, to).includes(true) || (joined !== undefined && isHidden(joined));
   return { ...said, left: left.map(section => textOf(was, section)), own: false, hidden: left.some(isHidden) };

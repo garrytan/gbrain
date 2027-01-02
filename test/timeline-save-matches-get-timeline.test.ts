@@ -109,10 +109,11 @@ for (const kind of KINDS) for (const [name, save] of saves) for (const change of
     const bullet = renderMaterializedBullet({ date: '2026-07-01', ...before }, 'projects/example')!;
     await save(b, text('Second.', bullet));
     expect(b.file()).toContain(DERIVED);
+    const at = b.file().indexOf('<!-- timeline -->'), below = at === -1 ? '' : `\n${b.file().slice(at)}`;
     const launch = '- **2026-08-01** | markdown — Launch review';
-    await save(b, text('Third.', change === 'removed' ? launch : change === 'respaced' ? bullet.replace('Budget talk', 'Budget  talk') : `${bullet}\n  Agenda sent`));
+    await save(b, text('Third.', change === 'removed' ? launch : change === 'respaced' ? bullet.replace('Budget talk', 'Budget  talk') : `${bullet}\n  Agenda sent`) + below);
     expect(b.file()).toContain('Third.');
-    await save(b, text('Fourth.', launch));
+    await save(b, text('Fourth.', launch) + below);
     await reconcile(b);
     expect(await row(b, id)).toEqual(before);
     expect((await b.rows()).filter(summary => summary.startsWith('Budget'))).toEqual([DERIVED]);

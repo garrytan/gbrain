@@ -15,9 +15,11 @@ struct Said {
     text: String,
     key: String,
     is_code: bool,
+    /// It's an entry.
+    has_day: bool,
 }
-/// `is_bare`: nothing at all stands in it. `has_days`: it has a dated line. `has_stored`: one that GBrain stores. `has_entries`: that, or nothing but dated
-/// lines.
+/// `is_bare`: nothing at all stands in it. `has_days`: it has a dated line. `has_stored`: one that GBrain stores. `has_entries`: it holds entries
+/// of the timeline.
 /// `is_doubtful`: one way to read the marks of code puts its heading in an example.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Default)]
@@ -43,6 +45,10 @@ impl Section {
     /// The timeline's own name, with more words or without.
     fn is_called_so(&self) -> bool {
         timeline_heading(&self.name).is_some()
+    }
+    /// It's an entry itself: `## 2026-04-01 — Signed the lease`.
+    fn is_day(&self) -> bool {
+        has_full_day(self.name.trim_start_matches(['#', ' ']))
     }
     /// Nothing in it has a day, so it can't stand for a section that has.
     fn is_text(&self) -> bool {
@@ -226,7 +232,7 @@ fn said_of(line: &str, is_code: bool, may_be_code: bool) -> Option<Said> {
         key.replace_range(from..end, "");
     }
     let key = trim(&key).to_owned();
-    Some(Said { key: if key.is_empty() { text.clone() } else { key }, text, is_code: is_code || may_be_code })
+    Some(Said { key: if key.is_empty() { text.clone() } else { key }, text, is_code: is_code || may_be_code, has_day: false })
 }
 /// A bullet whose source has a day.
 fn has_cited_day(line: &str) -> bool {
@@ -260,7 +266,7 @@ fn outline<'a>(all: Vec<&'a str>, code: &[bool], marks: Vec<usize>) -> Outline<'
     let end = |sections: &mut Vec<Section>, to: usize, is_list: bool| {
         if let Some(last) = sections.last_mut() {
             last.to = to;
-            last.has_entries = last.has_stored || is_list && last.has_days;
+            last.has_entries = last.has_stored || is_list && last.has_days && (last.is_below || last.is_called_so());
         }
     };
     let open = |name: String, is_named: bool, from: usize| Section {
@@ -296,7 +302,7 @@ fn outline<'a>(all: Vec<&'a str>, code: &[bool], marks: Vec<usize>) -> Outline<'
             is_list = true;
             continue;
         }
-        let says = if table[i] { None } else { said_of(line, code[i], held[i] == Held::Closed) };
+        let mut says = if table[i] { None } else { said_of(line, code[i], held[i] == Held::Closed) };
         said.extend(says.as_ref().map(|s| (s.text.clone(), s.is_code)));
         let Some(own) = sections.last_mut().filter(|_| !trim(line).is_empty()) else {
             continue;
@@ -308,7 +314,11 @@ fn outline<'a>(all: Vec<&'a str>, code: &[bool], marks: Vec<usize>) -> Outline<'
         own.has_stored |= is_stored;
         let goes_on = own.has_days && line.len() - line.trim_start_matches(space).len() >= 2;
         let is_bullet = is_stored || !code[i] && is_dated(line);
-        own.has_days |= is_bullet || !code[i] && says.as_ref().is_some_and(|s| has_full_day(&s.text));
+        let has_day = is_bullet || !code[i] && says.as_ref().is_some_and(|s| has_full_day(&s.text));
+        own.has_days |= has_day;
+        if let Some(said) = &mut says {
+            said.has_day = has_day;
+        }
         if !is_bullet && (code[i] || !goes_on) && !is_note {
             is_list = false;
         }
@@ -366,9 +376,9 @@ fn keys(section: &Section) -> HashSet<&str> {
 }
 
 /// Does the new text bring a timeline of its own, so that it counts as it is? With a mark it does. A mark that could stand in an example does only if the
-/// old one could too. A `---` counts only above the heading that the old one has, with entries if that had some, and never if entries stand above the old
-/// mark. If the same heading stands above the old
-/// mark too, it needs a line of the one below, and if the old one has a mark further down it never counts: then the `---` is a rule in the page's text.
+/// old one could too, or if everything that stood below the old one is there. A `---` counts only above the heading that the old one has, with entries if
+/// that had some, and never if entries stand above the old mark. If the same heading stands above the old mark too, it needs a line of the one below, and
+/// if the old one has a mark further down it never counts: then the `---` is a rule in the page's text.
 fn brings_its_own(was: &Outline, now: &Outline) -> bool {
     let Some((mark, mine)) = now.marks.first().and_then(|m| Some((*m, now.sections.iter().find(|s| s.from == *m)?))) else {
         return false;
@@ -380,7 +390,7 @@ fn brings_its_own(was: &Outline, now: &Outline) -> bool {
     };
     if trim(now.lines[mark]) == "---" {
         let old = was.sections.iter().find(|s| Some(s.from) == stood).filter(|old| old.is_named && old.name == mine.name);
-        let has_entries = was.sections.iter().any(|s| s.is_kept() && !s.was_text() && (!s.is_below || mine.is_text()));
+        let has_entries = was.sections.iter().any(|s| s.is_kept() && (s.is_day() || !s.was_text()) && (!s.is_below || mine.is_text()));
         let Some(old) = old.filter(|_| was.marks.len() == 1 && !has_entries) else {
             return false;
         };
@@ -391,11 +401,21 @@ fn brings_its_own(was: &Outline, now: &Outline) -> bool {
         }
     }
     let held = now.held[mark];
-    if held == Held::Not || stood.is_none_or(|m| was.held[m] != held) {
-        return held == Held::Not;
+    fn below<'a>(all: &'a Outline) -> impl Iterator<Item = &'a Said> {
+        all.sections.iter().filter(|s| s.is_below).flat_map(|s| &s.said)
     }
-    let known: HashSet<&str> = was.sections.iter().filter(|s| s.is_below).flat_map(keys).collect();
-    held == Held::Open || now.sections.iter().filter(|s| s.is_below).any(|s| s.said.iter().any(|l| known.contains(&*l.key)))
+    let count = |all| {
+        let mut count: HashMap<&str, usize> = HashMap::new();
+        below(all).for_each(|l| *count.entry(&l.text).or_default() += 1);
+        count
+    };
+    let (stays, known) = (count(now), count(was));
+    let is_whole = !known.is_empty() && known.iter().all(|(text, n)| stays.get(text).is_some_and(|m| m >= n));
+    if held == Held::Not || is_whole || stood.is_none_or(|m| was.held[m] != held) {
+        return held == Held::Not || is_whole;
+    }
+    let keys: HashSet<&str> = below(was).map(|l| &*l.key).collect();
+    held == Held::Open || below(now).any(|l| keys.contains(&*l.key))
 }
 
 /// An empty `## Timeline` or `## History` takes everything away, unless the page had it empty too.
@@ -530,7 +550,9 @@ pub fn left_out(page: &str, new: &str, named: Option<&str>) -> LeftOut {
         back.extend(came_back(all, sent.get(name).map_or(&[], |s| s)).into_iter().map(|i| all[i].from));
     }
     let is_named = |s: &Section| named.is_some_and(|n| s.name.trim_start_matches('#').trim() == n);
-    let is_sent = |s: &Section| back.contains(&s.from) || is_named(s) || s.said.iter().all(|l| came(l, s.name.is_empty()));
+    // Below the mark, a section with a name of its own is no timeline by that name: it came back if its entries did.
+    let has_entries = |s: &Section| !s.is_below || s.is_called_so() || s.said.iter().filter(|l| l.has_day).all(|l| came(l, false));
+    let is_sent = |s: &Section| back.contains(&s.from) && has_entries(s) || is_named(s) || s.said.iter().all(|l| came(l, s.name.is_empty()));
     let left: Vec<&Section> = kept.into_iter().filter(|s| !is_sent(s)).collect();
     let is_first = left.first().is_some_and(|s| was.marks.first() == Some(&s.from));
     let is_hidden = |s: &&Section| [Some((s.from, s.to)), s.joined].into_iter().flatten().any(|(from, to)| was.hidden[from..to].contains(&true));

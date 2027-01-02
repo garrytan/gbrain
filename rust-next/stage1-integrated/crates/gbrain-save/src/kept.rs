@@ -376,9 +376,11 @@ mod tests {
         keeps(&format!("x\n\n## Timeline\n\n{DAYS}\n# Other\n\nz\n"), "y\n\n# Other\n\nz\n", &named);
         keeps("x\n\n## History\n\nBorn in Genoa.\n\n- 2019: Moved to Milan\n", "y\n", "");
         keeps("x\n\n## History\n\n- 2019: Moved to Milan\n", "y\n", "<!-- timeline -->\n\n## History\n\n- 2019: Moved to Milan\n");
-        // A heading in another language, and nothing but one below the mark.
+        // A heading in another language that stood below the mark: it's the timeline only with the entries that it had.
         let days = format!("## Cronologia\n\n{DAYS}");
-        keeps(&format!("x\n\n<!-- timeline -->\n\n{days}"), "y\n\n## Cronologia\n\n- **2026-02-03** | desk — Cancelled\n", "");
+        let (marked, later) = (format!("<!-- timeline -->\n\n{days}"), "- **2026-02-03** | desk — Cancelled\n");
+        keeps(&format!("x\n\n{marked}"), &format!("y\n\n## Cronologia\n\n{later}"), &marked);
+        keeps(&format!("x\n\n{marked}"), &format!("y\n\n## Cronologia\n\n{later}{DAYS}"), "");
         let history = format!("## History\n\n{DAYS}");
         keeps(&format!("x\n\n<!-- timeline -->\n\n## Timeline\n\n{history}"), "y\n", &format!("<!-- timeline -->\n\n{history}"));
     }

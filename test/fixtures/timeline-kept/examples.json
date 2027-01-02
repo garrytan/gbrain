@@ -692,6 +692,87 @@
     "left": []
   },
   {
+    "name": "a rule above the words of the History, whose heading with a day is left out",
+    "page": "# A\n\n---\n\n## History\n\nFounded by two people.\n\n## 2026-04-01 — Signed the lease\n",
+    "sent": "# B\n\n---\n\n## History\n\nFounded by two people.\n",
+    "left": [
+      "## 2026-04-01 — Signed the lease"
+    ]
+  },
+  {
+    "name": "a rule above the words of the History, with text below its heading with a day",
+    "page": "# A\n\n---\n\n## History\n\nFounded by two people.\n\n## 2026-04-01 — Signed the lease\n\nWith `alice-example`.\n",
+    "sent": "# B\n\n---\n\n## History\n\nFounded by two people.\n",
+    "left": [
+      "## 2026-04-01 — Signed the lease\n\nWith `alice-example`."
+    ]
+  },
+  {
+    "name": "a rule above the words of the History, and its heading with a day came back",
+    "page": "# A\n\n---\n\n## History\n\nFounded by two people.\n\n## 2026-04-01 — Signed the lease\n",
+    "sent": "# B\n\n---\n\n## History\n\nFounded by three people.\n\n## 2026-04-01 — Signed the lease\n",
+    "left": []
+  },
+  {
+    "name": "only a new entry came below the heading that has the entries below the mark",
+    "page": "# A\n\n<!-- timeline -->\n\n## Log\n\n- **2026-08-01** | meeting — Signed the contract\n- **2026-08-05** | call — Chose a vendor\n",
+    "sent": "# A\n\n## Log\n\n- **2019-03-04** | archive — Opened the first office\n",
+    "left": [
+      "## Log\n\n- **2026-08-01** | meeting — Signed the contract\n- **2026-08-05** | call — Chose a vendor"
+    ]
+  },
+  {
+    "name": "one entry of several came below the heading that has them below the mark",
+    "page": "# A\n\n<!-- timeline -->\n\n## Log\n\n- **2026-08-01** | meeting — Signed the contract\n- **2026-08-05** | call — Chose a vendor\n",
+    "sent": "# A\n\n## Log\n\n- **2026-08-01** | meeting — Signed the contract\n",
+    "left": [
+      "## Log\n\n- **2026-08-01** | meeting — Signed the contract\n- **2026-08-05** | call — Chose a vendor"
+    ]
+  },
+  {
+    "name": "other words came with the entries below their heading",
+    "page": "# A\n\n<!-- timeline -->\n\n## Log\n\nBy phone.\n\n- **2026-08-01** | meeting — Signed the contract\n- **2026-08-05** | call — Chose a vendor\n",
+    "sent": "# A\n\n## Log\n\nBy mail.\n\n- **2026-08-01** | meeting — Signed the contract\n- **2026-08-05** | call — Chose a vendor\n",
+    "left": []
+  },
+  {
+    "name": "a stray fence above the mark, and everything below it came back",
+    "page": "# A\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n\n```md\nExample.\n```\n\n- **2026-08-05** | call — Chose a vendor\n",
+    "sent": "# A\n\n```\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n\n```md\nExample.\n```\n\n- **2026-08-05** | call — Chose a vendor\n",
+    "left": []
+  },
+  {
+    "name": "a stray fence above the mark, and an entry below it did not come back",
+    "page": "# A\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n\n```md\nExample.\n```\n\n- **2026-08-05** | call — Chose a vendor\n",
+    "sent": "# A\n\n```\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n\n```md\nExample.\n```\n",
+    "left": [
+      "## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n\n```md\nExample.\n```\n\n- **2026-08-05** | call — Chose a vendor"
+    ]
+  },
+  {
+    "name": "GBrain wrote every entry, in the text and below the mark, and only another one came",
+    "page": "# A\n\n## Timeline\n\n<!-- gbrain:materialized v1 0123456789ab -->\n- **2026-08-01** | meeting — Signed the contract\n\n<!-- timeline -->\n\n<!-- gbrain:materialized v1 0123456789ab -->\n- **2026-08-05** | call — Chose a vendor\n",
+    "sent": "# A\n\n## Timeline\n\n- **2019-03-04** | archive — Opened the first office\n",
+    "left": [
+      "## Timeline\n\n<!-- gbrain:materialized v1 0123456789ab -->\n- **2026-08-01** | meeting — Signed the contract",
+      "<!-- gbrain:materialized v1 0123456789ab -->\n- **2026-08-05** | call — Chose a vendor"
+    ]
+  },
+  {
+    "name": "a list of years in the text",
+    "page": "# A\n\nWords.\n\n- 2020: Founded\n- 2021: Moved\n",
+    "sent": "# A\n\nWords.\n",
+    "left": []
+  },
+  {
+    "name": "a list of years below the mark",
+    "page": "# A\n\n<!-- timeline -->\n\n- 2020: Founded\n- 2021: Moved\n",
+    "sent": "# A\n\nWords.\n",
+    "left": [
+      "- 2020: Founded\n- 2021: Moved"
+    ]
+  },
+  {
     "name": "headings with a day came back with text",
     "page": "# A\n\n<!-- timeline -->\n\n## 2026-04-01 — Signed the lease\n\n## 2026-05-01 — Moved in\n",
     "sent": "# A\n\n## 2026-04-01 — Signed the lease\n\nWith `alice-example`.\n\n## 2026-05-01 — Moved in\n",

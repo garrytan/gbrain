@@ -113,7 +113,7 @@ function storedText(prior: PageSnapshot | null | undefined, remote: boolean): St
 
 function readTimeline(content: string, slug: string, prior: PageSnapshot | null | undefined, remote: boolean): { section: TimelineSection; left: string[]; hidden: boolean } {
   const body = content.slice(frontmatterBodyOffset(content)), { left, had, own, named, hidden } = leftOut(storedText(prior, remote) ?? { compiled_truth: '', timeline: '' }, body);
-  if (left.length || (!had && !named)) return { section: 'omitted', left, hidden };
+  if (left.length || !named) return { section: 'omitted', left, hidden };
   if (bodyHasTimelineEntries(parseMarkdown(content, slug), slug)) return { section: 'present', left, hidden };
   // Sections that came back without an entry take none away, unless the caller sent an empty Timeline.
   return { section: had && !own ? 'omitted' : 'emptied', left, hidden };

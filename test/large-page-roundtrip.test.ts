@@ -116,7 +116,7 @@ describe('put_page after a windowed read', () => {
   test('allow_shrink: true lets an intended smaller page through', async () => {
     await putPage.handler(localCtx(), { slug: 'logs/shrink-example', content: SOURCE });
     const r = await get(remoteCtx(), { slug: 'logs/shrink-example', body: 'none' });
-    await putPage.handler(remoteCtx(), { slug: 'logs/shrink-example', content: '---\ntype: note\ntitle: Short\n---\n\nSummary only.\n', expected_revision: r.revision, allow_shrink: true });
+    await putPage.handler(remoteCtx(), { slug: 'logs/shrink-example', content: '---\ntype: note\ntitle: Short\n---\n\nSummary only.\n', expected_revision: r.revision, allow_shrink: true, drop_timeline: true });
     expect((await engine.getPage('logs/shrink-example'))!.compiled_truth.trim()).toBe('Summary only.');
   }, 120_000);
 });
