@@ -104,11 +104,21 @@ conversations.json` (the conversation-archive lane).
 ## First Sync
 
 ```bash
-gbrain connectors sync chatgpt --dry-run       # preview: how many conversations
+gbrain connectors sync chatgpt --dry-run       # preview: new, already there, continued, unsure
 gbrain connectors sync chatgpt --limit 5       # import a small sample first
 gbrain conversation-parser scan conversations/chatgpt/<slug>   # validate one page
 gbrain connectors sync chatgpt --full          # import everything
 ```
+
+**The brain already has an older export from another program?** The sync finds
+those pages by conversation ID, or by title, day and first messages together. An
+unchanged conversation is left alone; one that went on gets its new messages at
+the end of the old page (`gbrain revert <slug> <version>` takes that back). Conversations it
+is not sure about are not saved: `gbrain connectors status <provider>` lists each
+with the older page. Show the user that list and let them choose, then run
+`gbrain connectors sync <provider>` with `--same <ID,ID>` (leave them on the older
+page) or `--as-new <ID,ID>` (save them on pages of their own as well). Never decide
+for them, and never delete the older page.
 
 Sync is incremental: a per-provider watermark (`connectors.<provider>.watermark_iso`
 in the config table — durable, never GC'd) records the newest conversation

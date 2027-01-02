@@ -6,7 +6,7 @@
  *
  *   gbrain connectors auth <provider> [--cookie V|--token V] [--no-browser] [--try-oauth] [--force]
  *   gbrain connectors status [provider] [--json]
- *   gbrain connectors sync <provider>|--all [--full] [--dry-run] [--limit N] [--window-days N] [--max-requests N] [--deadline D] [--source id] [--embed] [--background]
+ *   gbrain connectors sync <provider>|--all [--full] [--dry-run] [--limit N] [--window-days N] [--max-requests N] [--deadline D] [--source id] [--same ID,ID] [--as-new ID,ID] [--embed] [--background]
  *   gbrain connectors logout <provider>
  *   gbrain connectors providers
  */
@@ -38,6 +38,8 @@ function printHelp(): void {
       '                          --full --dry-run --limit N --window-days N --source <id>',
       '                          --max-requests N (at most 10000) --deadline <90s|30m|2h>',
       '                          --embed --background',
+      '                          --same ID,ID     leave these conversations on the older page that holds them',
+      '                          --as-new ID,ID   save these on a page of their own, although an older page looks like them',
       '  logout <provider>     Delete a stored credential.',
       '  providers             List available connector providers.',
       '',

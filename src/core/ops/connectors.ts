@@ -107,6 +107,7 @@ const connector_sync: Operation = {
     return runConnectorSync(ctx.engine, {
       provider,
       sourceId: ctx.sourceId,
+      context: ctx.dryRun || p.dry_run === true ? undefined : ctx,
       full: p.full === true,
       dryRun: ctx.dryRun || p.dry_run === true,
       limit: typeof p.limit === 'number' ? p.limit : undefined,

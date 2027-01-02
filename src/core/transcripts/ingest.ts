@@ -81,6 +81,7 @@ import {
 } from './render.ts';
 import { redactAgain } from './known-secrets.ts';
 import { keepAddedText } from './saved-page.ts';
+import { continueConversation, findConversation, hasOlderExports, MAYBE_SAME, OLDER_PAGE_NOT_WRITABLE, readKnownConversations, refusesWrites, type KnownConversation, type KnownConversations, type OwnerDecides, type PageRef } from './known-conversations.ts';
 import { goneFrom, keepSavedTurns, readSavedTurns } from './saved-turns.ts';
 import { readPageBodyPolicy } from '../page-body/limits.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
@@ -126,6 +127,10 @@ export interface TranscriptsIngestOpts {
   context?: OperationContext;
   /** #12830: opt in to importing Codex guardian_review approval rollouts (skipped by default). */
   includeGuardian?: boolean;
+  /** The chats that other programs' pages already hold, when the caller has read them (known-conversations.ts). */
+  known?: KnownConversations;
+  /** Chats to save on a page of their own although an older page looks like them. */
+  asNew?: readonly string[];
   /** Test seam for the redaction user-pattern file. */
   userPatternsPath?: string;
   /** Adapter registry override (tests). */
@@ -156,8 +161,11 @@ export interface IngestSessionOutcome {
   /** Request ids of accepted writes still publishing: the session lands on a later run without a new admission. */
   pending?: string[];
   /** C-19: a session with no timestamps is skipped (never fabricated), not errored. `purged`: its owner purged a page of it (`purgedSlug`), so nothing of it is written until the purge is taken back. */
-  skipped?: 'no_timestamp' | 'purged';
+  skipped?: 'no_timestamp' | 'purged' | 'already_there' | OwnerDecides;
   purgedSlug?: string;
+  title?: string;
+  /** The page another program wrote for this chat: it holds all of it (`already_there`), took its new messages (no `skipped`), only looks like it (`maybe_same`), or lacks new messages gbrain may not write to it (`older_page_not_writable`). */
+  olderPage?: PageRef;
 }
 
 export interface IngestFileOutcome {
@@ -203,6 +211,12 @@ export interface TranscriptsIngestResult {
   sessionsSkippedNoTimestamp: number;
   /** Sessions with a purged page: left out, not an error. */
   sessionsSkippedPurged?: number;
+  /** Chats that a page another program wrote already holds whole; nothing is written for them. */
+  sessionsAlreadyThere?: number;
+  /** Chats whose new messages went onto the page another program wrote. */
+  sessionsContinued?: number;
+  /** Chats not saved until their owner decides (`OwnerDecides`). */
+  sessionsUndecided?: number;
   redactions: number;
   imperatives: number;
   /** Turns kept on saved pages whose chat file no longer holds them (#13414). */
@@ -286,6 +300,7 @@ export async function runTranscriptsIngest(
   // new one-page session at the default ceiling.
   let pageCeiling: number | undefined;
   let ownerStamp: SpeakerOwnerStamp | null | undefined;
+  let known = opts.known;
 
   const includeGuardian = opts.includeGuardian ?? await isCodexGuardianIncluded(engine);
   const total = opts.paths.length;
@@ -416,6 +431,16 @@ export async function runTranscriptsIngest(
             if (kept.kept) outcome.keptTurns = kept.kept;
           }
           outcome.imperatives = redacted.imperativesFlagged;
+          if (!saved && hasOlderExports(session.meta.harness) && !opts.provider && !opts.asNew?.includes(session.meta.sessionId) && (!opts.context || opts.context.remote === false)
+            && !(opts.dryRun && (await storedTranscriptLayout(engine, opts.sourceId ?? 'default', session.meta, pageCeiling)).savedSlug)) {
+            const older = await findConversation(engine, known ??= await readKnownConversations(engine), session, redacted);
+            if (older) {
+              if (await keepOlderPage(engine, opts, session, redacted, older, outcome, result)) newWorkSessions++;
+              items.succeed();
+              step = await gen.next();
+              continue;
+            }
+          }
           if (ownerStamp === undefined) ownerStamp = opts.dryRun ? { member: null } : await sourceSpeakerOwnerStamp(engine, opts.sourceId ?? 'default');
           const renderOpts = { sourcePath: session.meta.sourcePath ?? path, layout: stored.layout, partTargetBytes: stored.partTargetBytes, existing: stored.titleOverCap, provider: opts.provider,
             ...(stored.unmarked || !ownerStamp ? {} : { owner: ownerStamp }) };
@@ -512,6 +537,41 @@ async function refusePurgedSession(engine: BrainEngine, sourceId: string, redact
   const purged = await purgedPart(engine, sourceId, renderSessionParts({ ...redacted, session }, renderOpts).parts, `transcript:${renderOpts?.provider ?? session.meta.harness}`);
   if (purged) throw opError('purged_content', `purged_content: ${purged.slug} was purged from this source and cannot be saved again.`,
     `Leave it out, or run gbrain pages unpurge ${purged.slug} to allow it again.`);
+}
+
+/** The chat stays on the page another program wrote: as it is, or with the messages that came later. Returns whether something was written. */
+async function keepOlderPage(engine: BrainEngine, opts: TranscriptsIngestOpts, session: ParsedSession, redacted: RedactedSession, older: KnownConversation,
+  outcome: IngestSessionOutcome, result: TranscriptsIngestResult): Promise<boolean> {
+  Object.assign(outcome, { olderPage: older.page, baseSlug: older.page.slug, ...(redacted.session.meta.title ? { title: redacted.session.meta.title } : {}) });
+  const undecided = (code: OwnerDecides) => {
+    Object.assign(outcome, { skipped: code, code, parts: 0 });
+    result.sessionsUndecided = (result.sessionsUndecided ?? 0) + 1;
+    return false;
+  };
+  if (older.state === MAYBE_SAME) return undecided(MAYBE_SAME);
+  if (older.state === 'same') {
+    outcome.skipped = 'already_there';
+    result.sessionsAlreadyThere = (result.sessionsAlreadyThere ?? 0) + 1;
+    return false;
+  }
+  outcome.parts = 1;
+  if (!opts.dryRun) {
+    try {
+      await continueConversation(engine, opts.context, older, redacted,
+        async (ctx, page, revision, text) => (await transcriptPartRequest(ctx, page.source_id, page.slug, { expected_revision: revision, content: text })).requestId);
+    } catch (error) {
+      if (!refusesWrites(error)) throw error;
+      return undecided(OLDER_PAGE_NOT_WRITABLE);
+    }
+    result.pages.imported++;
+    if (older.page.source_id === (opts.sourceId ?? 'default')) result.slugsTouched.push(older.page.slug);
+  }
+  outcome.statuses.push(opts.dryRun ? 'planned' : 'imported');
+  result.sessionsImported++;
+  result.sessionsContinued = (result.sessionsContinued ?? 0) + 1;
+  result.redactions += outcome.redactions;
+  result.imperatives += outcome.imperatives;
+  return true;
 }
 
 /**

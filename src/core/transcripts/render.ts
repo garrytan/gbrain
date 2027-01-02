@@ -467,6 +467,22 @@ export function transcriptPartId(meta: Pick<ParsedSession['meta'], 'harness' | '
   return `${provider ?? meta.harness}-${transcriptFullId(meta.sessionId, provider)}-p${part}`;
 }
 
+/** The messages from `from` on as a page shows them, up to `maxBytes` and at least one; `next` is the first one left out. */
+export function renderMessages(session: ParsedSession, from: number, maxBytes: number): { text: string; next: number } {
+  const blocks: string[] = [];
+  let lastTs = session.messages.slice(0, from).findLast(m => m.timestamp)?.timestamp ?? session.meta.startedAt ?? session.messages.find(m => m.timestamp)?.timestamp ?? '';
+  let bytes = 0, next = from;
+  for (; next < session.messages.length; next++) {
+    const m = session.messages[next]!;
+    lastTs = m.timestamp || lastTs;
+    const block = `**${speakerLabel(m)}** (${anchorTimestamp(lastTs)}): ${neutralizeOutsideText(m.text)}`;
+    bytes += Buffer.byteLength(block, 'utf8') + 2;
+    if (blocks.length && bytes > maxBytes) break;
+    blocks.push(block);
+  }
+  return { text: blocks.join('\n\n'), next };
+}
+
 /**
  * Render one redacted session into 1..N part pages. `layout` comes from what
  * is stored (default `single`); `partTargetBytes` is the page ceiling for a

@@ -22,7 +22,7 @@ import type { BrainEngine } from '../../../core/engine.ts';
 import type { Check } from '../../doctor.ts';
 import type { Action } from '../../../core/agent-output.ts';
 import { doctorVerify } from '../check-fix.ts';
-import { fullSyncArgv, readFailedLedger, toolResultsNote } from '../../../core/connectors/failed-ledger.ts';
+import { fullSyncArgv, readFailedLedger, toolResultsNote, undecided } from '../../../core/connectors/failed-ledger.ts';
 import { getConnectorProvider } from '../../../core/connectors/registry.ts';
 import { connectorProviderNames } from '../../../core/connectors/registry.ts';
 import { loadCredential } from '../../../core/connectors/credentials.ts';
@@ -57,7 +57,13 @@ export async function connectorsHealthCheck(engine: BrainEngine): Promise<Check>
     if (!cred) continue;
     anyCredential = true;
 
-    const failed = Object.values(await readFailedLedger(engine, provider, sourceId));
+    const ledger = await readFailedLedger(engine, provider, sourceId);
+    const waiting = new Set(undecided(ledger));
+    if (waiting.size > 0) {
+      problems.push(`${provider}: ${waiting.size} conversation(s) not saved until their owner decides about an older page ` +
+        `(\`gbrain connectors status ${provider}\` lists them and how to decide)`);
+    }
+    const failed = Object.entries(ledger).filter(([id]) => !waiting.has(id)).map(([, entry]) => entry);
     if (failed.length > 0) {
       const toolResults = toolResultsNote(failed);
       const needsFull = getConnectorProvider(provider)?.routesByOrg ? failed.filter((e) => !e.orgId).length : 0;

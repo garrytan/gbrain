@@ -39,6 +39,8 @@ interface SyncFlags {
   all: boolean;
   maxRequests?: number;
   deadlineSec?: number;
+  same?: string[];
+  asNew?: string[];
 }
 
 function deadlineFlagValue(raw: string | undefined): number {
@@ -50,6 +52,12 @@ function deadlineFlagValue(raw: string | undefined): number {
     // falls through to the usage error below
   }
   throw flagValueError('--deadline', raw, accepts, '30m');
+}
+
+function idsFlagValue(raw: string | undefined, flag: string): string[] {
+  const ids = raw === undefined || raw.startsWith('-') ? [] : raw.split(',').map((id) => id.trim()).filter(Boolean);
+  if (!ids.length) throw flagValueError(flag, raw, 'conversation ids separated by commas', '<ID>,<ID>');
+  return ids;
 }
 
 function parseFlags(args: string[]): { provider: string; providerIndex: number; flags: SyncFlags } {
@@ -69,13 +77,15 @@ function parseFlags(args: string[]): { provider: string; providerIndex: number; 
     else if (a === '--window-days') flags.windowDays = intFlagValue(args[++i], '--window-days', { min: 0, example: 30 });
     else if (a === '--max-requests') flags.maxRequests = intFlagValue(args[++i], '--max-requests', { min: 1, max: MAX_CONNECTOR_REQUESTS_PER_RUN, example: 500 });
     else if (a === '--deadline') flags.deadlineSec = deadlineFlagValue(args[++i]);
+    else if (a === '--same') flags.same = [...(flags.same ?? []), ...idsFlagValue(args[++i], '--same')];
+    else if (a === '--as-new') flags.asNew = [...(flags.asNew ?? []), ...idsFlagValue(args[++i], '--as-new')];
     else if (a === '--source') flags.source = args[++i];
     else if (!a.startsWith('-')) { provider = a; providerIndex = i; }
   }
   return { provider, providerIndex, flags };
 }
 
-const SYNC_USAGE = 'gbrain connectors sync <chatgpt|claude>|--all [--full] [--dry-run] [--limit N] [--window-days N] [--max-requests N] [--deadline 30m] [--source id] [--embed] [--background] [--json]';
+const SYNC_USAGE = 'gbrain connectors sync <chatgpt|claude>|--all [--full] [--dry-run] [--limit N] [--window-days N] [--max-requests N] [--deadline 30m] [--source id] [--same ID,ID] [--as-new ID,ID] [--embed] [--background] [--json]';
 
 /** Agent contract v1: usage errors are `invalid_params` (exit 2, one `--json` envelope) naming the usage and the fix. */
 function syncUsageError(message: string, fix: { argv: string[]; inputs: Array<{ name: string; how: string }> }) {
@@ -149,6 +159,8 @@ export async function runConnectorSyncCmd(engine: BrainEngine, args: string[], d
         embed: flags.embed,
         maxRequests: flags.maxRequests,
         deadlineAt,
+        same: flags.same,
+        asNew: flags.asNew,
         onProgress: (pr) => reporter.heartbeat(`${pr.phase}: listed ${pr.listed}, fetched ${pr.fetched}, imported ${pr.imported}`),
       });
       results.push(r);
@@ -179,7 +191,7 @@ async function submitBackground(
   const queue = new MinionQueue(engine);
   const data = {
     provider, sourceId, full: flags.full, limit: flags.limit, windowDays: flags.windowDays, embed: flags.embed,
-    maxRequests: flags.maxRequests, deadlineSec: flags.deadlineSec, explicit: !flags.all, requested: true,
+    maxRequests: flags.maxRequests, deadlineSec: flags.deadlineSec, same: flags.same, asNew: flags.asNew, explicit: !flags.all, requested: true,
   };
   const job = await queue.add('connector-sync', data, {
     idempotency_key: await backgroundRequestKey(engine, `cli:connector-sync:${provider}`, data), max_attempts: 2,
@@ -187,6 +199,8 @@ async function submitBackground(
   console.log(`Queued connector-sync for ${provider} (job ${job.id}). Track with \`gbrain jobs get ${job.id}\`.`);
   return true;
 }
+
+const MAYBE_SAME_NAMED = 10;
 
 function printResult(r: ConnectorSyncResult, sourceId: string): void {
   const i = r.ingest;
@@ -197,6 +211,15 @@ function printResult(r: ConnectorSyncResult, sourceId: string): void {
       (r.watermarkAdvancedTo ? `  watermark→${r.watermarkAdvancedTo}` : '') +
       (r.embedKickoff !== 'none' && r.embedKickoff !== 'below_threshold' ? `  embed:${r.embedKickoff}` : ''),
   );
+  const p = r.preview;
+  if (p) {
+    console.log(`  new: ${p.new}  already there: ${p.already_there}  continued: ${p.continued}  unsure: ${p.unsure}`);
+    if (p.to_check) console.log(`  ${p.to_check} of those already there are on a page that does not say when the conversation last changed; the sync fetches each once to compare, and adds only messages that are missing at the end`);
+    for (const m of p.maybe_same.slice(0, MAYBE_SAME_NAMED)) console.log(`  maybe the same: ${m.id}${m.title ? ` "${m.title}"` : ''}${m.page ? ` and ${m.page.slug} (source ${m.page.source_id})` : ''}`);
+    if (p.maybe_same.length > MAYBE_SAME_NAMED) console.log(`  and ${p.maybe_same.length - MAYBE_SAME_NAMED} more (--json lists them all)`);
+  }
+  if (!p && r.alreadyThere) console.log(`  ${r.alreadyThere} conversation(s) already on an older page from another program; nothing was saved for them`);
+  if (r.continued) console.log(`  ${r.continued} conversation(s) went on; their new messages are on the older page`);
   if (i?.purged) console.log(`  ${i.purged} conversation(s) left out, because a page of theirs was purged (gbrain pages purges list --source ${sourceId}). To let one back in: gbrain pages unpurge <slug> --source ${sourceId}, then gbrain connectors sync ${r.provider} --source ${sourceId} --full`);
   if (r.hint) console.log(`  ${r.hint.split('\n')[0]}`);
 }

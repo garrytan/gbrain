@@ -24,6 +24,7 @@ import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { parseTranscriptMaxBytes } from '../core/transcripts/byte-cap.ts';
 import { TOOL_RESULTS_MISSING } from '../core/libraries/session-mark.ts';
 import { TRANSCRIPT_PROVIDER_ERROR, TRANSCRIPT_PROVIDER_RE, unclearRemovalsNote, type TranscriptFormat } from '../core/transcripts/types.ts';
+import { ownerDecides } from '../core/transcripts/known-conversations.ts';
 import { runTranscriptsIngest, type TranscriptsIngestResult } from '../core/transcripts/ingest.ts';
 import { isOpenclawCheckpointFile } from '../core/transcripts/openclaw.ts';
 import { isGrokSessionSidecarStrict } from '../core/transcripts/grok.ts';
@@ -93,6 +94,8 @@ interface IngestCliOpts {
   includeSelf?: boolean;
   /** #12830: opt in to importing Codex guardian_review approval rollouts (skipped by default). */
   includeGuardian?: boolean;
+  /** Chats to save on a page of their own although an older page looks like them. */
+  asNew?: string[];
 }
 
 /**
@@ -183,6 +186,12 @@ export function parseIngestArgs(args: string[]): IngestCliOpts | { help: true } 
       opts.source = v;
       continue;
     }
+    if (a === '--as-new') {
+      const ids = (args[++i] ?? '').split(',').map((id) => id.trim()).filter(Boolean);
+      if (!ids.length || ids[0]!.startsWith('-')) return { error: 'as-new needs chat ids separated by commas' };
+      opts.asNew = [...(opts.asNew ?? []), ...ids];
+      continue;
+    }
     if (a === '--max-cost-usd') {
       const n = parseFloat(args[++i] ?? '');
       if (!Number.isFinite(n) || n <= 0) return { error: 'max-cost-usd must be a positive number' };
@@ -236,6 +245,8 @@ skip). Embedding is OFF by default; run the embed backfill later or opt in.
   --limit N         Max sessions this run
   --since T         Only sessions newer than ISO time T; the word "last"
                     resumes from the previous clean run
+  --as-new ID,ID    Save these chats on a page of their own, although an older
+                    page from another program looks like them
   --source-id S     Target source (default: the canonical 6-tier resolution)
   --embed           Embed pages at import (default: defer to embed backfill)
   --facts           Extract facts from imported pages (budget-capped)
@@ -335,6 +346,7 @@ export async function expandPaths(specs: string[]): Promise<string[]> {
 }
 
 const PURGED_NAMED = 5;
+const UNDECIDED_NAMED = 10;
 
 export function fmtSummary(r: TranscriptsIngestResult, sourceId = 'default'): string {
   const byHarness = new Map<string, number>();
@@ -365,6 +377,14 @@ export function fmtSummary(r: TranscriptsIngestResult, sourceId = 'default'): st
     lines.push(`left out: ${slugs.length} chat(s) with a page that was purged. To let one back in, run its command, then import the chat again without --since:`,
       ...slugs.slice(0, PURGED_NAMED).map(slug => `  gbrain pages unpurge ${slug} --source ${sourceId}`),
       ...(slugs.length > PURGED_NAMED ? [`  and ${slugs.length - PURGED_NAMED} more: gbrain pages purges list --source ${sourceId}`] : []));
+  }
+  if (r.sessionsAlreadyThere) lines.push(`already there: ${r.sessionsAlreadyThere} chat(s) on an older page from another program; nothing was saved for them`);
+  if (r.sessionsContinued) lines.push(`continued: ${r.sessionsContinued} chat(s) on an older page from another program, with their new messages`);
+  if (r.sessionsUndecided) {
+    const waiting = r.files.flatMap(f => f.sessions).filter(s => ownerDecides(s.code));
+    lines.push(`not saved: ${waiting.length} chat(s), because an older page may be the same one or gbrain may not write to it. To save one on a page of its own as well, import again with --as-new <ID,ID>:`,
+      ...waiting.slice(0, UNDECIDED_NAMED).map(s => `  ${s.sessionId}${s.title ? ` "${s.title}"` : ''}${s.olderPage ? ` and ${s.olderPage.slug} (source ${s.olderPage.source_id})` : ''}`),
+      ...(waiting.length > UNDECIDED_NAMED ? [`  and ${waiting.length - UNDECIDED_NAMED} more (--json lists them all)`] : []));
   }
   if (r.redactions > 0) lines.push(`redactions: ${r.redactions} secrets/patterns redacted before write`);
   if (r.imperatives > 0) lines.push(`flagged: ${r.imperatives} agent-directed imperative(s) noted in frontmatter`);
@@ -561,6 +581,7 @@ async function runIngest(engine: BrainEngine, args: string[], dispatch: Pick<Cli
       sourceId,
       maxBytes: parsed.maxBytes,
       includeGuardian,
+      asNew: parsed.asNew,
       embed: parsed.embed,
       activePack,
       context,
@@ -585,9 +606,10 @@ async function runIngest(engine: BrainEngine, args: string[], dispatch: Pick<Cli
   // explicit since run never scanned below its cutoff and must not vouch for
   // sessions there. The newest turn seen can be later than what was read (a
   // file read last holds a turn written during the run, or a clock is ahead),
-  // so the watermark stops at the moment the run started reading.
+  // so the watermark stops at the moment the run started reading. Chats that
+  // wait for their owner's decision hold it, so the next run names them again.
   const attestsCoverage = parsed.since === undefined || parsed.since === 'last';
-  if (result.cleanScan && result.maxSessionTs && attestsCoverage) {
+  if (result.cleanScan && result.maxSessionTs && attestsCoverage && !result.sessionsUndecided) {
     await recordCompleted(engine, checkpointKey, [`since:${result.maxSessionTs < readFrom ? result.maxSessionTs : readFrom}`]);
   }
 

@@ -90,6 +90,41 @@ lane (`gbrain transcripts ingest <export-file>`). Verify with
   connectors.<p>.watermark_iso           receipt → ingest_log; stamp last_sync_at
 ```
 
+### Conversations another program already saved
+
+You may have an older export in the brain that some other program converted to
+pages. A connector sync and `gbrain transcripts ingest` of an official ChatGPT or Claude export
+look for those pages first, in every source of the brain, so a conversation
+stays on one page. Nothing here asks a model.
+
+| The brain has | What happens |
+|---|---|
+| no page of it | It is saved as usual. |
+| a page that holds all of it | Nothing is written. If the page states when the conversation last changed, it is not even fetched. |
+| a page that holds it up to some message | The messages after that are added at the end of that page. Its own notes, links, facts and marks stay, and `gbrain revert <slug> <version>` takes the addition back. |
+| a page that only looks like it | Nothing is saved, and the conversation is listed for you to decide. |
+| a page it can't write to (files without an owner here, or a mirror of another brain) | The same: listed for you to decide. |
+
+A page is the same conversation when it carries the provider's conversation ID
+(in its name, its header, or as a link or labelled ID in its text) and holds the
+conversation's messages. Without an ID, the title, the day and the first
+messages all have to agree. A page that mentions or links to a conversation is
+not a copy of it.
+
+`gbrain connectors sync <provider> --dry-run` shows the counts before anything is
+saved: new, already there, continued, unsure, with the page that each unsure one looks
+like. Decide with:
+
+```bash
+gbrain connectors status chatgpt                 # lists them, with the older page of each
+gbrain connectors sync chatgpt --same <ID,ID>    # leave these on the older page
+gbrain connectors sync chatgpt --as-new <ID,ID>  # save these on a page of their own as well
+```
+
+A conversation left with `--same` is asked about again once it goes on, or on a `--full`
+sync. For an export file, use `gbrain transcripts ingest <file> --as-new <ID,ID>`.
+Messages missing in the middle of an older page are not filled in.
+
 ### Incremental sync + gap-heal
 
 Each provider keeps a watermark in the **config table**

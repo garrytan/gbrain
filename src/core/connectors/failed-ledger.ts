@@ -24,6 +24,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { connectorSourceKey } from './config-keys.ts';
 import { TOOL_RESULTS_MISSING } from '../libraries/session-mark.ts';
+import { ownerDecides, type OwnerDecides, type PageRef } from '../transcripts/known-conversations.ts';
 import { HOLD_BACKOFF_MS, HOLD_DAILY_MS } from './item-holds.ts';
 import type { ConnectorProviderName, ConversationStub } from './types.ts';
 
@@ -41,6 +42,22 @@ export interface FailedEntry {
   orgId?: string;
   /** The typed code of the last ingest failure, or TOOL_RESULTS_MISSING; kept through a later failure that has none. */
   code?: string;
+  /** Of a conversation its owner decides about (`OwnerDecides`), with the older page. */
+  title?: string;
+  page?: PageRef;
+}
+
+const UNDECIDED_RETRY_MS = 7 * 86_400_000;
+
+/** Nothing failed: these wait for their owner to say what to do about an older page. */
+export const undecided = (ledger: FailedLedger): string[] => Object.keys(ledger).filter((id) => ownerDecides(ledger[id]!.code));
+
+/** Looked at again after a week, or when it goes on, in case its owner changed the older page. */
+export function recordUndecided(ledger: FailedLedger, stub: ConversationStub, nowMs: number, code: OwnerDecides, found: { title?: string; page?: PageRef }): void {
+  const orgId = stub.orgId ?? ledger[stub.id]?.orgId, title = found.title ?? stub.title;
+  ledger[stub.id] = { attempts: QUARANTINE_ATTEMPTS, updatedAt: stub.updatedAt ?? '', lastAttemptAt: new Date(nowMs).toISOString(),
+    nextRetryAt: new Date(nowMs + UNDECIDED_RETRY_MS).toISOString(), code,
+    ...(orgId ? { orgId } : {}), ...(title ? { title } : {}), ...(found.page ? { page: found.page } : {}) };
 }
 
 /** The conversation came without what its tools returned, so it can't be checked for text from a reference library. */
@@ -59,7 +76,7 @@ export function recordFailedAttempt(ledger: FailedLedger, stub: ConversationStub
   const attempts = (prior?.updatedAt === updatedAt ? prior.attempts : 0) + 1;
   const backoff = attempts >= QUARANTINE_ATTEMPTS ? HOLD_BACKOFF_MS[attempts - QUARANTINE_ATTEMPTS] ?? HOLD_DAILY_MS : 0;
   const orgId = stub.orgId ?? prior?.orgId;
-  const lastCode = code ?? prior?.code;
+  const lastCode = code ?? (ownerDecides(prior?.code) ? undefined : prior?.code);
   const entry: FailedEntry = {
     attempts,
     updatedAt,

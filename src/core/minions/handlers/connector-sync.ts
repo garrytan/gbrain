@@ -23,6 +23,7 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MinionJobContext } from '../types.ts';
 import { runConnectorSync } from '../../connectors/sync.ts';
 import type { ConnectorSyncDeps } from '../../connectors/sync.ts';
+import { backgroundContext } from '../../persistence/background-context.ts';
 import { isConnectorProviderName } from '../../connectors/registry.ts';
 import { autoSyncKey, isTruthy } from '../../connectors/config-keys.ts';
 import type { ConnectorProviderName } from '../../connectors/types.ts';
@@ -43,6 +44,8 @@ interface ConnectorSyncJobParams {
   embed: boolean;
   maxRequests?: number;
   deadlineSec?: number;
+  same?: string[];
+  asNew?: string[];
   /** Queued by an explicit `connectors sync <provider> --background`: runs even with auto_sync off. */
   explicit: boolean;
   /** Queued from the command line, `--all` included: waits for a sync that is running. Autopilot's comes round again. */
@@ -50,6 +53,7 @@ interface ConnectorSyncJobParams {
 }
 
 const positive = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined);
+const ids = (v: unknown): string[] | undefined => (Array.isArray(v) ? v.filter((id): id is string => typeof id === 'string') : undefined);
 
 function parseParams(data: Record<string, unknown>): ConnectorSyncJobParams {
   const provider = typeof data.provider === 'string' ? data.provider : '';
@@ -66,6 +70,8 @@ function parseParams(data: Record<string, unknown>): ConnectorSyncJobParams {
     embed: data.embed === true,
     maxRequests: positive(data.maxRequests),
     deadlineSec: positive(data.deadlineSec),
+    same: ids(data.same),
+    asNew: ids(data.asNew),
     explicit: data.explicit === true,
     requested: data.explicit === true || data.requested === true,
   };
@@ -93,7 +99,10 @@ export function makeConnectorSyncHandler(engine: BrainEngine, deps: ConnectorSyn
         embed: params.embed,
         maxRequests: params.maxRequests,
         deadlineAt: params.deadlineSec !== undefined ? (deps.now ?? Date.now)() + params.deadlineSec * 1000 : undefined,
+        same: params.same,
+        asNew: params.asNew,
         signal: job.signal,
+        context: backgroundContext(engine, params.sourceId),
         onProgress: (p) => {
           void job.updateProgress({
             phase: `connector.${p.phase}`,
