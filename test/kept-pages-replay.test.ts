@@ -23,6 +23,7 @@ import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { listKeptPages, readKeptRows } from '../src/core/persistence/kept-pages.ts';
 import { restoreKeptPage } from '../src/core/persistence/kept-restore.ts';
 import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
+import { openSetAside } from '../src/core/set-aside.ts';
 import { setRowTier } from '../src/core/trust/page-handlers.ts';
 import { openCopyableBrain, type CopyableBrain } from './helpers/copyable-brain.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -179,14 +180,20 @@ for (const [backend, from] of testBackends().flatMap(kind => (kind === 'postgres
     const archivedAt = new Date().toISOString(), restored = await brain.copy();
     await purgePage(brain.engine, PLAN);
 
+    // Entries a table repair set aside, one of each page.
+    await restored.transaction(async tx => openSetAside(tx));
+    const aside = async (summary: string) => restored.executeRaw("INSERT INTO gbrain_repair.set_aside (table_name, why, row_data, source_id, page_ids) VALUES ('timeline_entries', 'taken_out_of_page', jsonb_build_object('summary', $2::text), 'default', ARRAY[$1::bigint])", [await pageId(restored, PLAN), summary]);
+    await aside('Of the old plan');
     await night(restored, PLAN);
     const [old] = await listKeptPages(restored);
     await put(restored, PLAN, 'The new plan.');
+    await aside('Of the new plan');
     await night(restored, PLAN);
     if (back) await bringBack(restored, old!.id);
     expect(await copies(restored)).toHaveLength(2);
     await replay(restored, archivedAt);
     expect((await copies(restored)).map(copy => String(copy.rows.pages![0]!.compiled_truth).trim())).toEqual(['The new plan.']);
+    expect(await restored.executeRaw("SELECT row_data->>'summary' AS summary FROM gbrain_repair.set_aside")).toEqual([{ summary: 'Of the new plan' }]);
     expect(await restored.executeRaw('SELECT slug FROM pages WHERE slug = $1', [PLAN])).toEqual([]);
   });
 

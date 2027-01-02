@@ -10,7 +10,7 @@
 import type { BrainEngine } from './engine.ts';
 import { redactConnectionInfo } from './audit/redact-connection-info.ts';
 import { resolveSchemaLockTimeoutMs } from './postgres-engine/schema-lock-timeout.ts';
-import { nameSetAsideSources, openSetAside } from './set-aside.ts';
+import { nameSetAsidePages, openSetAside } from './set-aside.ts';
 import { unkeyedTimelinePages, unkeyedTimelineRowsTakenOut, type UnkeyedTimelineRow } from './timeline-extract.ts';
 
 interface MainTable {
@@ -260,7 +260,7 @@ async function repairTable(tx: BrainEngine, table: string, takenOut: TakenOut | 
     for (const { name } of writers) await tx.executeRaw(`GRANT USAGE, SELECT ON SEQUENCE ${sequence} TO ${name}`);
   }
 
-  if (Object.keys(setAside).length || linksEmptied) await nameSetAsideSources(tx);
+  if (Object.keys(setAside).length || linksEmptied) await nameSetAsidePages(tx);
 
   const rowsAfter = await count(tx, `SELECT count(*) AS n FROM ${table}`);
   const moved = Object.values(setAside).reduce((sum, n) => sum + n, 0);

@@ -29,7 +29,7 @@ import { resolveRepairScope, runRepair } from '../src/core/repair/core.ts';
 import { orphanChildrenRepair } from '../src/core/repair/orphan-children.ts';
 import { tableRulesRepair } from '../src/core/repair/table-rules.ts';
 import { lostTableRules, MAIN_TABLES, repairTableRules, tableRulesLine } from '../src/core/table-rules.ts';
-import { setAsideRows } from '../src/core/set-aside.ts';
+import { dropSetAsideOfErased, openSetAside, setAsideAccess, setAsideRows } from '../src/core/set-aside.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -215,6 +215,21 @@ for (const kind of testBackends()) describe(`rules of the main tables (${kind})`
     return op('purge_fact', { id: String(id), confirm: purgeConfirmToken(fact!), expected_revision, request_id: crypto.randomUUID() });
   };
   const purgePage = async (slug: string) => op('delete_page', { slug, purge: true, ...await revisionOf(slug) });
+
+  test('a database role that may not open the rows set aside is told so, and its transaction goes on', async () => {
+    expect(await setAsideAccess(engine)).toBe('none');
+    await rows('CREATE ROLE set_aside_reader');
+    try {
+      await engine.transaction(async tx => {
+        await openSetAside(tx);
+        expect(await setAsideAccess(tx)).toBe('open');
+        await tx.executeRaw('SET LOCAL ROLE set_aside_reader');
+        expect(await setAsideAccess(tx)).toBe('closed');
+        expect([await dropSetAsideOfErased(tx, [1]), await setAsideRows(tx)]).toEqual([0, 0]);
+        expect(await tx.executeRaw('SELECT 1 AS still')).toEqual([{ still: 1 }]);
+      });
+    } finally { await rows('DROP ROLE set_aside_reader'); }
+  }, 60_000);
 
   test('a fact purged after the repair is gone from the rows the repair set aside too', async () => {
     const older = await engine.insertFact({ fact: 'Keeps the spare key under the blue pot', kind: 'fact', entity_slug: 'people/bob-example', visibility: 'world', source: 'test' }, { source_id: 'default' });

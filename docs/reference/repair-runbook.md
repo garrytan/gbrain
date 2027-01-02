@@ -377,12 +377,13 @@ gbrain repair table-rules --apply
   and that Postgres removes with it), and `emptied: <column>` (the row stays,
   its reference to a missing row is emptied; only its key and the old number
   are kept). Only the owner of the table can read that schema.
-- **The rows kept there follow an order to erase.** `purge_fact` and a page's
-  purge also clear what they purge from `gbrain_repair.set_aside`, and the
-  receipt names that table. A removed source takes its rows along. Rows of a
-  page that was purged before the repair are not recognized: delete those by
-  hand. Nothing else deletes from it, and moving the brain to another engine
-  carries it over.
+- **The rows kept there follow an order to erase.** A row stays as long as its
+  page, or a kept copy of its page, does; an ordered purge that erases both
+  takes it along. `purge_fact` clears the fact there too. The receipt names
+  that table, as `unverified` when GBrain's database role may not open it. A
+  removed source takes its rows along. Rows of a page that was purged before
+  the repair are not recognized: delete those by hand. Nothing else deletes
+  from it, and moving the brain to another engine carries it over.
 - **New numbers** start at least a million above every number in use. A
   timeline entry, link or chunk whose time nobody knows gets 1970-01-01; a
   page, version, fact or take gets the time of the repair, so nothing prunes it

@@ -14,6 +14,7 @@ import { randomUUID } from 'node:crypto';
 import { applyApproved, previewApply, proposeRevision } from '../src/core/access/policy.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { operations } from '../src/core/operations.ts';
+import { openSetAside } from '../src/core/set-aside.ts';
 import { CLAIM, fill, keptBrain, note, OTHER, PAGE, PERSON, type KeptBrain } from './helpers/kept-brain.ts';
 import { testBackends } from './helpers/test-backends.ts';
 
@@ -53,6 +54,32 @@ for (const backend of testBackends()) for (const managed of [true, false]) {
     expect(await at.member('get_page', { slug: PAGE })).toContain('The plan.');
     await at.put(PAGE, note('The plan goes on.', 'readable_by: [bob-example]'));
     expect((await engine.readPageSnapshot(PAGE, { sourceId: 'default' }))!.page.compiled_truth).toContain('goes on');
+  });
+
+  it('an entry a table repair set aside stays as long as its page or a copy of it does', async at => {
+    const { engine, raw } = at, id = await fill(at);
+    await raw(async () => {
+      await engine.transaction(async tx => openSetAside(tx));
+      for (const [page, summary] of [[id, 'Price agreed'], [await at.id(OTHER), 'Another page']] as const)
+        await engine.executeRaw("INSERT INTO gbrain_repair.set_aside (table_name, why, row_data, source_id, page_ids) VALUES ('timeline_entries', 'taken_out_of_page', jsonb_build_object('page_id', $1::int, 'summary', $2::text), 'default', ARRAY[$1::int]::bigint[])", [page, summary]);
+      await engine.executeRaw(`INSERT INTO gbrain_repair.set_aside (table_name, why, row_data) VALUES ('takes', 'missing_parent', '{"page_id": 999999, "summary": "Page was gone before"}')`);
+    });
+    const kept = async () => (await engine.executeRaw<{ summary: string }>("SELECT row_data->>'summary' AS summary FROM gbrain_repair.set_aside ORDER BY id")).map(row => row.summary);
+    const all = ['Price agreed', 'Another page', 'Page was gone before'];
+    await at.remove(PAGE);
+    await at.night();
+    expect(await kept()).toEqual(all);
+    // As in a copy a move to another engine carried over: it has no page number any more, and the row names the copy.
+    const [copy] = await at.copies(PAGE);
+    await raw(() => engine.executeRaw('UPDATE kept_pages SET page_id = 0'));
+    await raw(() => engine.executeRaw('UPDATE gbrain_repair.set_aside SET page_ids = ARRAY[$2::bigint] WHERE page_ids = ARRAY[$1::bigint]', [id, -copy!.id]));
+    await at.cli('kept', 'restore', String(copy!.id));
+    expect(await engine.executeRaw("SELECT page_ids[1]::int AS page FROM gbrain_repair.set_aside WHERE row_data->>'summary' = 'Price agreed'")).toEqual([{ page: await at.id(PAGE) }]);
+    await at.remove(PAGE);
+    await at.night();
+    expect(await kept()).toEqual(all);
+    for (const copy of await at.copies(PAGE)) await at.cli('kept', 'erase', String(copy.id), '--yes');
+    expect(await kept()).toEqual(all.slice(1));
   });
 
   it('an older version that comes back keeps who wrote it, and why it was replaced stays with its owner when the next one stays in the copy', async at => {

@@ -16,7 +16,7 @@
  */
 
 import { setAsideClaimsSql, keptClaimsSql } from '../persistence/kept-claims.ts';
-import { hasSetAside, SET_ASIDE, SET_ASIDE_OF_PAGES_SQL } from '../set-aside.ts';
+import { SET_ASIDE, SET_ASIDE_OF_ERASED_SQL, setAsideAccess } from '../set-aside.ts';
 import { KEPT_FROM_PAGES_SQL, keptFromPagesParams } from '../persistence/kept-pages.ts';
 import { spawn } from '../spawn.ts';
 import { existsSync, readFileSync, unlinkSync } from 'node:fs';
@@ -614,7 +614,9 @@ export async function verifyFactPurge(engine: BrainEngine, input: { target: Purg
   const kept = keptClaimsSql([claim]);
   const copies = dryRun ? await boundedCount(engine, kept.sql, kept.params(src), deadline) : null;
   await swept('kept_page_rows', kept.sql, kept.params(src), copies && 'count' in copies ? copies.count : 0, removed.kept_page_rows);
-  if (await hasSetAside(engine)) {
+  const setAside = await setAsideAccess(engine);
+  if (setAside === 'closed') stores.push({ store: SET_ASIDE, status: 'unverified', reason: 'permission_denied', removed: 0 });
+  if (setAside === 'open') {
     const aside = setAsideClaimsSql([claim]), planned = dryRun ? await boundedCount(engine, aside.sql, aside.params(src), deadline) : null;
     await swept(SET_ASIDE, aside.sql, aside.params(src), planned && 'count' in planned ? planned.count : 0, removed[SET_ASIDE]);
   }
@@ -742,7 +744,9 @@ export async function verifyPagePurge(engine: BrainEngine, input: { sourceId: st
   await keyed('facts', 'SELECT 1 FROM facts WHERE source_id=$1 AND source_markdown_slug=$2', [src, slug]);
   await keyed('kept_pages', `SELECT 1 FROM kept_pages k WHERE ${keptAnywhereSql('k', '$1', '$2::text[]', '$3::bigint[]')}`, [src, [slug], context ? [context.pageId] : []]);
   await keyed('kept_page_rows', `SELECT 1 ${KEPT_FROM_PAGES_SQL}`, keptFromPagesParams(src, [slug], context ? [context.pageId] : []));
-  if (context && await hasSetAside(engine)) await keyed(SET_ASIDE, `SELECT 1 ${SET_ASIDE_OF_PAGES_SQL}`, [src, [String(context.pageId)]]);
+  const setAside = context ? await setAsideAccess(engine) : 'none';
+  if (setAside === 'closed') stores.push({ store: SET_ASIDE, status: 'unverified', reason: 'permission_denied', removed: 0 });
+  if (setAside === 'open') await keyed(SET_ASIDE, `SELECT 1 ${SET_ASIDE_OF_ERASED_SQL}`, [[context!.pageId]]);
   for (const table of ['take_proposals', 'open_loops']) await keyed(table, `SELECT 1 FROM ${table} WHERE source_id=$1 AND page_slug=$2`, [src, slug]);
   await keyed('core_edit_notices', 'SELECT 1 FROM core_edit_notices WHERE source_id=$1 AND slug=$2', [src, slug]);
   await keyed('page_aliases', 'SELECT 1 FROM page_aliases WHERE source_id=$1 AND slug=$2', [src, slug]);

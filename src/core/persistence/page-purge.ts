@@ -34,7 +34,7 @@
 
 import { join } from 'node:path';
 import { redactKeptClaims, redactSetAside } from './kept-claims.ts';
-import { dropSetAsideOfPages, SET_ASIDE } from '../set-aside.ts';
+import { dropSetAsideOfErased, SET_ASIDE } from '../set-aside.ts';
 import { dropRowsPagesLost } from '../table-rules.ts';
 import { blobsNoCopyNeeds, closeKeptDerived, dropKeptPages, keepPages } from './kept-pages.ts';
 import { passOn, recordDroppedFiles, settleDroppedFiles, sortDroppedFiles, type DroppedFile, type SortedFiles } from './stored-files.ts';
@@ -555,8 +555,8 @@ export async function sweepPurgedPage(tx: BrainEngine, input: PurgedPageSweep): 
   let dropped = files, keys: Pick<PurgeMirrorIntent, 'copies' | 'cut'> = {};
   if (has('kept_pages')) {
     if (!input.keepCopy) {
-      const lost = await dropRowsPagesLost(tx, [pageId]) + await dropSetAsideOfPages(tx, sourceId, [pageId]) + await redactSetAside(tx, sourceId, input.derivedTombstonedClaims ?? []);
-      if (lost) removed[SET_ASIDE] = lost;
+      const stated = await redactSetAside(tx, sourceId, input.derivedTombstonedClaims ?? []);
+      if (stated) removed[SET_ASIDE] = stated;
       const copies = await dropKeptPages(tx, sourceId, { slugs: input.ofThisPage ? [] : [slug], pageIds: [pageId] });
       keys = { ...(copies.dropped.length ? { copies: copies.dropped } : {}), ...(copies.cut.length ? { cut: copies.cut } : {}) };
       removed.kept_pages = copies.copies;
@@ -585,7 +585,10 @@ export async function deletePurgedPage(tx: BrainEngine, input: { sourceId: strin
   await tx.executeRaw(`UPDATE sources s SET config = jsonb_set(s.config, '{${KEPT_CONTACT_PAGES}}', (s.config->'${KEPT_CONTACT_PAGES}') - ${keptMarkSql('p')})
     FROM pages p WHERE p.id = $1 AND s.id = p.source_id AND ${keptPageSql('p')}`, [pageId]);
   if (input.origin) await writeOriginDeletedMarker(tx, { sourceId, page: { id: pageId, slug, source_path: input.origin.source_path } });
+  await dropRowsPagesLost(tx, [pageId]);
   const { shas, ...removed } = await deletePageWithSegments(tx, sourceId, slug, pageId, input.claims, input.sharedFacts);
+  const setAside = await dropSetAsideOfErased(tx, [pageId]);
+  if (setAside) Object.assign(removed, { [SET_ASIDE]: setAside });
   if (has('retrieval_event_pages')) Object.assign(removed, await scrubPurgedSlugs(tx, sourceId, [slug]));
   if (has('mention_gazetteer_entries')) Object.assign(removed, await scrubPurgedNameStores(tx, sourceId, [slug]));
   if (has('op_checkpoints')) await clearOwedPurges(tx, [pageId]);
@@ -740,6 +743,7 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
   const folder = (await sourcePageFolder(tx, sourceId))?.path, captured = folder ? recordedPathFromFileUri(page.source_uri, folder) : null;
   const paths = [...new Set([page.source_path, page.withheld_source_path, captured ? scannerSourcePath(folder!, join(folder!, captured), await scannerSlugRootMode(tx, sourceId, folder!)) : null, ...versions.map(v => v.source_path)].filter((p): p is string => !!p))].slice(0, 64);
   const { shas, removed: deleted } = await deletePurgedPage(tx, { sourceId, slug, pageId: page.id, claims: segmentClaims, origin: prepared.keepOrigin ? null : { source_path: page.source_path } });
+  if (deleted[SET_ASIDE]) deleted[SET_ASIDE] += removed[SET_ASIDE] ?? 0;
   Object.assign(removed, deleted);
   const ledger: LedgerPurgeReport | null = ledgerPresent ? await lookup('ledger_redaction', async () => ({
     purged_events: await redactPurgedKeys(tx, { sourceId, claimFps: inventory.fps, lifetimes }),
