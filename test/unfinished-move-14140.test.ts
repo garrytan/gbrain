@@ -1008,7 +1008,8 @@ for (const databaseUrl of engines.length > 1 ? [undefined, url] : [undefined]) f
         filterGone(); hardened();
         const cut = incoming['long.md']!.slice(0, 5_000), last = files['long.md']!.slice(-60);
         put(reader, 'long.md', cut); put(reader, 'aside.md', '# Aside\n\nA note of its own.\n');
-        await engine.executeRaw(`INSERT INTO sources (id, name, local_path) VALUES ($1, $1, $2)`, [source, reader]);
+        symlinkSync(reader, join(dir, 'linked'));
+        await engine.executeRaw(`INSERT INTO sources (id, name, local_path) VALUES ($1, $1, $2)`, [source, join(dir, 'linked')]);
         for (const slug of ['long', 'aside']) await engine.putPage(slug, { type: 'note', title: slug, compiled_truth: 'A note.', timeline: '', frontmatter: {} }, { sourceId: source });
         const said = await edit(engine, source, 'long').then(JSON.stringify, error => (error as Error).message);
         expect(said).toContain(name === 'a timeline entry' ? '"handled":false' : 'stopped part-way');
@@ -1060,14 +1061,18 @@ for (const databaseUrl of engines.length > 1 ? [undefined, url] : [undefined]) f
   }, 120_000);
 }
 
-test('a note that a hook of the person formats while it refuses the commit goes along with the next one', () => {
+for (const when of ['at once', 'when it waits already', 'when --pending commits it']) test(`a note that a hook of the person formats while it refuses the commit goes along with the next one, ${when}`, async () => {
   git(reader, 'pull', '-q');
-  const hook = join(reader, '.git', 'hooks', 'pre-commit');
-  writeFileSync(hook, `#!/bin/sh\ngrep -q Formatted plan.md && exit 0\necho "Formatted." >> plan.md\nexit 1\n`, { mode: 0o755 });
-  put(reader, 'plan.md', 'A plan.\n');
-  expect(() => commitPathsLocked(reader, ['plan.md'], 'from gbrain', { lockWaitMs: 1000 })).toThrow(expect.objectContaining({ code: 'git_hook_refused' }));
-  put(reader, 'pond.md', 'Pond.\n'); commitPathsLocked(reader, ['pond.md'], 'from gbrain', { lockWaitMs: 1000 });
-  expect(git(reader, 'show', 'HEAD:plan.md')).toBe('A plan.\nFormatted.');
+  const lock = join(reader, '.git', 'index.lock');
+  const save = (path: string) => { put(reader, path, `${path} here.\n`); commitPathsLocked(reader, [path], 'from gbrain', { lockWaitMs: 1000 }); };
+  const pending = () => allowed(() => commitAndPush({ repo: reader, cwd: reader, pending: true, message: 'what waited' }));
+  if (when !== 'at once') { writeFileSync(lock, ''); expect(() => save('plan.md')).toThrow(); rmSync(lock); }
+  writeFileSync(join(reader, '.git', 'hooks', 'pre-commit'), `#!/bin/sh\ngit diff --cached --quiet -- plan.md || grep -q Formatted plan.md && exit 0\necho "Formatted." >> plan.md\nexit 1\n`, { mode: 0o755 });
+  if (when === 'at once') expect(() => save('plan.md')).toThrow(expect.objectContaining({ code: 'git_hook_refused' }));
+  else if (when === 'when it waits already') save('first.md');
+  else await expect(pending()).rejects.toMatchObject({ code: 'git_hook_refused' });
+  save('pond.md');
+  expect(git(reader, 'show', 'HEAD:plan.md')).toBe('plan.md here.\nFormatted.');
 }, 60_000);
 
 const unstorable: Record<string, () => void> = {

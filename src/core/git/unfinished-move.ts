@@ -279,11 +279,11 @@ export function keepWritten(root: string, paths: string[]): void {
   for (const path of paths) rememberWritten(dirname(noteAt(root)), path, () => statHere(top, path) ? hashHere(top, path) : null);
 }
 
-/** Before gbrain adds something to the note at `file`: while an unfinished update could still be put back, refuse one that it may have left missing or cut short. */
-export function assertWholeNote(file: string): void {
-  const at = checkoutOf(file), move = at && isUpdateUnfinished(at.git) ? readNote(at.top) : null;
+/** Before gbrain adds something to a note: while an unfinished update could still be put back, refuse one that it may have left missing or cut short. */
+export function assertWholeNote(note: string): void {
+  const file = placeOf(note), at = checkoutOf(file), move = at && isUpdateUnfinished(at.git) ? readNote(at.top) : null;
   if (!at || !move) return;
-  const path = relative(placeOf(at.top), placeOf(file)).split(sep).join('/');
+  const path = relative(at.top, file).split(sep).join('/');
   if (move.waiting ? !move.waiting.includes(path) : move.own.includes(path)) return;
   const moved = git(at.top, ['diff-tree', '-r', '-z', '--name-only', '--no-renames', move.from, move.to]);
   if (moved.code === 0 && !lines(moved.stdout).includes(path) || !isOpen(at.top, move, head(at.top))) return;

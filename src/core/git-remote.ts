@@ -260,11 +260,11 @@ export async function pullRepo(repoPath: string, opts: { timeoutMs?: number; sig
 }
 
 /** Before a sync reads the checkout: put back what an update that stopped left, or refuse when one of the files `reads` names can't be written yet. */
-export async function putBackUnfinished(root: string, reads: (path: string) => boolean, signal?: AbortSignal): Promise<void> {
+export async function putBackUnfinished(root: string, reads: (path: string) => boolean, signal?: AbortSignal, orWait = false): Promise<void> {
   if (!hasUnfinishedMove(root)) return;
   let lock: { release(): Promise<void> };
-  // While the lock is taken, an update is under way rather than stopped, and its files aren't waited for.
-  try { lock = await acquireCommitLockAsync(root, 2_000, signal); } catch (e) { if ((e as { code?: string }).code !== 'commit_lock_busy') throw e; return; }
+  // While the lock is taken, an update is under way rather than stopped, and its files aren't waited for, unless the command changes them.
+  try { lock = await acquireCommitLockAsync(root, 2_000, signal); } catch (e) { if (orWait || (e as { code?: string }).code !== 'commit_lock_busy') throw e; return; }
   try { clearUnfinished(root, reads); } finally { await lock.release(); }
 }
 
@@ -274,7 +274,7 @@ export async function putBackBeforeEdits(path: string, signal?: AbortSignal): Pr
   const real = realpathSync.native(path), found = git(statSync(real).isDirectory() ? real : dirname(real), ['rev-parse', '--show-toplevel']);
   if (found.code !== 0) return;
   const top = found.stdout.replace(/\r?\n$/, ''), below = relative(realpathSync(top), real).split(sep).join('/');
-  await putBackUnfinished(top, file => /\.mdx?$/i.test(file) && (!below || file === below || file.startsWith(`${below}/`)), signal);
+  await putBackUnfinished(top, file => /\.mdx?$/i.test(file) && (!below || file === below || file.startsWith(`${below}/`)), signal, true);
 }
 
 /**

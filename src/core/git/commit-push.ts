@@ -771,6 +771,16 @@ export function notePending(root: string, paths: string[], left = paths.map(p =>
   try { appendFileSync(absGitPath(root, PENDING_NAME), paths.map((p, i) => pendingLine(p, new Date().toISOString(), left[i]!)).join('')); } catch { /* best-effort */ }
 }
 
+/** A `pre-commit` hook that formats a file refuses the commit once. What it made of `paths`, which were as gbrain left them, counts as left by gbrain too. */
+function notingHook<T>(root: string, paths: string[], commit: () => T): T {
+  const before = paths.map(p => holds(root, p));
+  try { return commit(); } catch (e) {
+    const formatted = (e as { code?: string }).code === 'git_hook_refused' ? paths.filter((p, i) => before[i] !== holds(root, p)) : [];
+    if (formatted.length) notePending(root, formatted);
+    throw e;
+  }
+}
+
 /** Which of `paths` differ from HEAD in the index or the working tree. */
 function dirtyPaths(root: string, paths: string[]): Set<string> {
   const out = new Set<string>();
@@ -833,12 +843,7 @@ export function commitPathsLocked(repo: string, rel: string[], message: string, 
   // Only what gbrain has changed waits for a later commit: until `beforeCommit` ran, a file can be what a stopped update left, cut short.
   const held = () => opts.noQueue ? [] : paths.map(p => holds(root, p));
   let left = opts.beforeCommit ? null : held();
-  const note = (e: unknown) => {
-    const code = (e as { code?: string }).code ?? '';
-    if (opts.noQueue || !left || !PENDING_NOTED.has(code)) return;
-    notePending(root, paths, left);
-    if (code === 'git_hook_refused') notePending(root, paths); // a hook that formats a file refuses the commit once
-  };
+  const note = (e: unknown) => { if (!opts.noQueue && left && PENDING_NOTED.has((e as { code?: string }).code ?? '')) notePending(root, paths, left); };
   let lock: CommitLock;
   try { assertNoOperationInProgress(root); lock = acquireCommitLock(root, opts.lockWaitMs); } catch (e) { note(e); throw e; }
   try {
@@ -847,7 +852,8 @@ export function commitPathsLocked(repo: string, rel: string[], message: string, 
     const waiting = readPendingWriteThrough(root).filter(e => !paths.includes(e.path) && insideSourceRoots(e.path, roots) && asGbrainLeftIt(root, e)).map(e => e.path);
     const pending = withoutUnmergedPaths(root, (() => { try { const dirty = dirtyPaths(root, waiting); return waiting.filter(p => dirty.has(p)); } catch { return []; } })());
     const scope = { roots, lockPath: lock.lockPath, markHeld: false, written: paths };
-    const commitWith = (waiting: string[]) => commitPaths(root, [...paths, ...waiting], waiting.length ? `${message} (+${waiting.length} pending write-through file(s))` : message, scope);
+    const commitWith = (waiting: string[]) => notingHook(root, [...paths.filter((p, i) => left?.[i] && left[i] === holds(root, p)), ...waiting],
+      () => commitPaths(root, [...paths, ...waiting], waiting.length ? `${message} (+${waiting.length} pending write-through file(s))` : message, scope));
     let commit: ReturnType<typeof commitPaths>;
     try { commit = commitWith(pending); } catch (e) {
       if (!pending.length) throw e;
@@ -1592,7 +1598,7 @@ export function commitAndPush(opts: CommitPushOptions): CommitPushResult {
       if (opts.pending) rel = waitingPaths(root, roots);
       const commit = (paths: string[]) => commitPaths(root, paths, opts.message!.trim(), { roots: opts.allowOutsideSourceRoot ? [''] : roots, lockPath: lock.lockPath, markHeld: true, bases: scopeBases(root, opts, rel), written: opts.written ? rel : [],
         ...(opts.assertAllowedPaths ? { assertAllowedPaths: opts.assertAllowedPaths } : {}), ...(opts.untrack ? { untrack: managed ? { dbOnly: managed, pages: opts.untrackPages } : 'any' as const } : {}) });
-      if (rel.length) try { ({ sha: committed, skipped } = commit(rel)); } catch (e) {
+      if (rel.length) try { ({ sha: committed, skipped } = opts.pending ? notingHook(root, rel, () => commit(rel)) : commit(rel)); } catch (e) {
         if (!opts.pending || (e as { code?: string }).code !== 'git_unavailable') throw e;
         // What Git can store is committed and pushed; the rest stays on the list and is named at the end.
         const ready = stageable(root, rel), why = (e as OperationError).suggestion ?? (e as Error).message;
