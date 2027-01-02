@@ -379,6 +379,8 @@ export class MessageCollectors {
    * A name that can't be read is an error, never the one from before.
    */
   private async look(connection: Connection, create = false): Promise<{ queue: MessageQueue | null; foreign: string | null }> {
+    // Asking gives the brain its name, so it isn't asked about an app nobody has linked.
+    if (!create && !this.replaced(connection) && !this.queue(connection)) return { queue: null, foreign: null };
     let brain = await this.options.brain.id();
     while (this.replaced(connection)) {
       await this.letGo(connection);

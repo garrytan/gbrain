@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import cookieParser from 'cookie-parser';
 import express from 'express';
-import { mkdirSync, mkdtempSync, renameSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync } from 'node:fs';
 import type { AddressInfo, Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -79,6 +79,17 @@ async function setUp(env: Record<string, string> = {}, times: Record<string, num
 describe('/admin/api/v1/message-connections', () => {
   let t: Awaited<ReturnType<typeof setUp>>;
   afterEach(() => t.close());
+
+  test('a server where nobody has linked an app writes nothing into the brain and nothing on disk', async () => {
+    t = await setUp({});
+    let asked = 0;
+    t.brain.id = async () => { asked++; return 'brain-a'; };
+    await t.collectors.start();
+    await t.collectors.save();
+    expect((await t.call('')).body.apps).toMatchObject([{ id: 'whatsapp', state: 'off' }]);
+    expect(asked).toBe(0);
+    expect(readdirSync(t.root)).toEqual([]);
+  });
 
   test('links with a phone code, shows the state, saves, and turns off', async () => {
     t = await setUp();
