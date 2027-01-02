@@ -42,8 +42,8 @@ export async function withDecideContested<T extends { id: number; contested?: Co
     found = await engine.executeRaw(
       'SELECT p.id, x.id AS delivered, p.new_fact_id, p.old_fact_id FROM unnest($1::bigint[]) AS x(id)\n'
       + "  JOIN decide_proposals p ON p.status = 'pending' AND (p.new_fact_id = x.id OR p.old_fact_id = x.id)\n"
-      + '  JOIN facts n ON n.id = p.new_fact_id AND n.source_id = p.source_id\n'
-      + '  JOIN facts o ON o.id = p.old_fact_id AND o.source_id = p.source_id\n'
+      + '  JOIN LATERAL (SELECT * FROM facts WHERE id = p.new_fact_id AND source_id = p.source_id OFFSET 0) n ON true\n'
+      + '  JOIN LATERAL (SELECT * FROM facts WHERE id = p.old_fact_id AND source_id = p.source_id OFFSET 0) o ON true\n'
       + ' WHERE ' + readable('n', policy) + ' AND ' + readable('o', policy) + '\n'
       + ' ORDER BY p.id', [ids]);
   } catch {

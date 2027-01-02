@@ -98,9 +98,11 @@ export function privatePagesFilterFragment(pageAlias: string, derived = false): 
  * function body never reads, so the concept-input test runs inline over the shadow.
  */
 export function privacyPartSql(pageAlias: string, shadowedPages = false): string {
+  const made = shadowedPages ? `(${derivedOriginPrivateSql(pageAlias, true)} OR ${madeFromPrivateInlineSql(pageAlias)})`
+    : (readSchemaVersion() ?? 0) >= PAGE_LINEAGE_SINCE ? madeFromPrivateSql(pageAlias)
+    : `(${derivedOriginPrivateSql(pageAlias, false)} OR ${declaredLineagePrivateSql(pageAlias)})`;
   return `(${privateSnapshotFilterFragment(pageAlias)}
-    AND NOT ${derivedOriginPrivateSql(pageAlias, shadowedPages)}
-    AND NOT ${declaredLineagePrivateSql(pageAlias)})`;
+    AND NOT ${made})`;
 }
 
 /**
@@ -797,6 +799,45 @@ export function privateSnapshotFilterFragment(alias: string): string {
  */
 /** The schema version (migration v311) that creates gbrain_concept_inputs_private; a literal so the CLI dispatcher never loads a migration module. */
 export const CONCEPT_INPUTS_PRIVATE_SINCE = 311;
+
+/** The schema version (migration v371) that creates gbrain_made_from_private; a literal for the same reason. */
+export const PAGE_LINEAGE_SINCE = 371;
+
+/**
+ * From v371 on: a page is private too when any page it was made from is, as far back as that goes: through
+ * `derived_from`, an atom's `source_slug`, an event's `event.depth` and a concept's inputs (gbrain_page_lineage). Only a
+ * page that says `visibility: private` counts there, as for one step; an atom with no `visibility` is
+ * private itself, and closes only the concepts made from it and the events that name it, as before. On an older schema
+ * the rules below follow one step.
+ */
+function madeFromPrivateSql(p: string): string {
+  return `(CASE WHEN ${p}.type IN ('atom', 'question', 'concept', 'event') OR ${p}.frontmatter ? 'derived_from' THEN
+    gbrain_made_from_private((${p}.id)::integer, ${p}.source_id, ${p}.slug, ${p}.type, ${p}.frontmatter)
+    OR CASE WHEN ${derivedPageSql(p)} THEN ${p}.type <> 'atom' AND gbrain_concept_inputs_private((${p}.id)::integer)
+      WHEN ${p}.type = 'event' AND ${p}.frontmatter->>'captured_via' LIKE 'life-chronicle:%' THEN ${chronicleOriginNotVisibleSql(p, privateSnapshotFilterFragment, () => 'false')}
+      ELSE false END ELSE false END)`;
+}
+
+/** gbrain_made_from_private in the statement itself, for one that shadows `pages`, which a function's body never reads. Callers turn jit off. */
+function madeFromPrivateInlineSql(p: string): string {
+  const origins = (m: string) => `SELECT o.id FROM (SELECT ${declaredSlugsSql(m)} || ARRAY[CASE WHEN ${m}.type = 'atom' THEN ${m}.frontmatter->>'source_slug'
+          WHEN ${m}.type = 'event' AND ${m}.frontmatter->>'captured_via' LIKE 'life-chronicle:%' THEN ${m}.frontmatter->'event'->>'depth' END] AS slugs OFFSET 0) named
+        CROSS JOIN LATERAL (SELECT named.slugs || ARRAY(SELECT a.canonical_slug FROM slug_aliases a WHERE a.source_id = ${m}.source_id AND a.alias_slug = ANY(named.slugs)
+          UNION ALL SELECT h.new_slug FROM slug_rename_history h WHERE h.source_id = ${m}.source_id AND h.old_slug = ANY(named.slugs)) AS slugs OFFSET 0) now_named
+        JOIN pages o ON o.source_id = ${m}.source_id AND o.slug = ANY(now_named.slugs)
+      UNION ALL SELECT input.id FROM links l CROSS JOIN LATERAL (SELECT l.to_page_id AS id
+          UNION ALL SELECT o.id FROM pages i JOIN pages o ON o.source_id = i.source_id AND o.slug = ANY(ARRAY[i.frontmatter->>'source_slug'] || ARRAY(
+            SELECT a.canonical_slug FROM slug_aliases a WHERE a.source_id = i.source_id AND a.alias_slug = i.frontmatter->>'source_slug'
+            UNION ALL SELECT h.new_slug FROM slug_rename_history h WHERE h.source_id = i.source_id AND h.old_slug = i.frontmatter->>'source_slug'))
+          WHERE i.id = l.to_page_id AND i.type <> 'atom' AND i.frontmatter ? 'source_slug') input
+        WHERE l.from_page_id = ${m}.id AND l.link_source = 'concept-provenance' AND l.link_type = 'synthesized_from'
+        AND (${m}.type = 'question' OR (${m}.type = 'concept' AND ${m}.frontmatter->>'synthesized_by' IS NOT NULL))`;
+  return `(CASE WHEN ${p}.type IN ('atom', 'question', 'concept', 'event') OR ${p}.frontmatter ? 'derived_from' THEN EXISTS (
+    WITH RECURSIVE lineage(id) AS (SELECT first.id FROM (${origins(p)}) first
+      UNION SELECT further.id FROM lineage JOIN pages made ON made.id = lineage.id CROSS JOIN LATERAL (${origins('made')}) further
+        WHERE made.type IN ('atom', 'question', 'concept', 'event') OR made.frontmatter ? 'derived_from')
+    SELECT 1 FROM lineage JOIN pages origin ON origin.id = lineage.id WHERE origin.frontmatter->>'visibility' = 'private') ELSE false END)`;
+}
 
 /** The read's schema version: the one its remote, scope or attested caller record carries, else the one the engine in scope recorded (schemaVersionSeen); undefined when neither. */
 function readSchemaVersion(): number | undefined {

@@ -371,6 +371,7 @@ import { v367 } from './v367-quiet-read-indexes.ts';
 import { v368 } from './v368-pages-linked-origin-index.ts';
 import { v369 } from './v369-mcp-request-log-client-address.ts';
 import { v370 } from './v370-mcp-request-log-token-id.ts';
+import { v371 } from './v371-page-lineage.ts';
 
 // Array order is historical (see HISTORICAL_ARRAY_ORDER in the generator); the
 // runner sorts by version before applying.
@@ -740,4 +741,5 @@ export const MIGRATIONS: Migration[] = [
   v368,
   v369,
   v370,
+  v371,
 ];
