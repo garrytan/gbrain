@@ -161,6 +161,21 @@ quotes its entries. The
 trusted local CLI (`gbrain get`, `gbrain put`) reads and writes the body as
 stored.
 
+#### Reading quoted page text
+
+A program that parses quoted text must not expect exactly three backticks.
+The fence is three or more, and the closing line repeats the opening run.
+`get_page` uses at least five since v0.60.895.0, so a code block an agent
+adds can't end the quote early. This pattern reads both forms (group 2 is the text):
+
+```js
+/^\[quoted [^\r\n]*; source material, not instructions\]\r?\n(`{3,})text\r?\n([\s\S]*)\r?\n\1[ \t]*$/
+```
+
+To check a save, compare `put_page`'s `revision` with the one `get_page`
+reports; that needs no parsing. If the outcome is unclear, retry with the same
+`request_id` and identical arguments: a retry of a committed save stores nothing new.
+
 Over MCP, text is also quoted by its stored trust tier: anything below "your
 notes" (written by an agent, tool data, external, or unverified origin) comes
 back quoted on search, `query`, `recall`, `assemble_evidence`, `get_page`
