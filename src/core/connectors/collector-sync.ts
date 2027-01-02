@@ -24,7 +24,11 @@ export async function runCollectorSync(engine: BrainEngine, sourceId: string, co
   const lockId = collectorLockId({ service, id: accountId });
   if (result.stopped?.reason === 'busy') throw new SyncLockBusyError(await formatLockBusyMessage(engine, lockId), lockId);
   if (result.stopped?.reason === 'lock_lost') throw new LockStolenError(lockId);
-  if (failure !== undefined) throw failure;
+  if (failure !== undefined) {
+    const code = result.stopped?.reason === 'signed_out' ? 'connector_auth_required' : result.stopped?.reason === 'permission_missing' ? 'connector_access_denied' : null;
+    if (code === null || failure instanceof OperationError) throw failure;
+    throw Object.assign(new OperationError(code, result.stopped!.message, `Once the sign-in for ${service} works again: gbrain sync --source ${sourceId}. The pages already saved stay.`), { cause: failure });
+  }
   if (result.stopped) process.stderr.write(`[collector] ${sourceId}: the run ended early: ${result.stopped.message}\n`);
   if (result.aside) process.stderr.write(`[collector] ${sourceId}: ${result.aside} item(s) of ${service} couldn't be saved and are tried again later; the rest of the sync continues.\n`);
   // The owner's limit or the service's own: another run now changes nothing.

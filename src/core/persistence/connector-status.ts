@@ -11,13 +11,13 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { CONNECTOR_KINDS_SQL } from './connector-kinds.ts';
+import { COLLECTOR_KIND } from '../connectors/collector-config.ts';
 import { opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { CONNECTOR_STOPPED_RUNS, readManagedConnectorState, type ConnectorPurgedItem, type ConnectorRunCounts, type ConnectorRunFailure, type UpgradeRecovery } from './connector-state.ts';
 import { classifySyncFault, type SyncFaultVerdict } from './sync-fault-class.ts';
 import { cliRenderContext, renderAction, type Action } from '../agent-output.ts';
 import { managedBrain, readAllSourceHolds } from '../connectors/item-holds-store.ts';
-import { COLLECTOR_KIND } from '../connectors/collector-config.ts';
 import type { ItemHoldRecord } from '../connectors/item-holds.ts';
 import type { AsideItem, CollectorRunResult } from '../connectors/saving.ts';
 import { fenceAutoRepairFor, gitHoldItem, readGitHoldCodeCounts, readGitHoldListing, readSyncConversions, readSyncHoldPolicy, type GitHoldItem, type SyncConversion } from './sync-holds.ts';
@@ -149,7 +149,8 @@ export function connectorStatusLines(sourceId: string, status: ConnectorSourceSt
 
 function collectorLines(sourceId: string, { last_run: run, missing }: NonNullable<ConnectorSourceStatus['collector']>): string[] {
   return [
-    `  ${sourceId}: ${run ? `last run ${new Date(run.finishedAt).toISOString().slice(0, 19).replace('T', ' ')}: ${run.saved} page(s) saved, ${run.deleted} deleted, ${run.pending} pending${run.more ? '; older history is still to come' : ''}` : 'not read yet'}`,
+    `  ${sourceId}: connector ${run ? `last run ${new Date(run.finishedAt).toISOString().slice(0, 19).replace('T', ' ')}${run.stopped ? `, ended early (${run.stopped.reason})` : ''}` : 'has not run yet'}`,
+    ...(run ? [`    ${run.saved} page(s) saved, ${run.deleted} deleted, ${run.pending} pending${run.more ? '; older history is still to come' : ''}`] : []),
     ...(run?.stopped ? [`    it ended early: ${run.stopped.message}`] : []),
     ...(missing.length ? [`    ${missing.length} item(s) missing, asked for again later:`, ...missing.slice(0, HELD_STATUS_LIMIT).map(({ item, message }) => `      ${item}: ${message}`)] : []),
     ...(missing.length > HELD_STATUS_LIMIT ? [`      +${missing.length - HELD_STATUS_LIMIT} more (--json has them all)`] : []),
