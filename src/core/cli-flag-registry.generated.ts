@@ -77,6 +77,7 @@ connect --refresh
 sources --mode
 config --items-out
 doctor --budget-tokens
+sources --limit-usd
 bootstrap --http
 integrity --manifest
 repos --scan-timeout
@@ -4283,6 +4284,7 @@ household --brain
 config --mcp-url
 capture --id
 onboard --cursor
+sources --start
 facts --retry-model
 repair --skip
 init --parked-code
@@ -6309,6 +6311,7 @@ status --cursor
 think --brain
 frontmatter --source
 config --revision
+sources --streams
 claims --json
 edge-proposals --limit
 repair --include-failures
@@ -8007,6 +8010,7 @@ compile-context --stdout
 sync --stdin
 doctor --after
 config --token
+sources --mentions-start
 recall --json
 extract-conversation-facts --follow
 claw-test --keep-tempdir

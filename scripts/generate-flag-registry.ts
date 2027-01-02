@@ -62,7 +62,9 @@ const EXTRA_FLAGS: Record<string, string[]> = {
   forget: ['--reason', '--request-id', '--purge', '--dry-run', '--yes', '--expected-revision', '--match', '--status', '--vacuum', '--all-subjects'],
   // sources add reads the meetings and slack options as bare names in src/commands/sources-lifecycle-args.ts (its valued set), and on the
   // rust-next engine --older-copy in src/cli/rust-next/sources.ts and --redact-credentials in src/cli/rust-next/google.ts.
-  sources: ['--provider', '--transcript', '--lookback-days', '--sync-interval-min', '--record', '--visibility', '--channels', '--timezone', '--max-requests', '--skip', '--older-copy', '--redact-credentials'],
+  sources: ['--provider', '--transcript', '--lookback-days', '--sync-interval-min', '--record', '--visibility', '--channels', '--timezone', '--max-requests', '--skip', '--older-copy', '--redact-credentials',
+    // `setup.flags` of the collectors (src/core/connectors/collectors.ts): X.
+    '--start', '--mentions-start', '--streams', '--limit-usd'],
   // transcripts archive setup-import (setup's history import) parses its flags in src/commands/transcripts-archive-setup-import.ts (two levels deep).
   transcripts: ['--harness', '--created-by-setup', '--blocker', '--stage', '--offer', '--decision', '--no-extract', '--deadline-ms'],
 };

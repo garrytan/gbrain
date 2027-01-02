@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runRustNextCommand, commandTools } from '../src/cli/rust-next/save.ts';
 import { verifyAndSaveApiToken } from '../src/commands/connectors/auth-token.ts';
+import { CLI_FLAG_REGISTRY } from '../src/core/cli-flag-registry.generated.ts';
 import { resolveApiToken } from '../src/core/connectors/credentials.ts';
 import { MemoryCollectorStore } from '../src/core/connectors/saving-memory.ts';
 import type { OperationError } from '../src/core/ops/contract.ts';
@@ -184,6 +185,10 @@ describe('adding an account', () => {
     fake.users['300'] = { name: 'Shy Example', username: 'shy_example', protected: true };
     expect(await refused(spec(flags as Record<string, string>, deps(fake)))).toMatchObject({ code });
     expect(usage().report().limit).toBeNull();
+  });
+
+  test('the command line knows every flag', () => {
+    expect(xCollector.setup.flags.filter(flag => !CLI_FLAG_REGISTRY.sources!.includes(`--${flag}`))).toEqual([]);
   });
 
   test('a run with what was chosen: the zone of the first run stays', async () => {
