@@ -265,9 +265,14 @@ export interface ConnectorPage {
   privateMessage: string;
   /** Recorded on the retired facts when the page changed. */
   retireReason: string;
+  /** The page's facts come from its text alone: they stay while that and who may read it are the same, because text that was read isn't read again. */
+  factsFollowText?: true;
   /** Optional stage callback for staged unmanaged-Git mode. */
   onStage?: (stage: 'committed' | 'imported') => Promise<void> | void;
 }
+
+const isSameReading = (a: TextAndHeader, b: TextAndHeader) => a.compiled_truth === b.compiled_truth && (a.timeline ?? '') === (b.timeline ?? '') && isPrivacyDerivationPrivate(a) === isPrivacyDerivationPrivate(b);
+type TextAndHeader = Parameters<typeof isPrivacyDerivationPrivate>[0] & { compiled_truth: string; timeline?: string | null };
 
 const FACTS_PAIR = [{ begin: FACTS_FENCE_BEGIN, end: FACTS_FENCE_END }] as const;
 
@@ -352,6 +357,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   let status: 'imported' | 'skipped';
   let created: boolean;
   let retire: OwedRetirement | undefined;
+  let keepsFacts = false;
   const purged = managed ? null : await purgedPageOfItem(engine, sourceId, markdown, slug);
   if (purged) {
     process.stderr.write(`[${ctx.tag}] ${purgedItemSkipped(sourceId, slug, purged, ctx.tag, false)}\n`);
@@ -359,8 +365,13 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   }
   if (managed) {
     if (ctx.record === 'git' && !managed.bound) throw connectorBindingMissing(ctx.label, sourceId);
+    const before = page.factsFollowText ? await managed.page(slug) : null;
     const result = await managed.importMarkdown(relPath, markdown);
     status = result.status; created = result.created;
+    if (before && status === 'imported') {
+      const after = result.pending ? parseMarkdown(markdown, relPath) : await managed.page(slug);
+      keepsFacts = !!after && isSameReading(before, after);
+    }
     summary.chunksCreated += result.chunks;
   } else if (ctx.stagedGit) {
     const existing = await storedConnectorPage(engine, sourceId, slug, `${ctx.tag} staged connector publish`);
@@ -459,7 +470,8 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
     let content_author: string | null = `${CONNECTOR_AUTHOR_PREFIX}${ctx.tag}`;
     // Published works keep edited text by a rule of their own (published-works/).
     if (ctx.tag !== 'published-works') ({ markdown, content_author } = await renderWithOwnText(engine, ctx.tag as ConnectorKind, sourceId, slug, relPath, existing, markdown, leftFor));
-    const isPrivate = isPrivacyDerivationPrivate(parseMarkdown(markdown, relPath));
+    const written = parseMarkdown(markdown, relPath), isPrivate = isPrivacyDerivationPrivate(written);
+    keepsFacts = !!page.factsFollowText && !!existing && isSameReading(existing, written);
     if (ctx.record === 'git') {
       const root = await gitCheckoutOf(ctx.dir);
       if (!root || !ctx.dir) throw connectorBindingMissing(ctx.label, sourceId);
@@ -506,7 +518,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
       content_author,
       beforeCommit: async (tx, stored, unchanged) => {
         if (!unchanged) await markRendered(tx, ctx.tag as ConnectorKind, sourceId, stored);
-        if (existing && !unchanged) await tx.transaction(async savepoint => { retire = { reason: page.retireReason, upTo: await newestFactIdSql(savepoint) }; }).catch(rethrowCapabilityRefusal);
+        if (existing && !unchanged && !keepsFacts) await tx.transaction(async savepoint => { retire = { reason: page.retireReason, upTo: await newestFactIdSql(savepoint) }; }).catch(rethrowCapabilityRefusal);
         // An update is not recorded without that limit: a later run would withdraw the facts of the new text as well.
         if (!existing || retire) await ctx.owed?.record(tx, stored, unchanged, retire);
       },
@@ -520,6 +532,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   summary.pagesAffected.push(slug);
   if (created) { summary.added++; return 'added'; }
   summary.modified++;
+  if (keepsFacts) return 'modified';
   const retired = await retireFactsFromPage(engine, { sourceId, slug, reason: page.retireReason, managed: !!managed, upTo: retire?.upTo });
   summary.factsRetired += retired.retired;
   return 'modified';

@@ -268,6 +268,7 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
       commitMessage: `slack(${sourceId}): #${info.name.replace(/\s+/g, ' ').slice(0, 60)} ${day}\n\nslack_channel_id: ${info.id}\nslack_team_id: ${account.teamId}`,
       privateMessage: `slack(${sourceId}): ${info.id} ${day} is private; database only`,
       retireReason: 'the Slack day changed upstream',
+      factsFollowText: true,
     });
     days[day] = done;
   };

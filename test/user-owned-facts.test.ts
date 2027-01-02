@@ -116,7 +116,7 @@ for (const kind of testBackends()) describe(`facts a person owns (${kind})`, () 
     const fake: FakeSlack = { teamId: 'TACME00001', users: { UALICE0001: { name: 'Alice Example' } }, calls: [], channels: [channel] };
     let now = NOW;
     /** One scheduled sync and the fact extraction it queues; returns the prompts that extraction sent. */
-    const sync = async ({ hold, ...options }: { noExtract?: boolean; hold?: boolean } = {}) => {
+    const sync = async ({ hold, ...options }: { noExtract?: boolean; hold?: boolean; full?: boolean } = {}) => {
       const sent = prompts.length;
       now += 1_800_000;
       const write = process.stderr.write;
@@ -384,6 +384,24 @@ for (const kind of testBackends()) describe(`facts a person owns (${kind})`, () 
       await remember(CORRECTED, { entity: ENTITY, visibility: 'world', remote: true, replaces: String(target!.id) } as never);
       expect(await copies(EARLY)).toEqual([{ ...confirmed, trust_tier: 'user_confirmed' }]);
       expect(await engine.executeRaw(`SELECT 1 FROM facts WHERE source_id=$1 AND fact=$2 AND expired_at IS NULL`, [id, CORRECTED])).toHaveLength(1);
+    });
+
+    scenario(`${brain}: a page that gets only a new header keeps its facts`, async () => {
+      const { channel, sync, copies, raw, prompts } = await slackBrain(managed, { entityPage });
+      const daysAgo = (i: number, text: string) => ({ ...say(i, text), ts: slackTs(MORNING - 2 * DAY + i * 60_000, i + 1) });
+      channel.messages.push(daysAgo(0, EARLY), daysAgo(1, note(1)), daysAgo(4, LATE));
+      await sync();
+      const facts = [...await copies(EARLY), ...await copies(LATE)], sent = prompts.length;
+      expect(facts).toHaveLength(2);
+      await raw(`UPDATE pages SET frontmatter=frontmatter-'slack_ids', content_hash='from before' WHERE source_id=$1 AND type='slack'`);
+      await sync({ full: true });
+      expect([...await copies(EARLY), ...await copies(LATE)]).toEqual(facts);
+      await raw(`UPDATE pages SET frontmatter=frontmatter-'slack_ids', content_hash='from before' WHERE source_id=$1 AND type='slack'`);
+      channel.messages.shift();
+      channel.olderAt = undefined;
+      await sync({ full: true });
+      expect([...await copies(EARLY), ...await copies(LATE)]).toEqual(facts);
+      expect(prompts).toHaveLength(sent);
     });
 
     scenario(`${brain}: a confirmation that arrives while the fact is being retired is kept`, async () => {
