@@ -160,6 +160,21 @@ describe('an update that stopped part-way', () => {
     }, 60_000);
   }
 
+  for (const [what, edit, kept] of [['deleted', () => rmSync(at('long.md')), null], ['shortened', () => truncateSync(at('long.md'), 5_000), LONG.slice(0, 5_000)]] as const) {
+    test(`an attachment that can't be written back yet: a note ${what} meanwhile is committed, and the attachment is not forgotten`, async () => {
+      store('bash /not-installed');
+      expect(pullInChild('sync').status).not.toBe(0);
+      expect([read('long.md'), read('z.bin')]).toEqual([LONG, null]);
+      edit();
+      commitInChild('long.md');
+      expect(git(reader, 'show', '--name-only', '--format=%s', 'HEAD').split('\n')).toEqual(['a commit', '', 'long.md']);
+      expect(read('long.md')).toBe(kept);
+      store('cat');
+      await allowed(() => putBackUnfinished(reader, () => true));
+      expect([read('long.md'), read('z.bin'), status()]).toEqual([kept, 'v1\n', '']);
+    }, 60_000);
+  }
+
   test('a killed gbrain: a commit in between publishes none of the cut-off text, and the next pull brings everything', async () => {
     const before = head();
     store(`kill -9 $(ps -o ppid= -p $PPID) $PPID; cat`);
@@ -251,7 +266,7 @@ describe('an update that stopped part-way', () => {
     test(`a note ${what} after the kill: a commit says that it was put back, and takes the edit made again`, async () => {
       killed(); unlock();
       edit();
-      const first = commitInChild('long.md');
+      const first = await allowed(() => commitAndPush({ repo: reader, cwd: reader, paths: ['long.md'], message: 'a commit' })).then(() => '', (error: Error) => error.message);
       expect(first).toContain('long.md');
       expect(first).toContain('do that again');
       expect(first).toContain('Nothing was committed');

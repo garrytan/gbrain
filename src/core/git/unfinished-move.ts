@@ -209,6 +209,9 @@ function undo(root: string, top: string, move: Move, mine: (path: string) => boo
   }
   const back = gits.length ? putBack(top, gits) : [], left = [...back, ...unnamed];
   if (!left.length) dropNote(root);
+  else if (gits.length > back.length) try { // those that are back are the person's from here on, whatever the others still wait for
+    writeNote(root, { ...move, own: [...new Set([...move.own, ...gits.map(file => file.path).filter(path => !back.includes(path))])] });
+  } catch { /* silent-read-ok: no room; the old note stays, and is asked again */ }
   return { put: gits.length - back.length, left, unsure: unsureOf(gits, left) };
 }
 
@@ -232,13 +235,16 @@ const named = (paths: string[]) => paths.length > 20 ? `${paths.slice(0, 20).joi
 const wasPutBack = (top: string, paths: string[]) => `An earlier update of ${top} was stopped, and ${named(paths)} ${paths.length === 1 ? 'was' : 'were'} missing or cut short here. gbrain put ${paths.length === 1 ? 'it' : 'them'} back as before that update.`;
 const ifYours = (paths: string[]) => `If you shortened or deleted ${paths.length === 1 ? 'it' : 'one of them'} yourself since then, do that again: now it is kept.`;
 
+/** The next step stands in the message: the command line prints a general one for `storage_error` in place of `suggestion`. */
+const stopped = (what: string, next: string) => opError('storage_error', `${what} ${next}`, next);
+
 const cutShort = (top: string, paths: string[]) => {
   const one = paths.length === 1, unnamed = paths.some(path => path.includes('\uFFFD'));
-  return opError('storage_error', `An earlier update of ${top} stopped while it wrote ${named(paths)}, and ${unnamed ? 'gbrain' : 'Git still'} cannot write ${one ? 'it' : 'them'}. Nothing was changed.`,
+  return stopped(`An earlier update of ${top} stopped while it wrote ${named(paths)}, and ${unnamed ? 'gbrain' : 'Git still'} cannot write ${one ? 'it' : 'them'}. Nothing was changed.`,
     `${unnamed ? `A name with \uFFFD is not UTF-8, so gbrain cannot put that file back. In ${top}, git checkout HEAD -- <file> does it for a file that HEAD has; delete one that is new here.` : 'Make room on the disk (or fix what keeps Git from writing there).'} Then run the same command again. Do not commit ${one ? 'this file: it is' : 'these files: they are'} incomplete here, and the whole text is in Git.`);
 };
 
-const cannotSay = (top: string) => opError('storage_error', `An earlier update of ${top} stopped part-way, and Git can't say which files it left incomplete: ${git(top, ['status', '--porcelain', '-uno']).stderr.trim().split('\n')[0]} Nothing was changed.`,
+const cannotSay = (top: string) => stopped(`An earlier update of ${top} stopped part-way, and Git can't say which files it left incomplete: ${git(top, ['status', '--porcelain', '-uno']).stderr.trim().split('\n')[0]} Nothing was changed.`,
   `Run git status in ${top}, fix what it complains about, then run the same command again.`);
 
 /** Before a commit: put back what a stopped move left, so its cut-off files are never published as the person's edits. `written`: those gbrain itself has just written or deleted, so they stay. */
@@ -250,7 +256,7 @@ export function assertNoneCutShort(root: string, paths: string[], written: reado
   if (!unsure.length) return;
   const top = topOf(root), mine = unsure.filter(asked);
   if (!mine.length) { process.stderr.write(`[gbrain] ${wasPutBack(top, unsure)} ${ifYours(unsure)}\n`); return; }
-  throw opError('storage_error', `${wasPutBack(top, mine)} Nothing was committed.`, `${ifYours(mine)} Then run the same command again.`);
+  throw stopped(`${wasPutBack(top, mine)} Nothing was committed.`, `${ifYours(mine)} Then run the same command again.`);
 }
 
 /** When the move that did not finish began, in milliseconds; null without one. */
@@ -286,7 +292,7 @@ export function startMove(root: string, target: string): () => Unfinished | null
   const missing = new Set(left);
   const move: Move = { from, to, own: changed.filter(file => !missing.has(file.path)).map(file => file.path) };
   try { writeNote(root, move); } catch (error) {
-    throw opError('storage_error', `gbrain could not write in the Git folder of ${top} (${(error as Error).message}), so it did not start to update the files there. Nothing was changed.`,
+    throw stopped(`gbrain could not write in the Git folder of ${top} (${(error as Error).message}), so it did not start to update the files there. Nothing was changed.`,
       'Make room on the disk (or fix what keeps gbrain from writing there), then run the same command again.');
   }
   return () => {
