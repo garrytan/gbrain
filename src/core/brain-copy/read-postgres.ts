@@ -467,14 +467,14 @@ export async function openFacts(tx: Reader, ids: number[]): Promise<number[]> {
   noteSchemaVersion(tx, LATEST_VERSION);
   return (await tx.executeRaw<Raw>(`SELECT f.id::text AS id FROM facts f WHERE f.id = ANY($1::bigint[]) AND ${openFact(await resolveReadEligibility({ engine: tx }))}`, [ids])).map(f => n(f.id));
 }
-/** What the page said before, each with a hash of its text, and whether whoever may read the page gets it. */
 /** The `reason` of a version whose page was deleted, on the Rust engine. */
 export const DELETED = 'deleted';
 
-export async function versionsOf(tx: Reader, page: number): Promise<Array<{ id: number; at: string; text: string; open: boolean }>> {
+/** What the page said before, each with a hash of its text, and whether whoever may read the page gets it. `deleted`: the page was deleted with it. */
+export async function versionsOf(tx: Reader, page: number): Promise<Array<{ id: number; at: string; text: string; open: boolean; deleted: boolean }>> {
   noteSchemaVersion(tx, LATEST_VERSION);
-  return (await tx.executeRaw<Raw>(`SELECT v.id, ${time('v.snapshot_at')} AS at, md5(COALESCE(v.compiled_truth, '') || E'\\n' || COALESCE(v.timeline, '')) AS text, ${openVersion()} AS open FROM page_versions v WHERE v.page_id = $1 ORDER BY v.id`, [page]))
-    .map(v => ({ id: n(v.id), at: s(v.at), text: s(v.text), open: v.open === true }));
+  return (await tx.executeRaw<Raw>(`SELECT v.id, v.is_deleted, ${time('v.snapshot_at')} AS at, md5(COALESCE(v.compiled_truth, '') || E'\\n' || COALESCE(v.timeline, '')) AS text, ${openVersion()} AS open FROM page_versions v WHERE v.page_id = $1 ORDER BY v.id`, [page]))
+    .map(v => ({ id: n(v.id), at: s(v.at), text: s(v.text), open: v.open === true, deleted: v.is_deleted === true }));
 }
 
 /** Where each of these pages is in the repository that its source keeps, and what Git has there. */

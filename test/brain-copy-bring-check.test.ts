@@ -6,7 +6,7 @@
  * 3. Real database: PGLite. test/rust-next-move-engine.test.ts has the whole way back, on Postgres too.
  */
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { factsAgainst, type Change, type Difference, type There } from '../src/core/brain-copy/bring-back.ts';
+import { factsAgainst, keepVersions, type Change, type Difference, type There } from '../src/core/brain-copy/bring-back.ts';
 import { holdAgainst } from '../src/core/brain-copy/bring-check.ts';
 import { closeFirst } from '../src/core/brain-copy/bring-close.ts';
 import { atOneMoment, openFacts, pagesNamed, versionsOf, type Survey } from '../src/core/brain-copy/read-postgres.ts';
@@ -117,4 +117,19 @@ test('a page that was made from the first and the last of many private ones is c
   await closeFirst(engine, reading, { there: [], leaving: origins, openVersions: [] });
   await engine.executeRaw("UPDATE pages SET frontmatter = '{}' WHERE id = ANY($1::int[])", [origins.map(o => o.id)]);
   expect(await reading(tx => pagesNamed(tx, [{ source: 'default', slug: 'many/made' }]))).toMatchObject([{ open: false }]);
+});
+
+test('a deletion stays behind what was said before it, also after a way back that stopped in between', async () => {
+  const slug = 'notes/own-again', at = '2026-01-02T03:04:05Z';
+  await engine.executeRaw("INSERT INTO pages (source_id, slug, type, title, compiled_truth, timeline, frontmatter) VALUES ('default', $1, 'note', 'Mine', 'My own page.', '', '{}')", [slug]);
+  const said = (truth: string, reason?: string) => ({ title: 'Theirs', kind: 'note', frontmatter: { collector_item: 'one' }, truth, timeline: '', at, ...(reason ? { reason } : {}) });
+  const versions: NonNullable<Change['versions']> = [[7001, said('First.')], [7002, said('Second.')], [7003, said('First.', 'deleted')]];
+  const keep = (some: Change['versions']) => keepVersions(engine, reading, { number: 7000, current: true, page: { source: 'default', slug }, versions: some, open_versions: [] }, '2026-01-03T00:00:00Z', false);
+  const { id } = (await reading(tx => pagesNamed(tx, [{ source: 'default', slug }])))[0]!;
+  const deleted = async () => (await reading(tx => versionsOf(tx, id))).map(v => v.deleted);
+  expect(await keep(versions.slice(0, 2))).toBe(2);
+  expect(await keep(versions)).toBe(1);
+  expect((await deleted()).at(-1)).toBe(true);
+  expect(await keep(versions)).toBe(0);
+  expect((await deleted()).length).toBe(3);
 });

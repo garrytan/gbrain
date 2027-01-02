@@ -682,7 +682,7 @@ async function rename(engine: BrainEngine, page: Here, slug: string, folders: Fo
  * The texts the page had there. The first one is the text as it was copied, which the save here has kept already. A page whose name another one has by
  * now is only here, as something that one said before.
  */
-async function keepVersions(engine: BrainEngine, reading: Reading, c: Change & { page: NonNullable<Change['page']> }, since: string, isCopied: boolean): Promise<number> {
+export async function keepVersions(engine: BrainEngine, reading: Reading, c: Change & { page: NonNullable<Change['page']> }, since: string, isCopied: boolean): Promise<number> {
   const versions = textsOf(c);
   if (!versions.length) return 0;
   const [now] = await reading(tx => pagesNamed(tx, [c.page]));
@@ -693,7 +693,7 @@ async function keepVersions(engine: BrainEngine, reading: Reading, c: Change & {
   for (const [i, { number, at, text, v }] of versions.entries()) {
     const same = old.findLast(o => o.text === text && (!c.current || o.at.slice(0, 19) === at.slice(0, 19))) ?? (i === 0 && isCopied && isNew ? old.findLast(o => o.text === text) : undefined);
     // What the old brain had is from before the deletion. One that an earlier try of this command brought has its time.
-    if (same && (!isBeforeDeletion(v, same.id, newest) || old.some(o => o.text === text && o.at.slice(0, 19) === at.slice(0, 19)))) { if (v.reason === DELETED) await markDeleted(engine, same.id); continue; }
+    if (same && (!isBeforeDeletion(v, same.id, newest) || old.some(o => o.deleted && o.text === text && o.at.slice(0, 19) === at.slice(0, 19)))) { if (v.reason === DELETED) await markDeleted(engine, same.id); continue; }
     // Others get only a part of it there, or nothing, and here a version is theirs or the owner's.
     const isOpen = c.current === true && c.open_versions?.includes(number) === true;
     newest = await addVersion(engine, now.id, v, at || since, isOpen);
