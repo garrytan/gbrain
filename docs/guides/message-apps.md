@@ -51,6 +51,11 @@ gbrain access owner set me
 gbrain auth rescope --token my-agent --member me
 ```
 
+For an app that signs in itself (an OAuth client), the last line is
+`gbrain auth rescope --client <its client ID> --member me --read-shared on`; a key with a source list of its own needs
+`--read-shared on` too. `gbrain access check --token my-agent` (or `--client <its client ID>`) names `whatsapp` under "Reads
+now" once it is right.
+
 `gbrain access owner` says whether the brain has an owner already; then only the last command is needed, with that name.
 
 **Two numbers:** link the second one under a name, such as `whatsapp:work`. It gets a link, a source (`whatsapp-work`) and a

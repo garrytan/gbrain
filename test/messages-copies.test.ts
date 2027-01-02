@@ -319,3 +319,20 @@ test('a person first known by a hidden ID is one person once the number is known
   expect(brain.text()).toContain('**Dana Example** (');
   expect(brain.text()).not.toContain('Dana Example ·');
 });
+
+test('a group whose history comes again after its people became contacts is on the page once', async () => {
+  const at = '2026-12-20T18:00:00Z';
+  const said = (number: string, senderName: string, senderSaved: boolean, text: string) => message({ chat: 'group@example', group: true, sender: `${number}@s.whatsapp.net`, senderName, senderSaved, text, sentAt: at });
+  queue.receive([message({ chat: 'group@example', group: true, direction: 'out', sender: null, text: 'hello', sentAt: at }), said('15550002222', 'Dana', false, 'one'), said('15550002222', 'Dana', false, 'yes'), said('15550003333', 'Erin', false, 'yes')]);
+  await brain.save(queue);
+  expect(times(brain.text(), ': yes\n')).toBe(2);
+  queue.close();
+  rmSync(join(root, 'whatsapp'), { recursive: true });
+  queue = openQueue('whatsapp', root);
+  queue.receive([message({ chat: 'group@example', group: true, direction: 'out', sender: null, text: 'hello', sentAt: at }), said('15550002222', 'Dana Example', true, 'one'), said('15550002222', 'Dana Example', true, 'yes'),
+    said('15550003333', 'Erin Example', true, 'yes'), said('15550004444', 'Finn Example', true, 'yes')]);
+  for (let i = 0; i < 2; i++) await brain.save(queue);
+  expectOnce('hello', 'one');
+  expect(times(brain.text(), ': yes\n')).toBe(3);
+  expect(brain.text()).toContain('**Finn Example** (');
+});

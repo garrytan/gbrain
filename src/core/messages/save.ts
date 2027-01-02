@@ -161,9 +161,9 @@ class Planner {
       for (const row of ordered) {
         const lines = `${messageLines(row.message, timezone, ambiguous, key => queue.sentAt(key))}\n`;
         if (taken.length && Buffer.byteLength(text, 'utf8') + Buffer.byteLength(lines, 'utf8') > BATCH_BYTES) flush();
-        const same = sameMessage(lines, chat.group);
-        const there = row.message.sentAt < this.compareBefore ? strangers?.get(same) ?? 0 : 0;
-        if (there > 0) { strangers!.set(same, there - 1); known += lines; } else text += lines;
+        const there = row.message.sentAt < this.compareBefore
+          ? [null, row.message.sender].map(sender => sameMessage(lines, chat.group, sender)).find(same => (strangers?.get(same) ?? 0) > 0) : undefined;
+        if (there !== undefined) { strangers!.set(there, strangers!.get(there)! - 1); known += lines; } else text += lines;
         taken.push(row);
       }
       flush();

@@ -115,11 +115,12 @@ export function hasMessageOf(page: string, at: number, timezone: string): boolea
 /**
  * What is the same for one message on two renderings of it. In a chat of two it is the side it comes from, for the other
  * one's name changes once the owner saves it; in a group a person goes by the end of his ID, or by his name without one.
- * The note on what it answers has names too, so it doesn't count.
+ * The note on what it answers has names too, so it doesn't count. With `sender`, a group's message reads as it did before
+ * the owner saved that person, when it had the end of his ID.
  */
-export function sameMessage(block: string, group: boolean): string {
+export function sameMessage(block: string, group: boolean, sender: string | null = null): string {
   const [start, speaker, time] = MESSAGE_START.exec(block)!;
-  const who = speaker === OWNER_SPEAKER ? OWNER_SPEAKER : group ? / ·([^·]+)$/.exec(speaker!)?.[1] ?? speaker! : '';
+  const who = speaker === OWNER_SPEAKER ? OWNER_SPEAKER : group ? / ·([^·]+)$/.exec(sender ? nameWithTail('', sender) : speaker!)?.[1] ?? speaker! : '';
   return `${who}\u0000${time}\u0000${block.slice(start.length).replace(/^_\(to (?:the|an earlier) message of [^()\n]*\)_ /, '').replace(/[\s\u200b]+$/, '')}`;
 }
 
