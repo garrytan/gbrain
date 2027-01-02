@@ -1745,7 +1745,7 @@ function isConnectorSourceKind(kind) {
 }
 var CONNECTOR_SOURCE_KINDS, CONNECTOR_KINDS_SQL, CONNECTOR_KIND_LIST_SQL;
 var init_connector_kinds = __esm(() => {
-  CONNECTOR_SOURCE_KINDS = ["google", "github", "meetings", "slack", "imessage", "apple-contacts", "published-works"];
+  CONNECTOR_SOURCE_KINDS = ["google", "github", "meetings", "slack", "imessage", "apple-contacts", "published-works", "collector"];
   CONNECTOR_KINDS_SQL = CONNECTOR_SOURCE_KINDS.map((kind) => `'${kind}'`).join(",");
   CONNECTOR_KIND_LIST_SQL = `(${CONNECTOR_KINDS_SQL})`;
 });
