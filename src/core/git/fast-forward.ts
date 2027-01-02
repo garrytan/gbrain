@@ -275,10 +275,11 @@ export function adoptSameContent(root: string, stderr: string, target: string): 
  */
 export function stagedUnderneath(root: string, target: string): string[] {
   const top = topOf(root), list = (...args: string[]) => gitOk(top, ['diff', '--name-only', '-z', '--no-renames', ...args], 'diff', { env: GIT_READ_ENV }).split('\0').filter(Boolean);
-  const staged = list('--cached', '--diff-filter=d', 'HEAD');
+  const born = git(top, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']).code === 0, from = born ? 'HEAD' : gitOk(top, ['hash-object', '-t', 'tree', '--stdin'], 'hash-object', { input: '' }).trim();
+  const staged = list('--cached', '--diff-filter=d', from);
   if (!staged.length) return [];
   const above = (p: string) => p.split('/').slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join('/'));
-  const added = list('--diff-filter=A', 'HEAD', target), files = new Set(added), folders = new Set(added.flatMap(above));
+  const added = list('--diff-filter=A', from, target), files = new Set(added), folders = new Set(added.flatMap(above));
   return staged.filter(p => folders.has(p) || above(p).some(at => files.has(at)));
 }
 

@@ -128,6 +128,17 @@ describe('files that already hold the incoming content never keep a checkout beh
     }, 60_000);
   }
 
+  test('the same in a clone that has no commit yet', async () => {
+    const c = checkout({ 'notes': 'a file\n' }, there => put(there, 'x.md', 'x\n'));
+    rmSync(c.here, { recursive: true }); git(c.dir, 'init', '-q', '-b', 'main', 'here'); git(c.here, 'remote', 'add', 'origin', join(c.dir, 'origin.git')); git(c.here, 'fetch', '-q'); git(c.here, 'config', 'branch.main.remote', 'origin'); git(c.here, 'config', 'branch.main.merge', 'refs/heads/main');
+    put(c.here, 'notes/new.md', 'my own words\n'); git(c.here, 'add', '-A');
+    const refused = await withEnv(ENV, () => pullRepo(c.here)).then(() => null, e => e as Error);
+    expect({ named: refused?.message.includes('notes/new.md'), status: c.status(), text: read(c.here, 'notes/new.md') }).toEqual({ named: true, status: 'A  notes/new.md', text: 'my own words\n' });
+    git(c.here, 'mv', 'notes/new.md', 'new.md');
+    await withEnv(ENV, () => pullRepo(c.here));
+    expect({ head: c.head(), status: c.status() }).toEqual({ head: c.tip, status: 'A  new.md' });
+  }, 60_000);
+
   test('a folder with nothing of its own in it is not in the way of a link that takes its place', () => {
     const c = checkout({ 'notes/a.md': 'old\n' }, there => { git(there, 'mv', 'notes', 'archive'); symlinkSync('archive', join(there, 'notes')); });
     put(c.here, '.git/info/exclude', '*.own\n'); git(c.here, 'fetch', '-q');

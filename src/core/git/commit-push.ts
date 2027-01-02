@@ -33,7 +33,7 @@ import { literalPathspecs } from '../git-env.ts';
 import { git, gitOk, type GitRun } from './git-run.ts';
 import { assertNoneCutShort, clearUnfinished, hasUnfinishedMove, undoUnfinishedMove, unfinishedSince } from './unfinished-move.ts';
 import { behindTarget, blockedFiles, blockedReason, deletionsUndone, FAST_FORWARD, moveKeepingLocalFiles, type Behind, type BlockedFiles } from './fast-forward.ts';
-import { ageMs, CATCH_UP_MS, lagBehind, lagOf, noteFetched, noteMoved, type Blocking, type Lag } from './behind.ts';
+import { ageMs, CATCH_UP_MS, lagBehind, lagOf, lastFetched, noteFetched, noteMoved, type Blocking, type Lag } from './behind.ts';
 import { cachedGitVersion, mergeTrees, type MergeTree } from './merge-trees.ts';
 export { gitVersion } from './merge-trees.ts';
 import { absGitPath, indexEntries, restoreIndex, restoreRemoved, sleeper, withIndexRetry } from './index-restore.ts';
@@ -1325,6 +1325,8 @@ function isDirty(root: string): boolean {
   const left = new Set(undoUnfinishedMove(root).map(path => ` D ${path}`));
   return git(root, ['status', '--porcelain', '-z', '--no-renames']).stdout.split('\0').some(entry => entry && !left.has(entry));
 }
+/** How long an unattended pull waits for the commit lock in a checkout with local edits; the next run tries again. */
+const SKIP_LOCK_WAIT_MS = 5_000;
 /** The unattended rule: a checkout somebody is editing stays as it is, until it has been behind for CATCH_UP_MS. */
 const leftAlone = (root: string, target: string) => isDirty(root) && ageMs(behindTarget(root, target)) < CATCH_UP_MS;
 
@@ -1612,7 +1614,8 @@ export function commitAndPush(opts: CommitPushOptions): CommitPushResult {
  * `requireClean` keeps the unattended cron's conservative "any local edit →
  * skip" rule, until the checkout has been behind for an hour; then it moves past
  * every edit the pull does not have to change, and still reports `skipped_dirty`
- * when one is in the way.
+ * when one is in the way. With local edits it also skips while another writer holds
+ * the lock, or while the remote has not answered for less than an hour.
  */
 export function pullShared(repo: string, opts: { requireClean?: boolean; lockWaitMs?: number; fetchTimeoutMs?: number; remoteBranch?: string } = {}): PullResult {
   const root = checkoutRoot(repo);
@@ -1620,12 +1623,15 @@ export function pullShared(repo: string, opts: { requireClean?: boolean; lockWai
   const ctx = withBranch(resolveCtx(root), opts.remoteBranch);
   assertNoOperationInProgress(root);
   const held = heldBy(ctx);
+  const unattendedEdits = Boolean(opts.requireClean && git(root, ['status', '--porcelain']).stdout.trim());
   const fetched = remoteGit(root, 'fetch', [...fetchFlags(root), '--', ctx.remote, `+${ctx.mergeRef}:${ctx.trackingRef}`], opts.fetchTimeoutMs ?? 300_000);
   if (fetched.code !== 0) {
+    if (unattendedEdits && Date.now() - (lastFetched(root)?.getTime() ?? 0) < CATCH_UP_MS) return { status: 'skipped_dirty', ...lagBehind(root, ctx.trackingRef) };
     throw opError('git_unavailable', `git fetch from ${ctx.remote} failed in ${root}.`, fetched.stderr.trim().slice(0, 300) || 'Check the remote and its credentials.');
   }
   const remoteTip = gitOk(root, ['rev-parse', ctx.trackingRef], 'rev-parse tracking ref');
-  const lock = acquireCommitLock(root, opts.lockWaitMs);
+  const lock = unattendedEdits ? lockUnlessBusy(root, Math.min(opts.lockWaitMs ?? SKIP_LOCK_WAIT_MS, SKIP_LOCK_WAIT_MS)) : acquireCommitLock(root, opts.lockWaitMs);
+  if (!lock) return { status: 'skipped_dirty', ...lagBehind(root, remoteTip) };
   try {
     assertNoOperationInProgress(root);
     if (opts.requireClean && leftAlone(root, remoteTip)) return { status: 'skipped_dirty', ...lagBehind(root, remoteTip) };
