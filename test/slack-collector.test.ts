@@ -4,6 +4,7 @@
  * runs that are cut off, and everything that must stop a run before a page is written.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { verifyAndSaveApiToken } from '../src/commands/connectors/auth-token.ts';
 import { MemoryCollectorStore } from '../src/core/connectors/saving-memory.ts';
 import { commitConnectorCredentialAsync } from '../src/core/connectors/credentials.ts';
 import { __resetMountedBrainForTests } from '../src/core/brain-registry.ts';
@@ -222,6 +223,21 @@ describe('what stops it before a page is written', () => {
     const fake = workspace(), urls: string[] = [], served = slackFetch(fake);
     await slackPersonSpec({ account: 'acme', conversations: 'channel' }, { log: () => {}, fetchImpl: async (url, init) => { urls.push(url); return served(url, init); } });
     expect(new URL(urls.find(url => url.includes('users.conversations'))!).searchParams.get('types')).toBe('public_channel');
+  }));
+
+  test('after the token is saved, the next step is the one for that kind of token', async () => here(async () => {
+    const said: string[] = [], log = console.log;
+    console.log = (line: string) => { said.push(line); };
+    try {
+      for (const [person, account] of [['UOWNER0001', 'acme'], ['UOWNER0001', undefined], ['UOWNER0001', 'olive@acme.example'], [undefined, 'acme']] as const) {
+        await verifyAndSaveApiToken('slack', 'made-up', { force: false, ...(account ? { account } : {}), fetchImpl: slackFetch(workspace({ person })) });
+      }
+    } finally { console.log = log; }
+    expect(said.join('\n').match(/gbrain s\S+ .*?(?=   #)/g)).toEqual([
+      'gbrain sources add slack-acme --kind slack --account acme', 'gbrain sync --source slack-acme',
+      'gbrain sources add slack --kind slack --account default', 'gbrain sync --source slack',
+      'gbrain sources add slack --kind slack --account olive@acme.example', 'gbrain sync --source slack',
+      'gbrain sources add slack --kind slack --channels <channel-id,…> --account acme', 'gbrain sync --source slack']);
   }));
 
   test('a flag that can\'t be read adds nothing, and one that is given later changes that one alone', async () => here(async () => {
