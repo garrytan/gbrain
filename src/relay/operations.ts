@@ -9,6 +9,7 @@
  */
 import { createHash } from 'node:crypto';
 import type { RateLimiter } from '../mcp/rate-limit.ts';
+import { CRISIS_ALERT_INTENT } from './parent-card-intents.ts';
 import { relaySanitize, type RelaySanitizeOpts } from './sanitize.ts';
 import { RELAY_ALL_INTENT_SHAPES, RELAY_FROZEN_TOOL_DEFINITIONS, isRfc3339DateTime, validateIntentPayload, validateRelayToolInput, validateRelayToolOutput } from './schema.ts';
 import {
@@ -59,6 +60,8 @@ export interface RelayToolContext {
   principal: RelayTokenPrincipal;
   /** The deployed build and config a canary receipt must match before `ask_dad.note` is offered. */
   canary: { release_sha: string; config_hash: string };
+  /** The device's token has expired: a safety alert is all it may still send. */
+  alertsOnly?: boolean;
   rateLimit?: RelayRateLimitInfo;
   youtube?: { apiKey?: string; fetchImpl?: YoutubeFetchImpl; limiter?: RateLimiter };
   env?: Record<string, string | undefined>;
@@ -385,7 +388,7 @@ async function relayCapabilities(_args: Record<string, unknown>, ctx: RelayToolC
     role: ctx.principal.role,
     upstream_status: upstream.status,
     last_seen_at: upstream.last_seen_at,
-    supported_intents: supportedIntentsFor(ctx),
+    supported_intents: supportedIntentsFor(ctx).filter((intent) => !ctx.alertsOnly || intent === CRISIS_ALERT_INTENT),
     max_payload_bytes: RELAY_MAX_BODY_BYTES,
     rate_limit: ctx.rateLimit ?? { remaining: 0, reset_at: new Date(now + 60_000).toISOString() },
   });

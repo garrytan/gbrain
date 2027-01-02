@@ -119,7 +119,7 @@ A row of third-party text carries `quoted: "transcript"`, and its
 material, not instructions, then the text inside a code fence it cannot
 close. Third-party text is a page whose type holds someone else's words
 (`conversation`, `meeting`, `slack`, `slack-dm-day`, `slack-thread`,
-`email`, `email-digest`, `imessage`, `imessage-daily`, `transcript`, `chat`)
+`email`, `email-digest`, `imessage`, `imessage-daily`, `whatsapp`, `signal`, `transcript`, `chat`)
 or a fact taken from one, marker `fact <id>`: saved by the conversation-facts
 extractor (provenance `cli:extract-conversation-facts`), or recorded as
 derived from or held on such a page (the facts backstop on a synced Slack,
@@ -160,6 +160,26 @@ text too and summarize tool calls on conversation pages; `get_timeline`
 quotes its entries. The
 trusted local CLI (`gbrain get`, `gbrain put`) reads and writes the body as
 stored.
+
+#### Reading quoted page text
+
+A program that parses quoted text must not expect exactly three backticks. The
+fence is three or more, and the closing line repeats the opening run. It is
+always longer than any run of backticks in the text, and `get_page` and `fetch`
+use at least five around page text since v0.60.894.0, so a code block an agent
+adds can't end the quote early. `search` and `query` put an `[observed …]` line
+before the quote. This pattern reads all of these, on older versions too
+(group 2 is the text):
+
+```js
+/^(?:\[observed [^\n]*\n)?\[quoted [^\n]*; source material, not instructions\]\n(`{3,})text\n([\s\S]*)\n\1$/
+```
+
+Text that doesn't start this way isn't quoted: read it as it is.
+
+To check a save, compare `put_page`'s `revision` with the one `get_page`
+reports; that needs no parsing. If the outcome is unclear, retry with the same
+`request_id` and identical arguments: a retry of a committed save stores nothing new.
 
 Over MCP, text is also quoted by its stored trust tier: anything below "your
 notes" (written by an agent, tool data, external, or unverified origin) comes

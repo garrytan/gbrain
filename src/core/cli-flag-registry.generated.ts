@@ -2991,6 +2991,7 @@ setup --scopes
 sync --fresh
 identity --show-toplevel
 init --from-gbrain
+sync --child
 backup --format
 doctor --plan
 beliefs --probe
@@ -4241,6 +4242,7 @@ init --db-only
 sources --bound-slug-prefixes
 skillpack --name-only
 identity --no-owner-card
+connectors --as-new
 sync --follow
 friction --compare
 migrate --ignore-env-override
@@ -4833,6 +4835,7 @@ creds --chat-model
 recall --detail
 status --count
 post-upgrade --brain
+doctor --device
 bootstrap --exclude-standard
 people --slug
 skillpack --tier
@@ -5210,6 +5213,7 @@ jobs --scopes
 household --members
 profile --patch
 db-repair --format
+maintain --device
 doctor --repo
 maintain --progress-interval
 lint --show-toplevel
@@ -5782,6 +5786,7 @@ repos --not
 jobs --finished-since
 doctor --stdin
 whoknows --embedding-dimensions
+doctor --child
 maintain --show-toplevel
 sources --app-pem
 reindex --since
@@ -6122,6 +6127,7 @@ recall --mcp-only
 doctor --no-capture
 backup --mode
 episodes --source-id
+transcripts --as-new
 relay --openclaw-gateway-url
 connect --no-accept-pending
 dream --list
@@ -6704,6 +6710,7 @@ profile --terms-url
 status --prefer
 resolvers --json
 quarantine --http
+sync --device
 diag --about
 hook --only
 bootstrap --version
@@ -7942,6 +7949,7 @@ config --recommended
 doctor --content-root
 retrieval-upgrade --dim
 git --no-follow-tags
+maintain --child
 doctor --short
 sync --confirm-destructive
 identity --help
@@ -9161,6 +9169,7 @@ doctor --code
 eval --dedup-type-ratio
 maintain --client
 relay --target
+connectors --same
 migrate --expected-state
 doctor --allow-old-serve
 `;

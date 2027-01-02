@@ -1687,6 +1687,10 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   // A11: IANA timezone for offset-less frontmatter datetimes in effective_date.
   // Unset → UTC (date-only values are always UTC calendar dates). Validated at set time.
   'brain.timezone',
+  // The groups a chat app saves (joined | all), and the brain's name in the chat apps' files.
+  'messages.brain',
+  'messages.whatsapp.groups',
+  'messages.whatsapp.pages_from', // later | a time: what arrived before it stays in the queue and goes to no page
   'rules.session_start', // C2 (opt-in, off until the cross-harness eval passes): the session-start standing-rules section
   'context.private_notes', // context/own-session.ts: the owner's own sessions get private notes in context_pack, delta and the hook blocks, on unless off
   'context.at_risk', // three-features PR 1: the at_risk session-start block, on unless off (household/at-risk.ts)
