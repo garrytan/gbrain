@@ -15,6 +15,7 @@ import { nameKeyPagesSql } from '../entities/basename-dirs.ts';
 import { PAGE_EXTRACTION_SOURCE_LIST, contextHeadSql, readFromPageAloneSql } from '../facts/gone-page-facts.ts';
 import { factKeyRuledSql, factProvenanceOriginRuledSql, factProvenancePagesAllowedSql, factProvenanceSlugSql } from '../facts/provenance-slug-sql.ts';
 import { privacyPartSql, privatePagesFilterFragment } from '../search/private-visibility.ts';
+import { moveSetAside } from '../set-aside.ts';
 import { resealPageOriginals } from '../secret-store/store.ts';
 import { claimContextFacts, closeDoubtfulFacts } from './context-facts.ts';
 import { LIMITED_SQL } from './kept-pages.ts';
@@ -206,6 +207,7 @@ export async function rehomeRows(tx: BrainEngine, move: Omit<MoveKeys, 'near'>):
   const scanned = await run('SELECT to_jsonb(s) AS state FROM extract_atoms_page_state s WHERE s.page_id = :page_id');
   await run(`UPDATE pages p SET source_id = :to, source_path = NULL, withheld_source_path = NULL, database_only_reason = NULL,
     source_uri = CASE WHEN p.source_uri LIKE 'file:%' THEN NULL ELSE p.source_uri END WHERE p.id = :page_id AND p.source_id = :from AND p.slug = :slug`);
+  await moveSetAside(tx, keys.page_id);
   if (scanned.length) {
     await tx.executeRaw(`INSERT INTO extract_atoms_page_state SELECT r.* FROM jsonb_populate_recordset(NULL::extract_atoms_page_state, $1::text::jsonb) r ON CONFLICT DO NOTHING`,
       [JSON.stringify(scanned.map(row => ({ ...row.state as object, source_incarnation: keys.to_incarnation })))]);

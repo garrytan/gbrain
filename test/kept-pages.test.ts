@@ -61,7 +61,7 @@ for (const backend of testBackends()) for (const managed of [true, false]) {
     await raw(async () => {
       await engine.transaction(async tx => openSetAside(tx));
       for (const [page, summary] of [[id, 'Price agreed'], [await at.id(OTHER), 'Another page']] as const)
-        await engine.executeRaw("INSERT INTO gbrain_repair.set_aside (table_name, why, row_data, source_id, page_ids) VALUES ('timeline_entries', 'taken_out_of_page', jsonb_build_object('page_id', $1::int, 'summary', $2::text), 'default', ARRAY[$1::int]::bigint[])", [page, summary]);
+        await engine.executeRaw("INSERT INTO gbrain_repair.set_aside (table_name, why, row_data, source_ids, page_ids) VALUES ('timeline_entries', 'taken_out_of_page', jsonb_build_object('page_id', $1::int, 'summary', $2::text), '{default}', ARRAY[$1::int]::bigint[])", [page, summary]);
       await engine.executeRaw(`INSERT INTO gbrain_repair.set_aside (table_name, why, row_data) VALUES ('takes', 'missing_parent', '{"page_id": 999999, "summary": "Page was gone before"}')`);
     });
     const kept = async () => (await engine.executeRaw<{ summary: string }>("SELECT row_data->>'summary' AS summary FROM gbrain_repair.set_aside ORDER BY id")).map(row => row.summary);
@@ -85,7 +85,7 @@ for (const backend of testBackends()) for (const managed of [true, false]) {
   it('a page brought back twice from one copy leaves the entry set aside to each until that one is erased', async at => {
     const { engine, raw } = at, id = await fill(at);
     await raw(() => engine.transaction(async tx => openSetAside(tx)));
-    await raw(() => engine.executeRaw("INSERT INTO gbrain_repair.set_aside (table_name, why, row_data, source_id, page_ids) VALUES ('timeline_entries', 'taken_out_of_page', jsonb_build_object('page_id', $1::int, 'summary', 'Price agreed'), 'default', ARRAY[$1::int]::bigint[])", [id]));
+    await raw(() => engine.executeRaw("INSERT INTO gbrain_repair.set_aside (table_name, why, row_data, source_ids, page_ids) VALUES ('timeline_entries', 'taken_out_of_page', jsonb_build_object('page_id', $1::int, 'summary', 'Price agreed'), '{default}', ARRAY[$1::int]::bigint[])", [id]));
     const pages = async () => (await engine.executeRaw<{ page: number }>('SELECT unnest(page_ids)::int AS page FROM gbrain_repair.set_aside ORDER BY 1')).map(row => row.page);
     await at.remove(PAGE);
     await at.night();

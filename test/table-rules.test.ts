@@ -21,6 +21,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { parseMarkdown } from '../src/core/markdown.ts';
 import { materializeTimeline, prepareCanonicalProjections } from '../src/core/persistence/canonical-projections.ts';
+import { rehomeRows } from '../src/core/persistence/page-move-rows.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { purgeConfirmToken } from '../src/core/facts/purge.ts';
 import { loadOperation } from '../src/core/operation-load.ts';
@@ -29,7 +30,7 @@ import { resolveRepairScope, runRepair } from '../src/core/repair/core.ts';
 import { orphanChildrenRepair } from '../src/core/repair/orphan-children.ts';
 import { tableRulesRepair } from '../src/core/repair/table-rules.ts';
 import { lostTableRules, MAIN_TABLES, repairTableRules, tableRulesLine } from '../src/core/table-rules.ts';
-import { dropSetAsideOfErased, openSetAside, setAsideAccess, setAsideRows } from '../src/core/set-aside.ts';
+import { dropSetAsideOfErased, nameSetAsidePages, openSetAside, setAsideAccess, setAsideRows } from '../src/core/set-aside.ts';
 import { deleteSourceRow } from '../src/core/source-delete.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -258,14 +259,23 @@ for (const kind of testBackends()) describe(`rules of the main tables (${kind})`
 
   test('a removed source takes the rows set aside of its pages along, and only those', async () => {
     for (const id of ['one', 'two']) await rows('INSERT INTO sources (id, name) VALUES ($1, $1)', [id]);
-    const page = async (source: string) => (await engine.putPage('notes/widget', { type: 'note', title: 'Widget', compiled_truth: 'The plan.' }, { sourceId: source })).id;
-    const one = Number(await page('one')), two = Number(await page('two'));
+    const page = async (source: string, slug: string) => Number((await engine.putPage(slug, { type: 'note', title: 'Widget', compiled_truth: 'The plan.' }, { sourceId: source })).id);
+    const one = await page('one', 'notes/widget'), two = await page('two', 'notes/widget'), moved = await page('one', 'notes/moved'), left = await page('two', 'notes/left');
+    // Older copies of the two pages that move, as a page brought back from its copy has one.
+    for (const [source, slug, id] of [['one', 'notes/moved', moved], ['two', 'notes/left', left]] as const)
+      await rows('INSERT INTO kept_pages (source_id, slug, page_id, deleted_at, restored_at) VALUES ($1, $2, $3, now(), now())', [source, slug, id]);
     await engine.transaction(async tx => openSetAside(tx));
-    for (const [what, source, pages] of [['link between them', null, [one, two]], ['of one', 'one', [one]], ['of a page that moved from one to two', 'one', [two]], ['of two', 'two', [two]],
-      ['no page, of one', 'one', []], ['nobody knows', null, []]] as const)
-      await rows("INSERT INTO gbrain_repair.set_aside (table_name, why, row_data, source_id, page_ids) VALUES ('links', 'missing_parent', jsonb_build_object('context', $1::text), $2, $3::text::bigint[])", [what, source, `{${pages.join(',')}}`]);
+    await rows("INSERT INTO gbrain_repair.set_aside (table_name, why, row_data) SELECT 'links', 'missing_parent', x FROM jsonb_array_elements($1::text::jsonb) x", [JSON.stringify([
+      { context: 'link between them', from_page_id: one, to_page_id: two }, { context: 'of one', page_id: one }, { context: 'moved from one to two', page_id: moved }, { context: 'moved from two to one', page_id: left },
+      { context: 'link of a page that moved away', from_page_id: moved, to_page_id: one }, { context: 'of two', page_id: two }, { context: 'no page, of one', source_id: 'one', page_id: 999999 }, { context: 'nobody knows', page_id: 999999 }])]);
+    await engine.transaction(async tx => { await tx.executeRaw('UPDATE gbrain_repair.set_aside SET set_aside_at = now()'); await nameSetAsidePages(tx); });
+    const [at] = await rows<{ one: string; two: string }>("SELECT (SELECT incarnation::text FROM sources WHERE id = 'one') AS one, (SELECT incarnation::text FROM sources WHERE id = 'two') AS two");
+    for (const [from, to, slug, page_id] of [['one', 'two', 'notes/moved', moved], ['two', 'one', 'notes/left', left]] as const)
+      await engine.transaction(async tx => rehomeRows(tx, { from, to, slug, page_id, from_incarnation: at![from], to_incarnation: at![to], opens: false }));
+    expect((await rows<{ of: string }>("SELECT row_data->>'context' || ': ' || array_to_string(source_ids, ', ') AS of FROM gbrain_repair.set_aside ORDER BY id")).map(row => row.of)).toEqual(['link between them: one, two', 'of one: one',
+      'moved from one to two: two', 'moved from two to one: one', 'link of a page that moved away: one, two', 'of two: two', 'no page, of one: one', 'nobody knows: ']);
     expect(await deleteSourceRow(engine, 'one')).toBe(true);
-    expect((await rows<{ what: string }>("SELECT row_data->>'context' AS what FROM gbrain_repair.set_aside ORDER BY id")).map(row => row.what)).toEqual(['of a page that moved from one to two', 'of two', 'nobody knows']);
+    expect((await rows<{ what: string }>("SELECT row_data->>'context' AS what FROM gbrain_repair.set_aside ORDER BY id")).map(row => row.what)).toEqual(['moved from one to two', 'of two', 'nobody knows']);
   }, 60_000);
 
   test('a fact purged after the repair is gone from the rows the repair set aside too', async () => {
@@ -273,15 +283,15 @@ for (const kind of testBackends()) describe(`rules of the main tables (${kind})`
     await swap(engine, 'facts');
     await rows('UPDATE facts SET superseded_by = 999999 WHERE id = $1', [older.id]);
     expect(await repairTableRules(engine, 'facts')).toMatchObject({ status: 'repaired', links_emptied: 1 });
-    expect(await rows('SELECT row_data AS kept, source_id FROM gbrain_repair.set_aside')).toEqual([{ kept: { id: Number(older.id), superseded_by: 999999 }, source_id: null }]);
+    expect(await rows('SELECT row_data AS kept, source_ids FROM gbrain_repair.set_aside')).toEqual([{ kept: { id: Number(older.id), superseded_by: 999999 }, source_ids: [] }]);
     for (const [table, why, kept, source] of [
-      ['takes', 'missing_parent', { claim: 'Keeps the spare key under the blue pot', page_id: 999999 }, null], ['page_versions', 'missing_parent', { compiled_truth: 'Bob. Keeps the spare key under the blue pot. Likes tea.', page_id: 999999 }, 'default'],
-      ['takes', 'missing_parent', { claim: 'Keeps the spare key under the blue pot', page_id: 999998 }, 'other'],
-    ] as const) await rows('INSERT INTO gbrain_repair.set_aside (table_name, why, row_data, source_id) VALUES ($1, $2, $3::text::jsonb, $4)', [table, why, JSON.stringify(kept), source]);
+      ['takes', 'missing_parent', { claim: 'Keeps the spare key under the blue pot', page_id: 999999 }, '{}'], ['page_versions', 'missing_parent', { compiled_truth: 'Bob. Keeps the spare key under the blue pot. Likes tea.', page_id: 999999 }, '{default}'],
+      ['takes', 'missing_parent', { claim: 'Keeps the spare key under the blue pot', page_id: 999998 }, '{other}'],
+    ] as const) await rows('INSERT INTO gbrain_repair.set_aside (table_name, why, row_data, source_ids) VALUES ($1, $2, $3::text::jsonb, $4::text::text[])', [table, why, JSON.stringify(kept), source]);
     await purgeFact(Number(older.id));
-    expect(await rows("SELECT table_name, source_id, row_data->>'compiled_truth' AS text FROM gbrain_repair.set_aside WHERE row_data ? 'page_id' ORDER BY 1")).toEqual([
-      { table_name: 'page_versions', source_id: 'default', text: 'Bob. [purged]. Likes tea.' }, { table_name: 'takes', source_id: 'other', text: null }]);
-    await rows("DELETE FROM gbrain_repair.set_aside WHERE source_id = 'other'");
+    expect(await rows("SELECT table_name, source_ids, row_data->>'compiled_truth' AS text FROM gbrain_repair.set_aside WHERE row_data ? 'page_id' ORDER BY 1")).toEqual([
+      { table_name: 'page_versions', source_ids: ['default'], text: 'Bob. [purged]. Likes tea.' }, { table_name: 'takes', source_ids: ['other'], text: null }]);
+    await rows("DELETE FROM gbrain_repair.set_aside WHERE source_ids = '{other}'");
     expect(await holding('spare key')).toEqual([]);
   }, 60_000);
 
@@ -294,7 +304,7 @@ for (const kind of testBackends()) describe(`rules of the main tables (${kind})`
       await save(slug, note(first));
       if (repairFirst) {
         expect((await repairTableRules(engine, 'timeline_entries')).set_aside).toEqual({ taken_out_of_page: 1 });
-        expect(await rows('SELECT source_id FROM gbrain_repair.set_aside')).toEqual([{ source_id: 'default' }]);
+        expect(await rows('SELECT source_ids FROM gbrain_repair.set_aside')).toEqual([{ source_ids: ['default'] }]);
       }
       await purgePage(slug);
       expect(await holding('Alarm code 4711')).toEqual([]);

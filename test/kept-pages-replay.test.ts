@@ -182,7 +182,7 @@ for (const [backend, from] of testBackends().flatMap(kind => (kind === 'postgres
 
     // Entries a table repair set aside, one of each page.
     await restored.transaction(async tx => openSetAside(tx));
-    const aside = async (summary: string) => restored.executeRaw("INSERT INTO gbrain_repair.set_aside (table_name, why, row_data, source_id, page_ids) VALUES ('timeline_entries', 'taken_out_of_page', jsonb_build_object('summary', $2::text), 'default', ARRAY[$1::bigint])", [await pageId(restored, PLAN), summary]);
+    const aside = async (summary: string) => restored.executeRaw("INSERT INTO gbrain_repair.set_aside (table_name, why, row_data, source_ids, page_ids) VALUES ('timeline_entries', 'taken_out_of_page', jsonb_build_object('summary', $2::text), '{default}', ARRAY[$1::bigint])", [await pageId(restored, PLAN), summary]);
     await aside('Of the old plan');
     await night(restored, PLAN);
     const [old] = await listKeptPages(restored);
