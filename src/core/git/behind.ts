@@ -3,11 +3,11 @@
  * the move and the next step for each, and, once it has lasted for hours, a question their agent passes on. Reading only:
  * no file, index entry or object of the checkout is written.
  */
-import { lstatSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { cliRenderContext, noticeBlock, renderNotice, shellQuote, type Notice } from '../agent-output.ts';
-import { behindTarget, blockedNextStep, entriesAt, holdsVersion, nameFiles, noteLevel, occupiedAt, ownFilter, staysBehind, topOf, wouldBlock, type Behind, type BlockedFiles } from './fast-forward.ts';
+import { behindTarget, blockedNextStep, entriesAt, holdsVersion, nameFiles, noteLevel, occupiedAt, ownFilter, staysBehind, topOf, upstreamRef, wouldBlock, type Behind, type BlockedFiles } from './fast-forward.ts';
 import { GIT_READ_ENV, literalPathspecs } from '../git-env.ts';
 import { noLazyFetchEnv } from '../hardened-git.ts';
 import { git, gitOk } from './git-run.ts';
@@ -203,22 +203,23 @@ export function remoteState(root: string, timeoutMs: number): 'same' | 'moved' |
   return !tip ? null : tip === git(root, ['rev-parse', '@{u}']).stdout.trim() ? 'same' : 'moved';
 }
 
-const FETCHED_NAME = 'brain-last-fetch';
-/** Notes a fetch that worked: git leaves no trace of one that brought nothing and wrote no FETCH_HEAD. */
+const fetchedNote = (upstream: string) => `brain-fetched/${upstream}`;
+/** Notes a fetch of the remote branch this checkout follows that worked: git leaves no trace of one that brought nothing and wrote no FETCH_HEAD. */
 export function noteFetched(root: string): void {
-  try { writeFileSync(absGitPath(root, FETCHED_NAME), ''); } catch { /* best-effort: the age of the last fetch is then read from git's own files */ }
+  const upstream = upstreamRef(root);
+  if (upstream) try { const file = absGitPath(root, fetchedNote(upstream)); mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, ''); } catch { /* best-effort: the age of the last fetch is then read from git's own files */ }
   noteLevel(root, new Date());
 }
 
 /** Notes a move that worked: the checkout has what the remote had when it was last read. */
 export const noteMoved = (root: string): void => noteLevel(root, lastFetched(root));
 
-/** When the remote was last read here, as far as this machine can tell; null when it cannot. */
+/** When the remote branch this checkout follows was last read here, as far as this machine can tell; null when it cannot. */
 export function lastFetched(root: string): Date | null {
-  const upstream = git(root, ['rev-parse', '--symbolic-full-name', '@{upstream}']).stdout.trim();
-  const times = [FETCHED_NAME, 'FETCH_HEAD', ...(upstream ? [`logs/${upstream}`, `logs/${upstream.split('/').slice(0, 3).join('/')}/HEAD`] : [])].flatMap(name => {
-    // git empties FETCH_HEAD before it reads the remote: an empty one is a fetch that failed or still runs
-    try { const at = statSync(absGitPath(root, name)); return name === 'FETCH_HEAD' && !at.size ? [] : [at.mtimeMs]; } catch { return []; }
+  const upstream = upstreamRef(root), branch = git(root, ['config', '--get', `branch.${git(root, ['symbolic-ref', '--quiet', '--short', 'HEAD']).stdout.trim()}.merge`]).stdout.trim().replace(/^refs\/heads\//, '');
+  const times = ['FETCH_HEAD', ...(upstream ? [fetchedNote(upstream), `logs/${upstream}`, `logs/${upstream.split('/').slice(0, 3).join('/')}/HEAD`] : [])].flatMap(name => {
+    // git empties FETCH_HEAD before it reads the remote, and then lists what it read: without this branch in it, the fetch failed, still runs or was for another branch
+    try { const file = absGitPath(root, name), read = name === 'FETCH_HEAD' ? readFileSync(file, 'utf8') : null; return read === '' || (read && branch && !read.includes(`branch '${branch}' of `)) ? [] : [statSync(file).mtimeMs]; } catch { return []; }
   });
   return times.length ? new Date(Math.max(...times)) : null;
 }

@@ -344,8 +344,21 @@ describe('a checkout that stays behind says why', () => {
     put(c.here, 'a.md', text({ 2: 'mine' }));
     const r = pull(c);
     expect({ status: r.status, since: Date.now() - Date.parse(r.behind.since) > 71 * HOUR, missing: Date.now() - Date.parse(r.behind.missing_since) < HOUR, notices: r.notices }).toEqual({ status: 'lagging', since: true, missing: true, notices: undefined });
-    const level = join(c.here, '.git/brain-last-level'), before = new Date(Date.now() - 13 * HOUR); utimesSync(level, before, before);
+    const level = join(c.here, '.git/brain-level/refs/heads/main'), before = new Date(Date.now() - 13 * HOUR); utimesSync(level, before, before);
     expect(pull(c).notices[0].user_message).toContain('for 13 hours');
+  }, 60_000);
+
+  test('a visit to another branch that is level does not make this one look level or freshly read', async () => {
+    const c = checkout({ 'a.md': text() }, there => { git(there, 'push', '-q', 'origin', 'HEAD:draft'); put(there, 'a.md', text({ 2: 'theirs' })); }, 13), long = new Date(Date.now() - 13 * HOUR);
+    put(c.here, 'a.md', text({ 2: 'mine' }));
+    expect(pull(c).notices[0].user_message).toContain('for 13 hours');
+    git(c.here, 'fetch', '-q'); git(c.here, 'branch', '-q', 'draft', 'origin/draft'); git(c.here, 'branch', '-q', 'second', 'origin/main');
+    for (const name of ['FETCH_HEAD', 'brain-fetched/refs/remotes/origin/main', 'logs/refs/remotes/origin/main', 'logs/refs/remotes/origin/HEAD']) if (existsSync(join(c.here, '.git', name))) utimesSync(join(c.here, '.git', name), long, long);
+    git(c.here, 'switch', '-q', 'draft'); expect(pull(c).status).toBe('up_to_date'); git(c.here, 'switch', '-q', 'main');
+    expect((await withEnv(ENV, async () => lastFetched(c.here)))!.getTime()).toBeLessThan(Date.now() - 12 * HOUR);
+    expect(pull(c)).toMatchObject({ status: 'lagging', notices: [{ user_message: expect.stringContaining('for 13 hours') }] });
+    git(c.here, 'stash', '-q'); git(c.here, 'switch', '-q', 'second'); pull(c); expect(git(c.here, 'rev-list', '--count', 'HEAD..@{u}')).toBe('0'); git(c.here, 'switch', '-q', 'main'); git(c.here, 'stash', 'pop', '-q');
+    expect(pull(c)).toMatchObject({ status: 'lagging', notices: [{ user_message: expect.stringContaining('for 13 hours') }] });
   }, 60_000);
 
   test('a fetch that failed is not the last time the remote was read', async () => {
@@ -514,7 +527,7 @@ function lagged(hoursAgo: number, blocked = false) {
 /** As if the remote was last read `hours` ago. */
 function lastRead(c: Checkout, hours: number) {
   const at = new Date(Date.now() - hours * HOUR), dir = join(c.here, '.git');
-  for (const name of ['FETCH_HEAD', 'brain-last-fetch', 'logs/refs/remotes/origin/main', 'logs/refs/remotes/origin/HEAD']) if (existsSync(join(dir, name))) utimesSync(join(dir, name), at, at);
+  for (const name of ['FETCH_HEAD', 'brain-fetched/refs/remotes/origin/main', 'logs/refs/remotes/origin/main', 'logs/refs/remotes/origin/HEAD']) if (existsSync(join(dir, name))) utimesSync(join(dir, name), at, at);
 }
 
 describe('a checkout catches up without anyone asking', () => {
