@@ -12,6 +12,7 @@ import { runCollectorSync } from '../src/core/connectors/collector-sync.ts';
 import { BrainCollectorStore, collectorLockId, COLLECTOR_STATE_OP } from '../src/core/connectors/saving-brain.ts';
 import type { Collector, CollectorPage, CollectorSource } from '../src/core/connectors/saving.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { activatePersistence } from '../src/core/persistence/activation.ts';
 import { connectorWaitBudget } from '../src/core/persistence/connector-sync.ts';
 import { installFaultHook } from '../src/core/persistence/fault-points.ts';
@@ -125,6 +126,18 @@ for (const backend of testBackends()) for (const managed of [false, true]) {
       await store.withAccount(source, async run => { expect((await run.savePage(pageOf('1', 'One, edited.', { private: false }))).status).toBe('saved'); });
       expect((await header(source, 'posts/1'))!.visibility).toBe('private');
       expect((await pages(source))['posts/1']).toContain('One, edited.');
+    });
+
+    test('only the owner reads a source that is his alone, from its first page on', async () => {
+      const store = new BrainCollectorStore(engine, options);
+      const read = async (source: CollectorSource, remote: boolean) =>
+        (await dispatchToolCall(engine, 'get_page', { slug: 'posts/1', source_id: source.id }, { remote, sourceId: source.id })).content.map(part => part.text).join('');
+      for (const ownerOnly of [true, false]) {
+        const source = await store.openSource({ account: { service: 'front', id: `team-${++accounts}` }, ownerOnly });
+        await store.withAccount(source, async run => { await run.savePage(pageOf('1', 'The harbour ledger.', { private: false })); });
+        expect(await read(source, false)).toContain('harbour ledger');
+        expect((await read(source, true)).includes('harbour ledger')).toBe(!ownerOnly);
+      }
     });
 
     test('a header that cannot name its item is refused', async () => {
