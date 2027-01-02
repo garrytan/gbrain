@@ -508,7 +508,7 @@ export function enqueueWebhookDeliveriesForEventInTx(
   const nowMs = input.nowMs ?? Date.now();
   const nowIso = new Date(nowMs).toISOString();
   const activeHooks = store
-    .prepareStatement("SELECT webhook_id, grant_id, event_kinds_json, session_filter FROM relay_v2_webhooks WHERE status = 'active' AND expires_at > ?")
+    .prepareStatement("SELECT webhook_id, grant_id, event_kinds_json, session_filter FROM relay_v2_webhooks WHERE status IN ('active', 'paused_circuit_open') AND expires_at > ?")
     .all(nowIso) as Array<{ webhook_id: string; grant_id: string; event_kinds_json: string; session_filter: string | null }>;
   if (activeHooks.length === 0) return 0;
 
@@ -659,7 +659,7 @@ export function enqueueMailboxWebhookDeliveriesInTx(
   const nowMs = input.nowMs ?? Date.now();
   const nowIso = new Date(nowMs).toISOString();
   const activeHooks = store
-    .prepareStatement("SELECT webhook_id, grant_id, event_kinds_json FROM relay_v2_webhooks WHERE status = 'active' AND expires_at > ?")
+    .prepareStatement("SELECT webhook_id, grant_id, event_kinds_json FROM relay_v2_webhooks WHERE status IN ('active', 'paused_circuit_open') AND expires_at > ?")
     .all(nowIso) as Array<{ webhook_id: string; grant_id: string; event_kinds_json: string }>;
   if (activeHooks.length === 0) return 0;
 
