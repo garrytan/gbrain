@@ -342,6 +342,7 @@ impl Inner {
                 if h.for_now {
                     waits.insert(h.id, format!("{}: {}", h.path, h.why));
                 } else {
+                    self.still_forgets(s, &h.id, pass.to.as_deref())?;
                     self.hold(s, &h.id, pass.to.as_deref())?;
                 }
             }
@@ -1037,6 +1038,26 @@ impl Inner {
         };
         let beside = save.files.iter().map(|f| f.path.clone()).collect();
         self.keep(Saving { private, beside, ..Saving::new(source, save) })
+    }
+
+    /// A forget can have to wait because somebody changed something else beside that fact. If Git still has every line that it took away as it was, its
+    /// withdrawal goes to Git by itself, and the fact stays forgotten while the page waits. Whoever changed the fact itself may have meant to keep it.
+    fn still_forgets(&self, s: &Source, id: &str, at: Option<&str>) -> Result<()> {
+        let source = &s.place.source;
+        let find = |w: &&beside::Waiting| w.saving.save.id == id && w.saving.source == *source;
+        let Some(it) = self.engine.look(|all| all.values().find(find).map(|w| w.saving.save.clone())) else { return Ok(()) };
+        let (files, pages): (Vec<File>, Vec<File>) = it.files.iter().cloned().partition(|f| f.path.starts_with(FOLDER));
+        let (Some(at), false, false) = (at, files.is_empty(), pages.is_empty()) else { return Ok(()) };
+        for f in &pages {
+            let Some(was) = self.read(s, &f.base, &f.path).ok().flatten() else { return Ok(()) };
+            let there = s.repo.read_all(at, std::slice::from_ref(&f.path))?.remove(0).unwrap_or_default();
+            let (new, there) = (lines(f.bytes.as_ref().map_or(&[], |b| &b.0)), lines(&there));
+            if lines(&was).difference(&new).any(|l| !there.contains(l)) {
+                return Ok(());
+            }
+        }
+        let save = Save { id: format!("{id}:forgotten"), settles: Vec::new(), files, ..it };
+        self.keep(Saving::new(source, save))
     }
 
     /// Git's version of its files counts, until somebody has merged the two.
