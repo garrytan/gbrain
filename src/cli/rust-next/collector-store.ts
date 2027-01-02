@@ -352,14 +352,16 @@ class RustRun {
   private async lastMade(page: StoredPage, is: ParsedMarkdown, item: string, render?: ParsedMarkdown): Promise<{ sure: true; text: ParsedMarkdown } | null> {
     const made = this.items.all.get(item)?.made ?? [];
     if (!made.length) return null;
-    const of = (text: Pick<ParsedMarkdown, 'compiled_truth' | 'title' | 'frontmatter'>) => {
-      const body = shortHash(renderedParts(text).text), ours = made.filter(one => one.text === body), at = made.findLastIndex(one => one.text === body);
+    const of = (text: Pick<ParsedMarkdown, 'compiled_truth' | 'title' | 'frontmatter'>, as?: number) => {
+      const body = shortHash(renderedParts(text).text), ours = made.filter(one => one.text === body);
       if (!ours.length) return null;
-      const known = new Set(ours.flatMap(one => one.fields));
-      const fields = new Map([...renderedParts(text).fields].map(([key, value]) => [key, shortHash(value)]));
+      const fields = new Map([...renderedParts(text).fields].map(([key, value]) => [key, shortHash(value)])), all = new Set(fields.values());
+      // One whose whole header is there tells more than one with its text alone, where somebody changed the header.
+      const whole = as ?? made.findLastIndex(one => one.text === body && one.fields.every(field => all.has(field))), at = whole === -1 ? made.indexOf(ours[0]!) - 0.5 : whole;
+      const known = new Set(whole === -1 ? ours.flatMap(one => one.fields) : made[whole]!.fields);
       // A field that is read back in another form, such as a date, counts as what it is on the page or in the new text.
       const inForm = (key: string) => [is, render].find(other => other && renderedParts(other).fields.has(key) && shortHash(renderedParts(other).fields.get(key)!) === fields.get(key))?.frontmatter[key];
-      return { at, made: { sure: true as const, text: { ...is, compiled_truth: text.compiled_truth, title: known.has(fields.get('title')!) ? text.title : '',
+      return { at, body, from: text, made: { sure: true as const, text: { ...is, compiled_truth: text.compiled_truth, title: known.has(fields.get('title')!) ? text.title : '',
         frontmatter: Object.fromEntries(Object.entries(text.frontmatter).filter(([key]) => !fields.has(key) || known.has(fields.get(key)!)).map(([key, value]) => [key, inForm(key) ?? value])) } } };
     };
     let last = of(is);
@@ -367,6 +369,11 @@ class RustRun {
       const found = of({ title, compiled_truth: truth, frontmatter });
       if (found && found.at > (last?.at ?? -1)) last = found;
       if (last?.at === made.length - 1) break;
+    }
+    // The engine keeps no version when only the header changes. A later text of the collector with other fields was there too when its write arrived.
+    if (last) for (let at = made.length - 1; at > last.at; at--) {
+      const { text, save } = made[at]!;
+      if (text === last.body && (!save || await this.isHeld(save) === false)) return of(last.from, at)!.made;
     }
     return last && last.made;
   }

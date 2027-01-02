@@ -102,13 +102,16 @@ describe.skipIf(!PROGRAM)('a collector of a moved brain', () => {
       writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'postgres', database_url: url }));
     } else await ok(['init', '--pglite', '--no-embedding', '--non-interactive']);
     await ok(['put', 'kettle'], '# Kettle\n\nA copper kettle.\n');
-    expect(await run('me', 'First wording.', [...POSTS, 'before', 'since', 'swung', 'pruned', ...BACK])).toMatchObject({ source: 'post', position: null, stays: 'saved', closed: 'saved' });
+    expect(await run('me', 'First wording.', [...POSTS, 'before', 'since', 'swung', 'again', 'pruned', ...BACK])).toMatchObject({ source: 'post', position: null, stays: 'saved', closed: 'saved' });
     for (const post of ['removed', 'closed']) await removeForGood('post', post);
     await note('post', 'noted', 'My note from before the move.');
     await ok(['put', 'posts/bare', '--source', 'post', '--force'], '# Post bare\n\nThe words of bare.\n\nFirst wording.\n\nI took the header out.\n');
     expect(await run('me', 'Second wording.', ['stays', 'removed', 'closed'], async run => { await run.setAside({ item: 'odd' }, Object.assign(new Error('can\'t be read'), { code: 'odd_post' })); }))
       .toMatchObject({ position: 'First wording.', stays: 'saved', removed: 'removed_by_owner', closed: 'removed_by_owner' });
     await putOwn('before');
+    // The old brain has a later text of its service than the one it says now.
+    await run('me', 'In between.', ['again']);
+    await ok(['put', at('again'), '--source', 'post', '--force'], '# Post again\n\nThe words of again.\n\nFirst wording.\n');
     // Nothing says any more which of its text is the service's.
     await note('post', 'pruned', 'My note on a page without older versions.');
     await inOld(async engine => {
@@ -147,6 +150,8 @@ describe.skipIf(!PROGRAM)('a collector of a moved brain', () => {
     // Deleted with a text that it had before another one.
     for (const words of ['In between.', 'First wording.']) await run('me', words, ['swung']);
     for (const post of ['since', 'only-there', 'swung']) await putOwn(post);
+    await ok(['delete', at('again'), '--source', 'post', '--force']);
+    await ok(['put', at('again'), '--source', 'post', '--force'], '# Post again\n\nThe words of again.\n\nFirst wording.\n');
     await expectOwn('Third wording.', ['since', 'only-there', 'swung']);
   }, 120_000);
 
@@ -170,6 +175,7 @@ describe.skipIf(!PROGRAM)('a collector of a moved brain', () => {
     await expectPost('post', 'bare', 'Fifth wording.', older, ['I took the header out.']);
     await expectPost('post', 'remarked', 'Fifth wording.', older, ['My note on the Rust engine.']);
     await expectOwn('Fifth wording.', ['before', 'since', 'only-there', 'swung']);
+    expect(await run('me', 'Fifth wording.', ['again'])).toMatchObject({ again: 'refused' });
     await run('me', 'Fifth wording.', BACK);
     for (const post of BACK) await expectPost('post', post, 'Fifth wording.', older, ['My note on a deleted page.']);
     await expectPost('second', 'new', 'Last draft.', drafts, []);

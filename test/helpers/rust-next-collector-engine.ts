@@ -291,6 +291,19 @@ describe.skipIf(!PROGRAM)('collectors on the rust-next engine', () => {
     expect(['The frobnitz.', 'It costs 5.', 'It is blue.', 'It is red.'].map(part => times(next, part)), next).toEqual([1, 1, 0, 1]);
   }, 60_000);
 
+  test('what the owner put back in the header from an older text of its service stays', async () => {
+    const say = (stage: string) => store.withAccount(source, async run => {
+      const page = pageOf('1', 'The frobnitz.');
+      expect((await run.savePage({ ...page, markdown: page.markdown.replace('---\n', `---\nstage: ${stage}\n`) })).status).toBe('saved');
+    });
+    await say('planned');
+    await say('done');
+    await edit(source, 'posts/1', text => text.replace(/^stage: .*$/m, 'stage: planned'));
+    await say('paid');
+    const text = (await get(source, 'posts/1')).content;
+    expect(['stage: paid', 'stage: planned', 'stage: done', 'The frobnitz.'].map(part => times(text, part)), text).toEqual([1, 1, 0, 1]);
+  }, 60_000);
+
   test('a page that was saved without its header is still the item\'s', async () => {
     const day = (n: number, text: string): CollectorAddition => ({ item: 'day', path: 'posts/day.md', head: pageOf('day', '').markdown, text, requestId: `5f0c7a52-6a0e-4b57-9a55-0c0f2b1a7e0${n}`, private: true });
     await store.withAccount(source, async run => {

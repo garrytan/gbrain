@@ -689,11 +689,11 @@ async function keepVersions(engine: BrainEngine, reading: Reading, c: Change & {
   if (!now) return 0;
   const old = await reading(tx => versionsOf(tx, now.id));
   const isNew = old.some(v => v.at >= since);
-  let kept = 0, newest = 0;
+  let kept = 0, newest = Math.max(0, ...old.map(v => v.id));
   for (const [i, { number, at, text, v }] of versions.entries()) {
     const same = old.findLast(o => o.text === text && (!c.current || o.at.slice(0, 19) === at.slice(0, 19))) ?? (i === 0 && isCopied && isNew ? old.findLast(o => o.text === text) : undefined);
-    newest = Math.max(newest, same?.id ?? 0);
-    if (same && !isBeforeDeletion(v, same.id, newest)) { if (v.reason === DELETED) await markDeleted(engine, same.id); continue; }
+    // What the old brain had is from before the deletion. One that an earlier try of this command brought has its time.
+    if (same && (!isBeforeDeletion(v, same.id, newest) || old.some(o => o.text === text && o.at.slice(0, 19) === at.slice(0, 19)))) { if (v.reason === DELETED) await markDeleted(engine, same.id); continue; }
     // Others get only a part of it there, or nothing, and here a version is theirs or the owner's.
     const isOpen = c.current === true && c.open_versions?.includes(number) === true;
     newest = await addVersion(engine, now.id, v, at || since, isOpen);
