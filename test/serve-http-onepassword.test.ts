@@ -17,11 +17,12 @@ import type { OnePasswordRun } from '../src/commands/serve-http-onepassword.ts';
 import { FileVaultBackend } from '../src/core/creds/vault.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { FakeOnePassword, TOKEN } from './helpers/fake-onepassword.ts';
+import { ACCESS_TOKEN, FakeConnect } from './helpers/fake-onepassword-connect.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const K1 = 'fake-key-one-1111111111', K2 = 'fake-key-two-2222222222';
 const SESSION = 'a'.repeat(64), COOKIE = `gbrain_admin=${SESSION}`;
-let engine: PGLiteEngine, home: string, server: Server, base: string, logs: string[], said: string, fake: FakeOnePassword, vault: FileVaultBackend, commands: string[][];
+let engine: PGLiteEngine, home: string, server: Server, base: string, logs: string[], said: string, fake: FakeOnePassword, connect: FakeConnect, vault: FileVaultBackend, commands: string[][];
 
 /** The real command, in this process, against the vault in memory. */
 const inProcess: OnePasswordRun = async (args, input) => {
@@ -29,7 +30,7 @@ const inProcess: OnePasswordRun = async (args, input) => {
   let out = '';
   await executeCreds(['1password', ...args, '--json'], {
     vault, env: {}, stdinIsTTY: input === null, readStdin: async () => ({ ok: true, text: input ?? '', raw: Buffer.from(input ?? '') }), now: () => new Date(fake.now), logDir: join(home, 'logs'),
-    onepassword: { connect: fake.connect, check: async () => 'accepted' }, stdout: part => { out += part; }, stderr: () => {},
+    onepassword: { connect: connect.connect, check: async () => 'accepted' }, stdout: part => { out += part; }, stderr: () => {},
   });
   return JSON.parse(out) as Record<string, unknown>;
 };
@@ -46,14 +47,15 @@ beforeAll(async () => { engine = new PGLiteEngine(); await engine.connect({}); a
 afterAll(async () => { await engine.disconnect(); });
 beforeEach(async () => {
   home = mkdtempSync(join(tmpdir(), 'serve-onepassword-'));
-  logs = []; said = ''; commands = []; fake = new FakeOnePassword(); fake.now = Date.now();
+  logs = []; said = ''; commands = []; fake = new FakeOnePassword(); fake.now = Date.now(); connect = new FakeConnect(fake);
   vault = new FileVaultBackend(join(home, '.gbrain', 'credentials.json'));
   await engine.executeRaw('DELETE FROM mcp_request_log');
 });
 afterEach(async () => {
   await new Promise<void>(resolve => server.close(() => resolve()));
+  await connect.stop();
   const all = said + logs.join('\n') + JSON.stringify(await engine.executeRaw('SELECT * FROM mcp_request_log'));
-  for (const secret of [TOKEN, K1, K2]) { expect(all).not.toContain(secret); expect(commands.flat()).not.toContain(secret); }
+  for (const secret of [TOKEN, ACCESS_TOKEN, K1, K2]) { expect(all).not.toContain(secret); expect(commands.flat()).not.toContain(secret); }
   rmSync(home, { recursive: true, force: true });
 });
 const test = (name: string, run: () => Promise<void>, { child = false, env = {} as Record<string, string>, ms = 15_000 } = {}) =>
@@ -67,6 +69,25 @@ const post = async (path: string, body: unknown = {}, headers: Record<string, st
 const rows = async () => (await engine.executeRaw<{ params: { action: string; saved_key: string } }>('SELECT params FROM mcp_request_log ORDER BY id')).map(row => `${row.params.action} ${row.params.saved_key}`);
 
 describe('the calls for a screen', () => {
+  test('the owner\'s own Connect server: its address and token, the status names it, and a wrong or missing address saves nothing', async () => {
+    fake.add('OpenAI key', 'gbrain/openai', K1);
+    expect((await get()).body).toMatchObject({ connected: false, via: null });
+    for (const server of ['', '   ', '--json', 7, 'connect.example', 'ftp://127.0.0.1', `http://${ACCESS_TOKEN}@127.0.0.1`]) {
+      const refused = await post('connect', { token: ACCESS_TOKEN, server });
+      expect([server, refused.status, refused.body.code]).toEqual([server, 400, 'creds_input_invalid']);
+    }
+    expect((await post('connect', { token: ACCESS_TOKEN })).body).toMatchObject({ code: 'onepassword_token_invalid' });
+    expect((await post('connect', { token: `${ACCESS_TOKEN}x`, server: connect.address })).body).toMatchObject({ code: 'onepassword_token_invalid' });
+    const down = await post('connect', { token: ACCESS_TOKEN, server: 'http://127.0.0.1:1' });
+    expect([down.status, down.body.code]).toEqual([503, 'onepassword_unreachable']);
+    expect((await get()).body).toMatchObject({ connected: false, via: null });
+
+    expect((await post('connect', { token: ACCESS_TOKEN, server: `${connect.address}/` })).body).toMatchObject({ status: 'connected', vault: { name: 'GBrain' } });
+    expect((await post('sync')).body.items).toMatchObject([{ id: 'openai:default', state: 'new' }]);
+    expect((await vault.get('openai:default'))?.secret.token).toBe(K1);
+    expect((await get()).body).toMatchObject({ connected: true, via: { kind: 'connect', server: connect.address, from_env: false }, requests: { paused: false, last_24_hours: 0 } });
+    expect(fake.calls).toEqual([]);
+  });
   test('connect, preview, sync, restore and disconnect', async () => {
     const item = fake.add('OpenAI key', 'gbrain/openai', K1);
     expect((await get()).body).toMatchObject({ connected: false, encryption: { on: false }, csrf_token: expect.any(String) });
@@ -125,6 +146,9 @@ describe('the calls for a screen', () => {
     expect((await wrong('connect', { token: TOKEN }, 409, 'onepassword_vault_choice')).vaults).toEqual([{ id: 'vault-1', name: 'GBrain' }, { id: 'vault-2', name: 'Team' }]);
     await post('connect', { token: TOKEN, vault: 'Team' });
     await wrong('connect', { token: TOKEN, vault: 'GBrain' }, 409, 'onepassword_vault_other');
+    await wrong('connect', { token: TOKEN, vault: 'GBrain', move: 'yes' }, 400, 'creds_input_invalid');
+    expect((await post('connect', { token: TOKEN, vault: 'GBrain', move: true })).body).toMatchObject({ status: 'connected', moved: true, vault: { id: 'vault-1' } });
+    expect((await get()).body.requests).toMatchObject({ last_24_hours: expect.any(Number), left_in_account: null, paused: false });
     fake.fails = new Error('rate limit exceeded');
     await wrong('sync', {}, 429, 'onepassword_rate_limited');
     fake.fails = new Error('fetch failed');

@@ -5,12 +5,25 @@
  * (registered in KNOWN_CONFIG_KEY_PREFIXES). No secrets here — credentials are
  * file-plane only. Sync progress (watermark, last sync, per-conversation
  * ledger) is keyed by (provider, source); see sync.ts for why it is NOT
- * op_checkpoint. The auth-error stamp stays per provider: it describes the
+ * op_checkpoint. The auth-error stamp stays per sign-in: it describes the
  * shared credential, not a source.
  */
 
 import type { BrainEngine } from '../engine.ts';
-import type { ConnectorProviderName } from './types.ts';
+import { loadCredential } from './credentials.ts';
+import type { ConnectorCredential, ConnectorProviderName } from './types.ts';
+
+/** One chat sign-in in config keys, locks and messages: `chatgpt`, or `chatgpt:work` for one with a name of its own. */
+export type ConnectorRef = ConnectorProviderName | `${ConnectorProviderName}:${string}`;
+export const connectorRef = (provider: ConnectorProviderName, account?: string): ConnectorRef => {
+  const name = account?.trim().toLowerCase(); // as signInAccount saves it
+  return name === undefined || name === 'default' ? provider : `${provider}:${name}`;
+};
+/** How a command names that sign-in. */
+export const connectorRefArgs = (ref: ConnectorRef): string[] => {
+  const at = ref.indexOf(':');
+  return at === -1 ? [ref] : [ref.slice(0, at), '--account', ref.slice(at + 1)];
+};
 
 /** Trailing gap-heal window behind the watermark, in days. */
 export const DEFAULT_WINDOW_DAYS = 7;
@@ -23,24 +36,28 @@ export const DEFAULT_EMBED_KICKOFF_MIN_PAGES = 25;
 
 export const CONNECTORS_CONFIG_PREFIX = 'connectors.';
 
+/** The job that syncs one sign-in. One with a name of its own has another job name: a worker that doesn't know such sign-ins leaves it alone instead of syncing the one without a name. */
+export const syncJobOf = (ref: ConnectorRef): string => ref.includes(':') ? 'connector-sync-account' : 'connector-sync';
+
 export const sourceIdKey = () => 'connectors.source_id';
 export const syncFloorMinKey = () => 'connectors.sync_floor_min';
 export const embedKickoffMinPagesKey = () => 'connectors.embed_kickoff_min_pages';
 export const doctorStaleHoursKey = () => 'connectors.doctor_stale_hours';
 
+/** One switch per service, for all its sign-ins; one with a name of its own joins once its owner named a source (`sourceOfSignIn`). */
 export const autoSyncKey = (p: ConnectorProviderName) => `connectors.${p}.auto_sync`;
-export const authErrorAtKey = (p: ConnectorProviderName) => `connectors.${p}.auth_error_at`;
+export const authErrorAtKey = (p: ConnectorRef) => `connectors.${p}.auth_error_at`;
 
 export type ConnectorSourceField = 'watermark_iso' | 'last_sync_at' | 'synced' | 'failed' | 'list_error';
 /** Per-(provider, source) sync state. */
-export const connectorSourceKey = (p: ConnectorProviderName, sourceId: string, field: ConnectorSourceField) =>
+export const connectorSourceKey = (p: ConnectorRef, sourceId: string, field: ConnectorSourceField) =>
   `connectors.${p}.source.${sourceId}.${field}`;
-export const lastSyncAtKey = (p: ConnectorProviderName, sourceId: string) => connectorSourceKey(p, sourceId, 'last_sync_at');
-export const watermarkKey = (p: ConnectorProviderName, sourceId: string) => connectorSourceKey(p, sourceId, 'watermark_iso');
+export const lastSyncAtKey = (p: ConnectorRef, sourceId: string) => connectorSourceKey(p, sourceId, 'last_sync_at');
+export const watermarkKey = (p: ConnectorRef, sourceId: string) => connectorSourceKey(p, sourceId, 'watermark_iso');
 /** Why the last sync could not read the whole conversation list; empty once a listing completes. */
-export const listErrorKey = (p: ConnectorProviderName, sourceId: string) => connectorSourceKey(p, sourceId, 'list_error');
+export const listErrorKey = (p: ConnectorRef, sourceId: string) => connectorSourceKey(p, sourceId, 'list_error');
 /** Pre-per-source scalar; it can only have described the scheduled source. */
-const legacyProviderKey = (p: ConnectorProviderName, field: 'watermark_iso' | 'last_sync_at') => `connectors.${p}.${field}`;
+const legacyProviderKey = (p: ConnectorRef, field: 'watermark_iso' | 'last_sync_at') => `connectors.${p}.${field}`;
 
 /**
  * Read a per-source watermark / last-sync stamp. A legacy per-provider value
@@ -48,7 +65,7 @@ const legacyProviderKey = (p: ConnectorProviderName, field: 'watermark_iso' | 'l
  * 'default') and only until that source writes its own key.
  */
 export async function readConnectorState(
-  engine: BrainEngine, p: ConnectorProviderName, sourceId: string, field: 'watermark_iso' | 'last_sync_at',
+  engine: BrainEngine, p: ConnectorRef, sourceId: string, field: 'watermark_iso' | 'last_sync_at',
 ): Promise<string | null> {
   const own = await engine.getConfig(connectorSourceKey(p, sourceId, field));
   if (own) return own;
@@ -58,9 +75,53 @@ export async function readConnectorState(
   return (await engine.getConfig(legacyProviderKey(p, field))) || null;
 }
 
+/** The source that the owner named for one sign-in with a name of its own (`connectors sync --account <name> --source <id>`). Every computer on a brain has its own sign-in under one name, so each has its own key, and none writes over another's. */
+const ownSourceKey = (ref: ConnectorRef, signIn: string) => `connectors.${ref}.source_id.${signIn}`;
+/** The source named last under that name. Only said after a new sign-in, never used. */
+const lastSourceKey = (ref: ConnectorRef) => `connectors.${ref}.last_source`;
+
+/** Which saved sign-in this is: another one under the same name, also the same account signed in again, has another mark. */
+export const signInMark = (cred: ConnectorCredential): string => `${cred.savedAt}.${cred.grantGeneration ?? 0}`;
+/** The mark of what is saved under that name now, or null. */
+function savedMark(ref: ConnectorRef): string | null {
+  const [provider, account] = ref.split(/:(.*)/s) as [ConnectorProviderName, string | undefined], cred = loadCredential(provider, undefined, account);
+  return cred && signInMark(cred);
+}
+
+/** The source of a sign-in, and for one with a name of its own the sign-in that source was named for. */
+export interface ChosenSource { sourceId: string; signIn?: string }
+/**
+ * Where a sign-in's conversations go when the command names no source. Null for one with a name of its own whose owner
+ * hasn't named a source since it was saved: nobody but the owner knows who may read that account, so nothing of it is
+ * brought in. Whoever syncs gives `signIn` along, and the sync refuses when it finds another one saved.
+ */
+export async function chosenSource(engine: BrainEngine, ref: ConnectorRef): Promise<ChosenSource | null> {
+  if (!ref.includes(':')) return { sourceId: (await engine.getConfig(sourceIdKey())) || 'default' };
+  const signIn = savedMark(ref), sourceId = signIn && await engine.getConfig(ownSourceKey(ref, signIn));
+  return signIn && sourceId ? { sourceId, signIn } : null;
+}
+/** The source named last under that name, for the one line that says so after a new sign-in. */
+export async function formerSource(engine: BrainEngine, ref: ConnectorRef): Promise<string | null> {
+  return ref.includes(':') ? (await engine.getConfig(lastSourceKey(ref))) || null : null;
+}
+export async function sourceOfSignIn(engine: BrainEngine, ref: ConnectorRef): Promise<string | null> {
+  return (await chosenSource(engine, ref))?.sourceId ?? null;
+}
+/** Keeps the source its owner named, for the sign-in that is saved now. A name that no source has is not kept. */
+export async function chooseSourceOfSignIn(engine: BrainEngine, ref: ConnectorRef, sourceId: string): Promise<void> {
+  const signIn = ref.includes(':') ? savedMark(ref) : null;
+  if (signIn === null || !(await engine.executeRaw('SELECT 1 FROM sources WHERE id=$1', [sourceId])).length) return;
+  // The progress in that source can be another account's, so what this sign-in brings in there first is its whole list.
+  if (await engine.getConfig(ownSourceKey(ref, signIn)) !== sourceId) await engine.setConfig(connectorSourceKey(ref, sourceId, 'watermark_iso'), '');
+  await engine.setConfig(ownSourceKey(ref, signIn), sourceId);
+  await engine.setConfig(lastSourceKey(ref), sourceId);
+}
+/** Said where a sync leaves out a sign-in whose source isn't chosen yet. */
+export const sourceNotChosen = (ref: ConnectorRef): string => `its source isn't chosen yet. Name it once, and every later sync uses it: gbrain connectors sync ${connectorRefArgs(ref).join(' ')} --source <id>`;
+
 /** Write a per-source stamp; the scheduled source retires the legacy scalar. */
 export async function writeConnectorState(
-  engine: BrainEngine, p: ConnectorProviderName, sourceId: string, field: 'watermark_iso' | 'last_sync_at', value: string,
+  engine: BrainEngine, p: ConnectorRef, sourceId: string, field: 'watermark_iso' | 'last_sync_at', value: string,
 ): Promise<void> {
   await engine.setConfig(connectorSourceKey(p, sourceId, field), value);
   const scheduled = (await engine.getConfig(sourceIdKey())) || 'default';

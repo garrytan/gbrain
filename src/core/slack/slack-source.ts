@@ -11,6 +11,9 @@
  * costs one history read and no reply reads; `--full` rebuilds every day.
  * After the window, the next one starts `lookbackDays` before the boundary, so
  * edits, deletions and new replies to threads started in the lookback converge.
+ * A day of which Slack dropped messages by age keeps its page as it was
+ * (aging.ts): its page is compared with what Slack shows before it is
+ * replaced or deleted.
  * A reply to a thread that started before the lookback is not seen (a disclosed
  * coverage limit); a reply also sent to the channel is.
  *
@@ -30,7 +33,7 @@ import { sameConnectorAccount, type ConnectorAccount } from '../persistence/conn
 import { ConnectorHoldSession, connectorHoldsResult } from '../connectors/connector-hold-session.ts';
 import { heldItems } from '../connectors/item-holds.ts';
 import { connectorAccountPinKey, connectorDbCursorKey, readConnectorDbCursor, writeConnectorDbCursor } from '../connectors/db-cursor.ts';
-import { resolveApiToken } from '../connectors/credentials.ts';
+import { connectorSignInWorked, resolveApiToken, takeOverSignIn } from '../connectors/credentials.ts';
 import { connectorRender } from '../connectors/connector-text.ts';
 import { storedConnectorPage } from '../connectors/fence-carry.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
@@ -42,8 +45,9 @@ import {
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { slugifyPath } from '../sync.ts';
 import { VERSION } from '../../version.ts';
+import { SlackAging, type SlackPageMessage } from './aging.ts';
 import { SlackChannelUnavailableError, slackApi, type SlackApi } from './client.ts';
-import { forwardedMessages, nextSlackDay, renderSlackDay, skippedMessage, slackAlignToDay, slackDayFingerprint, slackDayKey, slackDayStartMs, slackPagePath } from './render.ts';
+import { forwardedMessages, nextSlackDay, renderSlackDay, skippedMessage, slackAlignToDay, slackDayFingerprint, slackDayKey, slackDayMessages, slackDayStartMs, slackPagePath, slackStoredMessages } from './render.ts';
 import type { SlackAccount, SlackChannelInfo, SlackMessage, SlackSourceConfig, SlackUser } from './types.ts';
 
 /** The user list is re-read when a message names a user it lacks, or once this old. */
@@ -56,8 +60,11 @@ export interface SlackChannelState {
   window: CoverageWindow | null;
   name: string;
   private: boolean;
-  /** Days published in the lookback horizon: the page path and the fingerprint it was rendered from. */
-  days: Record<string, { path: string; fp: string }>;
+  /**
+   * Days published in the lookback horizon: the page path and the fingerprint it was rendered from. `aged`: Slack
+   * dropped messages of it by age, so its page stays when Slack shows nothing of it any more.
+   */
+  days: Record<string, { path: string; fp: string; aged?: true }>;
   /** Days that failed before they were ever published and are not held yet; retried on later runs once outside lookback. */
   retry_days?: string[];
 }
@@ -130,6 +137,7 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
   const runId = randomUUID();
   let api = deps.api;
   if (!api) {
+    await takeOverSignIn('slack');
     const key = resolveApiToken('slack', cfg.tokenEnv);
     if (!key) throw slackAuthRequired(sourceId, cfg);
     api = slackApi({ token: key.token, userAgent: `gbrain/${VERSION} (+https://github.com/garrytan/gbrain)`, now, maxRequests: cfg.maxRequests });
@@ -140,6 +148,7 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
     if (e instanceof ConnectorRateLimitedError && e.retryAt) await recordRateLimit(engine, sourceId, e.retryAt);
     throw translate(sourceId, cfg, e);
   }
+  if (!deps.api) await connectorSignInWorked('slack');
   const resolved = slackConnectorAccount(account);
 
   const [source] = await engine.executeRaw<{ incarnation: string; local_path: string | null; config: Record<string, unknown> }>(
@@ -211,30 +220,64 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
     for (const id of ids) state.users[id] = listing.get(id) ?? state.users[id] ?? { name: id, deleted: false, bot: false };
   };
 
+  const aging = new SlackAging(api, now, signal);
+  const makeDayPrivate = async (channelId: string, day: string) => {
+    const relPath = slackPagePath(channelId, day);
+    const slug = slugifyPath(relPath);
+    const page = await storedConnectorPage(engine, sourceId, slug, 'slack private re-stamp');
+    if (!page) return;
+    const markdown = serializePageToMarkdown(page, await engine.getTags(slug, { sourceId }), { frontmatterOverrides: { visibility: 'private' } });
+    await publishConnectorPage(ctx, { relPath, markdown: connectorRender(markdown, { path: relPath, slack_channel_id: channelId }),
+      commitMessage: `slack(${sourceId}): ${channelId} ${day} is private`, privateMessage: `slack(${sourceId}): ${channelId} ${day} is private; database only`,
+      retireReason: 'the Slack channel became private' });
+  };
+
+  /** What the day's page has, and Slack dropped by age. Null when the page can't be compared and may have such messages. */
+  const agedOut = async (channelId: string, day: string, shown: { messages: SlackMessage[]; replies: ReadonlyMap<string, SlackMessage[]> }): Promise<SlackPageMessage[] | null> => {
+    const slug = slugifyPath(slackPagePath(channelId, day));
+    // On a managed brain an earlier run's write of this page may still be on its way, and is waited for.
+    const page = managed ? await managed.page(slug) : await storedConnectorPage(engine, sourceId, slug, 'slack aged day');
+    if (!page) return [];
+    // It may have come after this run made the channel's pages private.
+    if ((cfg.privateOnly || state.channels[channelId]!.private) && page.frontmatter?.visibility !== 'private') await makeDayPrivate(channelId, day);
+    const start = slackDayStartMs(day, cfg.timezone);
+    const stored = slackStoredMessages({ text: page.compiled_truth, ids: page.frontmatter?.slack_ids }, start, slackDayMessages({ ...shown, users: state.users, skip: cfg.skip }));
+    // A page that someone else made where the day's page goes, without the day's header, gives way to what Slack shows.
+    const mayHaveSome = page.frontmatter?.slack_channel_id === channelId || !shown.messages.length;
+    if (!stored.length) return mayHaveSome && await aging.isAged(channelId, start) ? null : [];
+    return aging.agedOut(channelId, stored, [...shown.messages, ...[...shown.replies.values()].flat()]);
+  };
+
   const publishDay = async (info: SlackChannelInfo, day: string, messages: SlackMessage[], fp: string) => {
     const replies = new Map<string, SlackMessage[]>();
     for (const m of messages) {
       if ((m.reply_count ?? 0) > 0 && m.subtype !== 'thread_broadcast') replies.set(m.ts, await api!.replies(info.id, m.ts, signal));
     }
+    const { days } = state.channels[info.id]!;
     await ensureUsers([...messages, ...[...replies.values()].flat()]);
+    const aged = await agedOut(info.id, day, { messages, replies });
     const relPath = slackPagePath(info.id, day);
+    const done = { path: relPath, fp, ...(messages.length ? {} : { aged: true as const }) };
+    if (!aged) { days[day] = done; return; }
+    if (!messages.length && !aged.length) {
+      await deleteConnectorPage(ctx, days[day]?.path ?? relPath, `slack(${sourceId}): ${info.id} ${day} has no messages upstream`, 'the Slack day was deleted upstream');
+      delete days[day];
+      return;
+    }
+    const markdown = renderSlackDay({ channel: info, day, timezone: cfg.timezone, account, messages, replies, users: state.users, privateOnly: cfg.privateOnly, skip: cfg.skip, aged });
     await publishConnectorPage(ctx, {
       relPath,
-      markdown: connectorRender(renderSlackDay({ channel: info, day, timezone: cfg.timezone, account, messages, replies, users: state.users, privateOnly: cfg.privateOnly, skip: cfg.skip }),
-        { path: relPath, slack_channel_id: info.id }),
+      markdown: connectorRender(markdown, { path: relPath, slack_channel_id: info.id }),
       commitMessage: `slack(${sourceId}): #${info.name.replace(/\s+/g, ' ').slice(0, 60)} ${day}\n\nslack_channel_id: ${info.id}\nslack_team_id: ${account.teamId}`,
       privateMessage: `slack(${sourceId}): ${info.id} ${day} is private; database only`,
       retireReason: 'the Slack day changed upstream',
+      factsFollowText: true,
     });
-    state.channels[info.id]!.days[day] = { path: relPath, fp };
+    days[day] = done;
   };
 
-  const deleteDay = async (channelId: string, day: string) => {
-    const entry = state.channels[channelId]!.days[day];
-    await deleteConnectorPage(ctx, entry?.path ?? slackPagePath(channelId, day), `slack(${sourceId}): ${channelId} ${day} has no messages upstream`,
-      'the Slack day was deleted upstream');
-    delete state.channels[channelId]!.days[day];
-  };
+  /** A day of which Slack shows nothing any more. */
+  const emptyDay = (info: SlackChannelInfo, day: string) => publishDay(info, day, [], state.channels[info.id]!.days[day]!.fp);
 
   /**
    * T23: pages of a private channel (or a private-only source) that are not private yet are re-stamped private from
@@ -242,24 +285,17 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
    * Slack no longer returns (a free plan's retention) is kept, never deleted. Days inside the window re-render as usual.
    */
   const makeChannelPrivate = async (channelId: string) => {
+    // A page that was saved without its header is known by its place.
+    const place = `${slugifyPath(slackPagePath(channelId, '2000-01-01')).slice(0, -10)}____-__-__`;
     // A day hidden because Slack no longer has it can still be read and restored for 72 hours, so it takes the mark too.
     if (!managed) await maintenanceTransaction(engine, tx => tx.executeRaw(`UPDATE pages SET frontmatter = COALESCE(frontmatter, '{}'::jsonb) || '{"visibility":"private"}'::jsonb
-      WHERE source_id=$1 AND deleted_at IS NOT NULL AND frontmatter->>'slack_channel_id'=$2 AND COALESCE(frontmatter->>'visibility','') <> 'private'`, [sourceId, channelId]));
+      WHERE source_id=$1 AND deleted_at IS NOT NULL AND (frontmatter->>'slack_channel_id'=$2 OR slug LIKE $3) AND COALESCE(frontmatter->>'visibility','') <> 'private'`, [sourceId, channelId, place]));
     const rows = await engine.executeRaw<{ day: string }>(
-      `SELECT DISTINCT frontmatter->>'date' AS day FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND frontmatter->>'slack_channel_id'=$2
-        AND COALESCE(frontmatter->>'visibility','') <> 'private' AND frontmatter->>'date' IS NOT NULL ORDER BY 1`, [sourceId, channelId]);
+      `SELECT DISTINCT CASE WHEN slug LIKE $3 THEN right(slug, 10) ELSE frontmatter->>'date' END AS day FROM pages WHERE source_id=$1 AND deleted_at IS NULL
+        AND (frontmatter->>'slack_channel_id'=$2 OR slug LIKE $3) AND COALESCE(frontmatter->>'visibility','') <> 'private' ORDER BY 1`, [sourceId, channelId, place]);
     for (const { day } of rows) {
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) continue;
-      const relPath = slackPagePath(channelId, day);
-      const slug = slugifyPath(relPath);
-      await handle(`${channelId}/${day}`, async () => {
-        const page = await storedConnectorPage(engine, sourceId, slug, 'slack private re-stamp');
-        if (!page) return;
-        const markdown = serializePageToMarkdown(page, await engine.getTags(slug, { sourceId }), { frontmatterOverrides: { visibility: 'private' } });
-        await publishConnectorPage(ctx, { relPath, markdown: connectorRender(markdown, { path: relPath, slack_channel_id: channelId }),
-          commitMessage: `slack(${sourceId}): ${channelId} ${day} is private`, privateMessage: `slack(${sourceId}): ${channelId} ${day} is private; database only`,
-          retireReason: 'the Slack channel became private' });
-      }, slug);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(day ?? '')) continue;
+      await handle(`${channelId}/${day}`, () => makeDayPrivate(channelId, day), slugifyPath(slackPagePath(channelId, day)));
     }
   };
 
@@ -272,7 +308,7 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
     const messages = (await api!.history(info.id, slackDayStartMs(day, cfg.timezone) / 1000, slackDayStartMs(nextSlackDay(day), cfg.timezone) / 1000, signal))
       .filter(m => !skippedMessage(m, cfg.skip));
     if (messages.length) await publishDay(info, day, messages, slackDayFingerprint({ channel: info, messages, privateOnly: cfg.privateOnly }));
-    else if (state.channels[info.id]!.days[day]) await deleteDay(info.id, day);
+    else if (state.channels[info.id]!.days[day]) await emptyDay(info, day);
   };
 
   const pageExists = async (slug: string) =>
@@ -303,8 +339,8 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
     }
     for (const day of Object.keys(ch.days)) {
       const start = slackDayStartMs(day, cfg.timezone);
-      if (byDay.has(day) || start < from || start >= to) continue;
-      await handle(`${channelId}/${day}`, () => deleteDay(channelId, day), slugifyPath(ch.days[day]!.path));
+      if (byDay.has(day) || start < from || start >= to || (!opts.full && ch.days[day]!.aged)) continue;
+      await handle(`${channelId}/${day}`, () => emptyDay(info, day), slugifyPath(ch.days[day]!.path));
     }
     // Days held by an earlier run, or failed before having a page, and now outside the window are read again on their own.
     const dueDays = new Set(holds.dueHeldKeys().flatMap(key => key.startsWith(`${channelId}/`) ? [key.slice(channelId.length + 1)] : []));

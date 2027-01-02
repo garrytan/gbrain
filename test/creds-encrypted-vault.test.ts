@@ -622,6 +622,27 @@ describe('the keys that open it', () => {
     expect([raw(m), JSON.stringify(m.state())]).toEqual([sealed, state]);
   });
 
+  test('a backup from before a move still brings back a credential that was removed since', async () => {
+    const m = withOldFile(), key = await confirmed(m), before = await everything(m), bundle = join(m.root, 'before-move.age');
+    expect((await m.run(['put', 'server.token', '--type', 'secret_file', '--stdin'], piped('made-up-token'))).exit).toBe(0);
+    expect((await m.run(['backup', '--out', bundle])).exit).toBe(0);
+    for (const name of ['first', 'second']) {
+      const path = join(m.root, `${name}.key`);
+      writeFileSync(path, `${await newIdentity()}\n`, { mode: 0o600 });
+      expect((await m.run(['machine-key', 'new', '--machine-key', path], { person: false })).exit).toBe(0);
+    }
+    const removal = ['remove', 'server.token', '--accept-loss'], preview = (await m.run(removal, owner)).json;
+    expect((await m.run([...removal, '--apply', '--expect', preview.hash], owner)).exit).toBe(0);
+    const inUse = m.state().credentials.find((entry: { id: string }) => entry.id === 'saved-keys');
+
+    const restore = ['restore', bundle, '--recovery-key-stdin'], plan = (await m.run(restore, piped(key))).json;
+    expect([plan.conflicts, plan.existing, plan.new]).toEqual([[], ['saved-keys'], ['server.token']]);
+    expect((await m.run([...restore, '--apply', '--expect', plan.hash], piped(key))).exit).toBe(0);
+    expect(m.state().unverified.map((record: { id: string }) => record.id)).toEqual(['server.token']);
+    expect(m.state().credentials.find((entry: { id: string }) => entry.id === 'saved-keys')).toEqual(inUse);
+    expect(await everything(m)).toEqual(before);
+  });
+
   test('a move that stops between its steps loses nothing, and the next one finishes', async () => {
     const m = withOldFile(), key = await confirmed(m), before = await everything(m), host = await hostFile(m);
     const real = atomic.atomicWriteFileSync;

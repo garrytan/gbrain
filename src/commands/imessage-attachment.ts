@@ -4,7 +4,7 @@
  */
 import type { BrainEngine } from '../core/engine.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
-import { resolveApiToken } from '../core/connectors/credentials.ts';
+import { connectorSignInWorked, resolveApiToken, takeOverSignIn } from '../core/connectors/credentials.ts';
 import { parseHelperHost, parseHelperPort, parseSocksProxy } from '../core/apple-contacts/source-config.ts';
 import { ATTACHMENT_NOTICE, ATTACHMENT_TRUST, attachmentHelper, type AttachmentHelperOpts, type AttachmentProblem, type RemoteHelper } from '../core/apple/attachment-client.ts';
 import { IMESSAGE_HELPER_PORT_KEY } from '../core/imessage/types.ts';
@@ -84,8 +84,10 @@ export async function runImessageAttachment(engine: BrainEngine, args: string[],
   const helper = () => attachmentHelper({ port: Number.isSafeInteger(port) && port >= 1024 && port <= 65535 ? port : null, remote,
     token: resolveApiToken('imessage', flags.get('--token-env'))?.token ?? null, ...seams });
 
+  await takeOverSignIn('imessage');
   if (sub === 'list') {
     const found = await helper().list({ threadId, messageId });
+    if (!('problem' in found)) await connectorSignInWorked('imessage');
     if ('problem' in found) {
       setCliExitVerdict(1);
       console.log(json ? JSON.stringify({ status: 'error', thread_id: threadId, message_id: messageId, attachments: [], error: found.problem }) : explain(found.problem));
@@ -98,7 +100,8 @@ export async function runImessageAttachment(engine: BrainEngine, args: string[],
   if (!attachmentId) throw badRequest('text needs --attachment; gbrain imessage-attachment list shows a message\'s attachment ids.');
   if ((page ?? 1) > 1 && !flags.has('--sha256')) throw badRequest('--page needs --sha256 from the earlier result, so the rest comes from the same file.');
   const result = await helper().text({ threadId, messageId, attachmentId, page, maxPages, sha256: flags.get('--sha256') });
-  if (result.status !== 'ok') setCliExitVerdict(1);
+  if (result.status === 'ok') await connectorSignInWorked('imessage');
+  else setCliExitVerdict(1);
   if (json) { console.log(JSON.stringify(result)); return; }
   if (result.text) console.log(result.text);
   else if (result.status === 'ok') console.log('The attachment was read and has no text.');

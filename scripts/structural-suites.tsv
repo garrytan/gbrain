@@ -114,6 +114,7 @@ test/context-audit-skill.test.ts	#4988 context-audit skill token estimate	2	read
 test/contextual-retrieval-service-pure.test.ts	inline import contextual synopsis containment	1	readFileSync
 test/converters/capture-import-admission.test.ts	Pillar 2 — Managed git-backed brain converted-document admission	1	readFileSync
 test/coordinated-write-census.test.ts	(file-level)	2	readFileSync
+test/creds-onepassword-limit.test.ts	the count	5	readFileSync
 test/creds-set-status.test.ts	gbrain creds CLI subprocess end-to-end	10	readFileSync
 test/custody-guide-script.test.ts	(file-level)	19	readFileSync
 test/custody-kept-safe.test.ts	listing the storage	4	readFileSync

@@ -250,7 +250,7 @@ const SET_HOST_BINDING_PATH_SQL = 'UPDATE persistence_host_bindings SET local_pa
 const SET_BINDING_RELATIVE_PATH_SQL = 'UPDATE persistence_source_bindings SET relative_path=$2 WHERE source_id=$1';
 const COUNT_SOURCE_PAGES_SQL = 'SELECT count(*)::text AS count FROM pages WHERE source_id=$1';
 const DELETE_SOURCE_BINDING_SQL = 'DELETE FROM persistence_source_bindings WHERE source_id=$1 AND source_incarnation=$2::uuid';
-const DELETE_SYNC_CURSORS_SQL = "DELETE FROM op_checkpoints WHERE op='managed-sync' AND completed_keys->0->>'sourceId'=$1";
+const DELETE_SYNC_CURSORS_SQL = "DELETE FROM op_checkpoints WHERE op='managed-sync' AND completed_keys->0->>'sourceId'=$1 OR op='collector-state' AND completed_keys->0->>'source_id'=$1";
 const SET_MANIFEST_SQL = 'UPDATE persistence_worktrees SET manifest=$2::text::jsonb WHERE id=$1::uuid';
 const MERGE_STAMP_SQL = `UPDATE persistence_worktrees SET manifest=COALESCE(manifest,'{}'::jsonb)||jsonb_build_object('canonical_stamp',$2::text) WHERE id=$1::uuid`;
 const OTHER_HOST_BINDINGS_SQL = `SELECT b.source_id,b.relative_path,h.local_path

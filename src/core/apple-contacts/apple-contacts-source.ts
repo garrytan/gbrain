@@ -50,6 +50,7 @@ import { carryContextFacts } from '../persistence/context-facts.ts';
 import { applyContactPage, hiddenPageKept, ownerOfLeftPage, recordContactMove } from '../contact-page-apply.ts';
 import { listEntityIdentities } from '../entity-identity.ts';
 import { parsePhoneCountryCode, PHONE_COUNTRY_CODE_CONFIG_KEY } from '../phone-key.ts';
+import { takenOverFileWorked } from '../connectors/credentials.ts';
 import { appleContactsError, appleContactsHelper, AppleContactsCursorExpiredError, AppleContactsShapeDriftError, readAppleContactsToken, type AppleContactsHelper } from '../apple/contacts-client.ts';
 import { appleBaseSlug, appleContactFingerprint, appleContactRender, appleTombstoneSlugs, renderAppleContactPage } from './render.ts';
 import { APPLE_CONTACTS_LINK_ORIGIN, decidedDifferent, exactPersonMatches, linkContactPage, readIdentityReviews, unlinkContact, writeIdentityReviews, type IdentityReview } from './identity-match.ts';
@@ -279,6 +280,7 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
       if (pages >= MAX_SNAPSHOT_PAGES) throw appleContactsError('apple_contacts_helper_error', `The Apple Contacts snapshot for ${sourceId} ran past ${MAX_SNAPSHOT_PAGES} pages. Nothing was written.`,
         'Report this with gbrain doctor --json; the helper may be returning the same page again.');
       const page = await helper.changes(cursor, signal);
+      await takenOverFileWorked(cfg.tokenFile);
       for (const item of page.items) items.set(item.id, item);
       meta = page.meta;
       cursor = page.meta.nextCursor;
@@ -318,6 +320,7 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
         state.cursor = null;
         return snapshot();
       }
+      await takenOverFileWorked(cfg.tokenFile);
       for (const change of page.items) {
         if (change.op === 'upsert') { await handle(change); continue; }
         // A deletion is recorded, not applied: the run's deletions pass the delete floor together at the end.

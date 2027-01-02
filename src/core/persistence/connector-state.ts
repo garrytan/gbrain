@@ -24,7 +24,8 @@ export type ConnectorAccount =
   | { kind: 'google'; email: string }
   | { kind: 'github'; installationId: number | null; login: string | null }
   | { kind: 'meetings'; provider: string; userId: string; email: string | null }
-  | { kind: 'slack'; teamId: string; enterpriseId: string | null };
+  | { kind: 'slack'; teamId: string; enterpriseId: string | null }
+  | { kind: 'collector'; service: string; id: string };
 
 export interface ConnectorPendingEntry {
   /** The page slug, or `__managed_connector_checkpoint__` for a checkpoint save. */
@@ -208,6 +209,10 @@ export function sameConnectorAccount(a: ConnectorAccount, b: ConnectorAccount): 
       const other = b as typeof a;
       return a.teamId === other.teamId && (a.enterpriseId ?? null) === (other.enterpriseId ?? null);
     }
+    case 'collector': {
+      const other = b as typeof a;
+      return a.service === other.service && a.id === other.id;
+    }
     default: return assertNever(a);
   }
 }
@@ -219,6 +224,7 @@ export function describeConnectorAccount(account: ConnectorAccount): string {
       .filter(Boolean).join(', ') || 'no installation or login';
     case 'meetings': return `${account.provider} user ${account.userId}${account.email ? ` (${account.email})` : ''}`;
     case 'slack': return `Slack workspace ${account.teamId}${account.enterpriseId ? ` (enterprise ${account.enterpriseId})` : ''}`;
+    case 'collector': return `${account.service} account ${account.id}`;
     default: return assertNever(account);
   }
 }
