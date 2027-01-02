@@ -254,6 +254,9 @@ describe('a checkout catches up without anyone asking', () => {
     expect([c.status(), other.status()]).toEqual(before);
     execFileSync('bash', ['-c', /\((git -C [^)]*restore .*)\)\.$/.exec(runs[0].blocking[0].next)![1]!]);
     expect({ status: pull(c).status, head: c.head(), here: read(c.here, 'a.md'), dirty: c.status() }).toEqual({ status: 'advanced', head: c.tip, here: text({ 2: 'theirs' }), dirty: ' M other.md\n?? renamed.md' });
+    const odd = checkout({ ' led.md': 'old\n', ':(literal)x.md': 'old\n' }, there => { put(there, ' led.md', 'new\n'); put(there, ':(literal)x.md', 'new\n'); });
+    for (const p of [' led.md', ':(literal)x.md']) rmSync(join(odd.here, p));
+    expect({ files: pull(odd).blocked_files.edited.sort(), head: odd.head() }).toEqual({ files: [' led.md', ':(literal)x.md'], head: odd.before });
     const both = lagged(0); rmSync(join(both.here, 'other.md'));
     expect({ status: pull(both).status, dirty: both.status() }).toEqual({ status: 'advanced', dirty: ' D other.md' });
   }, 90_000);
