@@ -745,11 +745,13 @@ for (const [name, open] of engines) describe(`a managed checkout on ${name}`, ()
 
   test('sources refresh still refuses a page edited here', () => withRefreshFixture(engine, async f => {
     f.push('alpha/one.md', page('Alpha one', 'The upstream side.'));
-    for (const mine of [page('Alpha one', 'My own wording.'), page('Alpha one', 'The upstream side.')]) {
-      writeFileSync(join(f.root, 'alpha/one.md'), mine);
-      const refused = await refreshWorktree(f.engine, f.alpha).catch(error => error);
-      expect(refused.code).toBe('refresh_dirty');
-      expect(readFileSync(join(f.root, 'alpha/one.md'), 'utf8')).toBe(mine);
-    }
+    const mine = page('Alpha one', 'My own wording.'), same = page('Alpha one', 'The upstream side.');
+    writeFileSync(join(f.root, 'alpha/one.md'), mine);
+    const refused = await refreshWorktree(f.engine, f.alpha).catch(error => error);
+    expect(refused.code).toBe('refresh_dirty');
+    expect(readFileSync(join(f.root, 'alpha/one.md'), 'utf8')).toBe(mine);
+    writeFileSync(join(f.root, 'alpha/one.md'), same); // already the incoming text: nothing to lose, so the refresh goes on
+    expect((await refreshWorktree(f.engine, f.alpha)).status).toBe('completed');
+    expect(readFileSync(join(f.root, 'alpha/one.md'), 'utf8')).toBe(same);
   }), 120_000);
 });

@@ -1010,6 +1010,7 @@ other check, skill checks included, never pages:
 | writes failing | `persistence_terminal_failures` | warn |
 | writes wedged | `persistence_write_stall` | warn |
 | more than one gbrain build running | `runtime_build_skew` | fail |
+| a brain's Git checkout that gbrain doesn't manage, behind its remote for 6 hours with files in the way, or for 12 hours ([next steps](shared-checkout-git.md#checkout_behind)) | `checkout_lagging` | fail |
 | managed sync stopped or not moving past its window | `managed_sync_blocked`, `managed_sync_not_moving` | fail |
 | brain-wide maintenance stalled a week | `global_maintenance_stalled` | fail |
 | double-encoded JSONB rows | `jsonb_integrity` | warn |

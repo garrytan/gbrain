@@ -124,6 +124,51 @@ test('managed: a day page that an agent saved without its header keeps its messa
   }
 }), 120_000);
 
+test('managed: what people delete leaves a page that an agent saved without its header, and what somebody takes off a page while a sync waits for Slack stays off', async () => withEnv(env, async () => {
+  await Promise.all(engines.map(engine => registerLocalWriter(engine, 'stdio')));
+  for (const engine of engines) for (const record of ['database', 'git']) for (const when of ['before', 'meanwhile']) {
+    const config = { kind: 'slack', s_channels: 'CGENERAL01', s_record: record, federated: false };
+    const bound = record === 'git' ? await boundSource(engine, config) : null, id = bound?.id ?? `slack-managed-${when}`;
+    if (!bound) await managedSource(engine, id, config);
+    const cfg = parseSlackSourceConfig({ ...config, ...(bound ? { s_dir: bound.dir } : {}) }, bound?.dir ?? '');
+    const fake = workspace(), day = Math.floor(NOW / DAY) * DAY - 2 * DAY, channel = fake.channels[0]!;
+    const say = (when: number, text: string, more: object = {}) => ({ ts: slackTs(when), user: 'UALICE0001', text, ...more });
+    const thread = say(day - 2 * DAY, 'The thread begins.'), sent = say(day + DAY / 4, 'The door code is 4471.', { subtype: 'thread_broadcast', thread_ts: thread.ts });
+    channel.messages = [{ ...thread, replies: [sent] }, say(day + DAY / 8, 'Good morning.'), sent, say(day + DAY / 2, 'Back at noon.')];
+    const ctx = { engine, config: { engine: engine.kind, embedding_disabled: true }, sourceId: id, remote: true, dryRun: false, logger: { info() {}, warn() {}, error() {} } } as never;
+    const slug = async () => (await livePages(engine, id)).at(-1)!.slug, body = async () => (await engine.getPage(await slug(), { sourceId: id }))!.compiled_truth;
+    const save = async (text: string) => {
+      const { revision } = await operationsByName.get_page!.handler(ctx, { slug: await slug() }) as { revision: string };
+      await operationsByName.put_page!.handler(ctx, { slug: await slug(), content: text, expected_revision: revision, request_id: crypto.randomUUID() });
+      await settleConnectorWrites(engine, id);
+    };
+    const serve = slackFetch(fake);
+    let waiting = false;
+    const sync = async () => {
+      await runSlackSync(engine, id, cfg, options, { api: slackApi({ token: slackTestToken(), userAgent: 'gbrain-test', sleep: async () => {}, minDelayMs: 0, fetchImpl: async (url, init) => {
+        if (waiting && /[?&]oldest=0(?:\.0*)?(?:&|$)/.test(url)) { waiting = false; await save((await body()).replace(/^.*4471.*\n/m, '')); }
+        return serve(url, init);
+      } }) });
+      await settleConnectorWrites(engine, id);
+    };
+    await sync();
+    expect(await body()).toContain('4471');
+    if (when === 'before') {
+      await save(`${await body()}\n\nThe supplier confirmed by phone.`);
+      channel.messages = [thread, ...channel.messages.slice(1).filter(m => m !== sent)];
+    } else {
+      waiting = true;
+      fake.hiddenBefore = (day + DAY / 3) / 1000;
+    }
+    for (const _ of [1, 2]) {
+      await sync();
+      expect(waiting).toBe(false);
+      for (const words of ['Good morning.', 'Back at noon.', ...when === 'before' ? ['The supplier confirmed by phone.'] : []]) expect((await body()).split(words)).toHaveLength(2);
+      expect(await body()).not.toContain('4471');
+    }
+  }
+}), 120_000);
+
 test('managed: a page whose write an earlier run left behind is compared too, before a day that lost messages by age replaces it', async () => withEnv(env, async () => {
   for (const engine of engines) {
     const config = { kind: 'slack', s_channels: 'CGENERAL01', s_record: 'git', federated: false };

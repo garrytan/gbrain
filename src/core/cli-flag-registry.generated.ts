@@ -982,7 +982,6 @@ bootstrap --confirm
 repos --url
 sources --retry-failed
 files --yes
-git --full-tree
 rules --json
 sync --id
 migrate --images
@@ -1036,7 +1035,6 @@ capture --token
 think --stale
 lsd --save
 maintain --link-type
-git --aggressive
 jobs --access-policy
 pages --status
 doctor --bound-brain
@@ -1939,7 +1937,6 @@ repair --model
 code-def --yes
 bootstrap --no-embedding
 doctor --strict-json
-sync --force-remove
 questions --json
 custody --mode
 hook --branch
@@ -2015,6 +2012,7 @@ transcripts --dir
 repair --from
 sources --token
 doctor --days
+git --missing-ok
 repair-jsonb --source
 jobs --saver
 identity --explain
@@ -2128,7 +2126,6 @@ mcp --token
 correct --entity
 skills-loop --json
 doctor --alert
-git --merge-base
 relay --pubkey
 recall --expected-revision
 connect --bearer-token-env-var
@@ -2243,7 +2240,6 @@ init --budget-tokens
 maintain --resume
 sources --abbrev-ref
 hook --harness
-git --no-overwrite-ignore
 relay --require-e2ee
 doctor --import
 doctor --check-only
@@ -2936,10 +2932,8 @@ jobs --show-toplevel
 maintain --unschedule
 profile --asof
 doctor --accept-capabilities
-git --ff-only
 facts --apply
 onboard --only
-doctor --merge-base
 sources --operation
 mounts --alias
 book-mirror --max-usd
@@ -3360,6 +3354,7 @@ git --stdin-paths
 reindex-code --brain
 dream --install
 reindex --workers
+git --remove
 extract-conversation-facts --background
 jobs --no-index
 sources --min-trust
@@ -3704,6 +3699,7 @@ sources --name-only
 bootstrap --pull
 features --retry-held
 profile --event
+doctor --missing-ok
 trust --timings
 maintain --no-embed
 jobs --no-auto-embed
@@ -5130,7 +5126,6 @@ reindex-frontmatter --json
 connect --env
 capture --to
 access --read-shared
-doctor --aggressive
 integrity --path
 config --privacy-url
 household --window
@@ -5967,6 +5962,7 @@ jobs --max-age
 repos --no-federated
 custody --out
 post-upgrade --concurrency
+maintain --short
 sources --full
 repair --key
 init --no-federated
@@ -5984,6 +5980,7 @@ setup --no-hooks
 brainstorm --resume
 relay --repo-handle
 apply-migrations --concurrency
+sync --no-show-signature
 reindex-code --embedding-model
 check-resolvable --fix
 post-upgrade --skills-index-only
@@ -6487,6 +6484,7 @@ upgrade --apply-clean-hunks
 migrate --source-id
 doctor --is-inside-work-tree
 core --priority
+git --prefix
 relay --hermes-attach-cli
 doctor --out
 jobs --filters
@@ -6708,6 +6706,7 @@ embed --http
 migrate --non-interactive
 quarantine --brain
 sources --replace
+git --symbolic-full-name
 apple-contacts --brain
 profile --terms-url
 status --prefer
@@ -7210,7 +7209,6 @@ waiting --top
 profile --max-usd
 mcp --if-version
 jobs --passphrase-stdin
-doctor --write-tree
 maintain --prune-orphans
 repos --full
 skillpack --schema-pack
@@ -7247,7 +7245,6 @@ bootstrap --expect-remote
 serve --advertise
 access --qm
 @library --brain
-git --filters
 doctor --reset-checkpoint
 serve --id
 upgrade --yes
@@ -7435,6 +7432,7 @@ apply-migrations --source
 git --count
 connectors --deadline
 doctor --file
+sync --ignore-submodules
 embeddings --room
 claw-test --message
 facts --only
@@ -8734,6 +8732,7 @@ profile --entities
 setup --no-suggestion
 status --quiet
 git --git-common-dir
+sync --no-filters
 integrity --json
 post-upgrade --source
 edge-proposals --add
