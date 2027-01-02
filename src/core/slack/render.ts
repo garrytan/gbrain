@@ -172,7 +172,9 @@ export function slackDayFingerprint(input: Pick<SlackDayInput, 'channel' | 'mess
       (m.files ?? []).map(fileText), m.bot_profile?.name ?? m.username ?? '',
       ...(forwards.length ? [forwards.map(f => [f.writtenAt, f.user ?? '', f.username ?? '', f.text])] : [])];
   });
-  return createHash('sha256').update(JSON.stringify([RENDER_VERSION, input.channel.name, input.channel.isPrivate, input.privateOnly, rows])).digest('hex').slice(0, 32);
+  // Version 2 once gives the pages from before the header's message ids the thread of a reply that was also sent to the channel.
+  const version = input.messages.some(m => m.subtype === 'thread_broadcast') ? 2 : RENDER_VERSION;
+  return createHash('sha256').update(JSON.stringify([version, input.channel.name, input.channel.isPrivate, input.privateOnly, rows])).digest('hex').slice(0, 32);
 }
 
 function messageLines(m: SlackMessage, users: Readonly<Record<string, SlackUser>>, marker: string): string[] {
@@ -274,7 +276,7 @@ export const slackPlaceOf = (m: SlackPageMessage): SlackPageMessage => ({ ...m, 
  * the next one. A message without its first line has its place and the rest.
  */
 export function slackStandingLines(text: string, made: readonly SlackPageMessage[]): Map<string, string[]> {
-  const now = withoutOwnText(text).split('\n').map(line => line.trim()).filter(Boolean);
+  const now = withoutOwnText(text.replace(/\r\n?/g, '\n')).split('\n').map(line => line.trim()).filter(Boolean);
   const was = made.map(m => m.lines.map(line => line.trim())), there = was.map(lines => lines.map(() => false));
   const having = new Map<string, Set<number>>();
   for (const [at, lines] of was.entries()) for (const line of lines) having.set(line, (having.get(line) ?? new Set()).add(at));
@@ -297,11 +299,23 @@ export function slackStandingLines(text: string, made: readonly SlackPageMessage
   }));
 }
 
+/** Of `kept`, what stands on the page now, `still` (slackStandingLines): without what somebody took off it, and as corrected. */
+export function slackStillThere(kept: readonly SlackPageMessage[], still: ReadonlyMap<string, string[]>): SlackPageMessage[] {
+  const answered = new Set(kept.filter(m => still.has(m.ts)).map(m => m.parent));
+  return kept.flatMap(m => {
+    const lines = still.get(m.ts);
+    // An answer is found and aged by the message above it, so that one keeps its place.
+    if (!lines || isSlackPlace(m, lines)) return answered.has(m.ts) ? [slackPlaceOf(m)] : [];
+    return [{ ...m, lines, mark: m.mark ?? markOf(m) }];
+  });
+}
+
 /**
  * The messages on a stored day page, without what others wrote on it. The page's header says which they are, and each has the
  * lines of its minute with its mark, or the next ones left there when somebody changed its text. On a page from before that,
- * what looks like a message is one, and has the id of the one in `shown` that says the same; without one, or when there are
- * fewer of those, it is taken for the first of its minute, which keeps it when in doubt.
+ * what looks like a message is one, and has the id of the one in `shown` that says the same. One that was edited, or whose
+ * author has a new name, has that of the one of its kind left in its minute, when both have as many of those. Any other is
+ * taken for the first of its minute, which keeps it when in doubt.
  */
 export function slackStoredMessages(page: { text: string; ids: unknown }, dayStart: number, shown: readonly SlackPageMessage[]): SlackPageMessage[] {
   const blocks = messageBlocks(page.text);
@@ -327,8 +341,18 @@ export function slackStoredMessages(page: { text: string; ids: unknown }, daySta
       return there ? [markOf(m) === mark ? m : { ...m, mark }] : [];
     });
   }
-  const taken = new Set(shown.map(m => m.ts)), now = Map.groupBy(shown, m => `${minuteOf(m.ts)} ${textOf(m)}`);
-  const were = Map.groupBy(blocks, b => `${b.minute} ${textOf(b)}`);
+  const taken = new Set(shown.map(m => m.ts)), ids = new Map<SlackPageBlock, SlackPageMessage>();
+  const markerOf = (b: SlackPageBlock) => [BROADCAST, REPLY].find(mark => b.words.startsWith(mark)) ?? '';
+  const pair = (ofBlock: (b: SlackPageBlock) => string, ofShown: (m: SlackPageMessage) => string, isEnough: (were: number, are: number) => boolean) => {
+    const found = new Set(ids.values());
+    const now = Map.groupBy(shown.filter(m => !found.has(m)), m => `${minuteOf(m.ts)} ${ofShown(m)}`);
+    for (const [key, were] of Map.groupBy(blocks.filter(b => !ids.has(b)), b => `${b.minute} ${ofBlock(b)}`)) {
+      const are = now.get(key) ?? [];
+      if (isEnough(were.length, are.length)) were.forEach((b, i) => ids.set(b, are[i]!));
+    }
+  };
+  pair(textOf, textOf, (were, are) => are >= were);
+  pair(markerOf, m => m.thread ? BROADCAST : m.isReply ? REPLY : '', (were, are) => are === were);
   const firstOf = (minute: number): string => {
     for (let at = minute * 1000; ; at++) {
       const ts = (at / 1e6).toFixed(6);
@@ -337,9 +361,7 @@ export function slackStoredMessages(page: { text: string; ids: unknown }, daySta
   };
   // Slack puts nothing on a day that is older than it.
   return blocks.filter(b => b.minute >= Math.floor(dayStart / 60_000) * 60_000).map(b => {
-    const key = `${b.minute} ${textOf(b)}`, same = now.get(key) ?? [];
-    const is = same.length >= were.get(key)!.length ? same[were.get(key)!.indexOf(b)] : undefined;
-    const marker = [BROADCAST, REPLY].find(mark => b.words.startsWith(mark)) ?? '';
+    const is = ids.get(b), marker = markerOf(b);
     return below({ ts: is?.ts ?? firstOf(b.minute), lines: b.lines, isReply: marker === REPLY, thread: marker === BROADCAST ? is?.thread ?? '0' : null,
       isPlace: b.lines.length === 1 && b.words.slice(marker.length).trim() === DELETED });
   });

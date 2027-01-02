@@ -139,7 +139,7 @@ export interface ConnectorClientOpts {
    * 401 → this refreshes the credential (re-mint accessToken from cookie / oauth grant) → retry once. It is handed
    * this client so the refresh request gets the same origin guard, redirect refusal, pacing and request budget.
    */
-  refresh?: (client: ConnectorClient) => Promise<boolean>;
+  refresh?: (client: ConnectorClient, signal?: AbortSignal) => Promise<boolean>;
   /** Requests this client may make; capped at MAX_CONNECTOR_REQUESTS_PER_RUN. */
   maxRequests?: number;
   /** Epoch ms after which no request (or retry wait) starts. */
@@ -191,7 +191,7 @@ export class ConnectorClient {
   private readonly baseUrl: string;
   private readonly origin: string;
   private readonly headers: () => Promise<Record<string, string>>;
-  private readonly refresh?: (client: ConnectorClient) => Promise<boolean>;
+  private readonly refresh?: (client: ConnectorClient, signal?: AbortSignal) => Promise<boolean>;
   private readonly maxRequests: number;
   private readonly deadlineAt?: number;
   private requests = 0;
@@ -353,7 +353,7 @@ export class ConnectorClient {
         if (this.refresh && !refreshed && res.status !== 403 && opts.refresh !== false) {
           this.log(`[connector] ${c.detail}; refreshing credential and retrying once`);
           refreshed = true;
-          const ok = await this.refresh(this);
+          const ok = await this.refresh(this, opts.signal);
           if (ok) continue;
         }
         throw new ConnectorAuthError(`${c.detail} (${pathOrUrl})`);

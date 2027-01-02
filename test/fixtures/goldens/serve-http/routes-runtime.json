@@ -1136,6 +1136,55 @@
         {
           "handlers": [
             "requireAdmin#4",
+            "rateLimit",
+            "<anonymous>"
+          ],
+          "method": "get",
+          "path": "/admin/api/v1/conversations"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#7",
+            "guardMutation#8",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/conversations/:provider/run"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#7",
+            "guardMutation#8",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/conversations/:provider/stop"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#7",
+            "guardMutation#8",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/conversations/:provider/decide"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#7",
+            "guardMutation#8",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/conversations/:provider/daily"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
             "rateLimit#7",
             "guardMutation#8",
             "<anonymous>"
@@ -2818,6 +2867,55 @@
           ],
           "method": "get",
           "path": "/pay/:id/shop-says"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit",
+            "<anonymous>"
+          ],
+          "method": "get",
+          "path": "/admin/api/v1/conversations"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#7",
+            "guardMutation#8",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/conversations/:provider/run"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#7",
+            "guardMutation#8",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/conversations/:provider/stop"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#7",
+            "guardMutation#8",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/conversations/:provider/decide"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#7",
+            "guardMutation#8",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/conversations/:provider/daily"
         },
         {
           "handlers": [
