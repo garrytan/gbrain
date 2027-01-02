@@ -475,6 +475,7 @@ async function runValidate(rest: string[], io: FrontmatterIo): Promise<void> {
 
     for (const { resolved, files } of roots) {
       const brainRoot = findBrainRoot(resolved);
+      // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- brainRoot is found above the path the local operator named on the command line; existence check only
       const inGit = existsSync(join(brainRoot, '.git'));
       for (const file of files) {
         const bytes = readFileSync(file);
