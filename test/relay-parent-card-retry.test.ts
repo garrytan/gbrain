@@ -1,6 +1,7 @@
 /**
  * #13791: a parent card whose hand-off to the parent's program failed is
- * handed over again until it is taken, cancelled or expired. A slow program
+ * handed over again until it is taken, cancelled or expired; a safety alert
+ * never expires while it waits (#14040). A slow program
  * gets the card once, a hung one never holds up a safety alert, and an alert
  * that never arrived shows in `gbrain doctor`.
  */
@@ -76,7 +77,7 @@ function send(intent: RelayAnyIntentName, payload: Record<string, unknown>, opts
 
 const alert = (opts?: { at?: number; ttl?: number }) =>
   send('bobochang.crisis.alert.v1', { flag_code: 'emergency_help', occurred_at: new Date(t0).toISOString() }, opts);
-const chore = (opts?: { at?: number }) =>
+const chore = (opts?: { at?: number; ttl?: number }) =>
   send('bobochang.chore.checkin.v1', { rule_id: 'tidy-room', local_date: '2026-12-22', evidence_kind: 'self_report' }, opts);
 const video = (risk: 'low' | 'medium') =>
   send('bobochang.youtube.video_permission.v1', {
@@ -167,7 +168,7 @@ describe('a missed hand-off is tried again', () => {
 
   test('cancelling or expiry ends the retries', async () => {
     const cancelled = alert();
-    const expiring = alert({ ttl: 30 });
+    const expiring = chore({ ttl: 30 });
     const listener = listen(program('exit 1'));
     await listener.register();
     await listener.runOnce(t0);
@@ -280,7 +281,7 @@ describe('gbrain doctor relay_parent_cards', () => {
     expect((await buildRelayParentCardsCheck(dbPath, t0 + RETRY_AFTER))?.status).toBe('ok');
   });
 
-  test('an alert that keeps failing is a failure while it waits and after it expired; other cards warn', async () => {
+  test('an alert that keeps failing is a failure for as long as it waits; other cards warn', async () => {
     chore();
     const listener = listen(program('exit 1'));
     await listener.register();
@@ -298,14 +299,14 @@ describe('gbrain doctor relay_parent_cards', () => {
     store.expireStaleMessages(t0 + 61 * MINUTE);
     expect(await buildRelayParentCardsCheck(dbPath, t0 + 61 * MINUTE)).toMatchObject({
       status: 'fail',
-      details: { alerts_waiting: 0, alerts_lost: 1 },
+      details: { alerts_waiting: 1, alerts_lost: 0 },
     });
   });
 
   test('reads the store after every relay process has closed it', async () => {
     alert({ ttl: 60 });
     store.close();
-    expect(await buildRelayParentCardsCheck(dbPath, t0 + 2 * MINUTE)).toMatchObject({ status: 'fail', details: { alerts_lost: 1 } });
+    expect(await buildRelayParentCardsCheck(dbPath, t0 + 6 * MINUTE)).toMatchObject({ status: 'fail', details: { alerts_waiting: 1 } });
     store = openSqliteRelayStore(dbPath);
   });
 });
