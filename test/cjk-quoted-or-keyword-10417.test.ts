@@ -14,7 +14,7 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { installFixtureChunks } from './helpers/page-projection.ts';
 import { prepareMarkdownChunks } from '../src/core/markdown-chunks.ts';
 import { buildKeywordCountStatement, buildKeywordPagesStatement } from '../src/core/search/keyword-statement.ts';
-import { cjkMatchGroups } from '../src/core/cjk.ts';
+import { cjkMatchAlternatives, cjkMatchGroups } from '../src/core/cjk.ts';
 import { buildCJKKeywordSql } from '../src/core/search/cjk-keyword-sql.ts';
 
 let engine: PGLiteEngine;
@@ -63,6 +63,33 @@ describe('#10417 CJK quoted phrases and OR', () => {
     expect(await chunks('"회귀 원인을"')).toEqual(['notes/regression']);
     expect(await count('"회귀 원인을"')).toBe(1);
     expect(await pages('회귀 원인을')).toEqual(['notes/regression', 'notes/split']);
+  });
+
+  test('typographic quotes group a phrase without rewriting the text inside it', async () => {
+    expect(cjkMatchGroups('“東京 OR 京都”')).toEqual([['東京 OR 京都']]);
+    expect(cjkMatchGroups('＂Ａ社：東京 ２０％＂')).toEqual([['Ａ社：東京 ２０％']]);
+    expect(cjkMatchGroups('"他说“开会”"')).toEqual([['他说“开会”']]);
+    expect(cjkMatchGroups('“他说"开会"”')).toEqual([['他说"开会"']]);
+    expect(cjkMatchGroups('＂他说“开会”＂')).toEqual([['他说“开会”']]);
+    expect(cjkMatchGroups('“東京 で会議')).toEqual([['東京 で会議']]);
+    for (const q of ['“회귀 원인을”', '＂회귀 원인을＂']) {
+      expect(await pages(q)).toEqual(['notes/regression']);
+    }
+  });
+
+  test('mixed quotes delimit a phrase even without spaces between CJK words', () => {
+    for (const open of '"“”＂') for (const close of '"“”＂') {
+      expect(cjkMatchAlternatives(`纪要${open}明年 OR 后年${close}预算`)).toEqual([
+        { terms: ['纪要', '明年 OR 后年', '预算'], phrases: ['明年 OR 后年'] },
+      ]);
+    }
+  });
+
+  test('a mixed closing quote does not swallow the next OR alternative', () => {
+    const phrases = (word: string) => [...'"“”＂'].flatMap(a => [...'"“”＂'].map(b => a + word + b));
+    for (const left of phrases('東京')) for (const right of phrases('京都')) {
+      expect(cjkMatchGroups(`${left} OR ${right}`)).toEqual([['東京'], ['京都']]);
+    }
   });
 
   test('OR binds looser than AND and is case-insensitive, as in websearch_to_tsquery', async () => {
