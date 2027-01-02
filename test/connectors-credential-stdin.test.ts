@@ -33,7 +33,8 @@ async function runCli(args: string[], stdin: 'silent' | 'partial' | 'devnull') {
     stderr: 'pipe',
   });
   if (stdin === 'partial') { (proc.stdin as { write: (s: string) => void; flush?: () => void }).write('sk-partial'); (proc.stdin as { flush?: () => void }).flush?.(); }
-  const killer = setTimeout(() => { try { proc.kill('SIGKILL'); } catch { /* gone */ } }, 25_000);
+  // Only a run with an open pipe can wait forever. `init` reads no stdin and builds a whole schema, so the hook's own timeout bounds it.
+  const killer = stdin === 'devnull' ? undefined : setTimeout(() => { try { proc.kill('SIGKILL'); } catch { /* gone */ } }, 25_000);
   try {
     const [stdout, stderr, exitCode] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
     return { exitCode, stdout, stderr };
