@@ -41,6 +41,18 @@ pages. `bun scripts/move-whatsapp.ts --compare <folder of .jsonl files>` counts 
 your own agents read it until you share the source. `gbrain sources` lists, renames, shares and archives it like any other.
 While it is archived, new messages wait on disk.
 
+**An agent that connects with a key** finds the chats only if its key belongs to the brain's owner. Otherwise its search
+comes back empty, although the messages are saved. Do this once, and only for an agent of your own, because it then reads
+everything you may read:
+
+```bash
+gbrain access member add me
+gbrain access owner set me
+gbrain auth rescope --token my-agent --member me
+```
+
+`gbrain access owner` says whether the brain has an owner already; then only the last command is needed, with that name.
+
 **Two numbers:** link the second one under a name, such as `whatsapp:work`. It gets a link, a source (`whatsapp-work`) and a
 state of its own. A new phone number is linked the same way; the pages of the old one stay.
 
