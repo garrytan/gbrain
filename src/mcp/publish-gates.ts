@@ -1,9 +1,10 @@
-import { switchWord } from '../core/config-switches.ts';
+import { onOffWord, switchWord } from '../core/config-switches.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import type { GBrainConfig } from '../core/config.ts';
 import type { AuthInfo } from '../core/ops/contract.ts';
 import { OPERATION_MANIFEST } from '../core/operation-manifest.generated.ts';
 import { wakeshiftPublished } from '../core/wakeshift/config.ts';
+import { xPublished } from '../core/x/key.ts';
 import {
   EPISODE_QUERY_OP_NAME,
   EPISODES_PUBLISH_GATE_KEY,
@@ -22,8 +23,11 @@ export {
   type PublishGateKey,
 };
 
+/** Decided by what is set up on the host, never turned on by a config row. */
+const HOST_GATES: ReadonlyMap<PublishGateKey, () => boolean> = new Map([['mcp.publish_wakeshift', wakeshiftPublished], ['mcp.publish_x', xPublished]]);
+
 export const PUBLISH_GATE_KEYS: ReadonlySet<PublishGateKey> = new Set(
-  OPERATION_MANIFEST.flatMap(op => (op.publishGateKey && op.publishGateKey !== 'mcp.publish_wakeshift' ? [op.publishGateKey] : [])),
+  OPERATION_MANIFEST.flatMap(op => (op.publishGateKey && !HOST_GATES.has(op.publishGateKey) ? [op.publishGateKey] : [])),
 );
 
 const STDIO_DEFAULT_ON: ReadonlySet<PublishGateKey> = new Set<PublishGateKey>(['mcp.publish_advisor']);
@@ -34,7 +38,12 @@ export async function readPublishGate(
   key: PublishGateKey,
   transport?: string,
 ): Promise<boolean> {
-  if (key === 'mcp.publish_wakeshift') return wakeshiftPublished();
+  const host = HOST_GATES.get(key);
+  if (host) {
+    if (!host() || key !== 'mcp.publish_x') return host();
+    // Each search costs the owner money, so a row that can't be read counts as his "off".
+    try { return onOffWord(await engine.getConfig('mcp.publish_x')) !== false; } catch { return false; } // silent-read-ok: off is the closed answer
+  }
   let dbVal: string | null = null;
   let readFailed = false;
   try {

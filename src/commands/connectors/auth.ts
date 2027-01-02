@@ -162,7 +162,7 @@ export async function runConnectorAuth(engine: BrainEngine, args: string[]): Pro
     return;
   }
   if (!isConnectorProviderName(provider)) {
-    console.error(`Usage: gbrain connectors auth <chatgpt|claude> [--account NAME] [--cookie -|--token V] [--try-oauth] [--force], or gbrain connectors auth <fireflies|slack> [--account NAME] --token -`);
+    console.error(`Usage: gbrain connectors auth <chatgpt|claude> [--account NAME] [--cookie -|--token V] [--try-oauth] [--force], or gbrain connectors auth <fireflies|slack|x> [--account NAME] --token -`);
     setCliExitVerdict(1);
     return;
   }
@@ -275,7 +275,7 @@ export async function runConnectorLogout(argv: string[]): Promise<void> {
   const { rest: args, account } = takeAccountFlag(argv);
   const provider = args.find((a) => !a.startsWith('-')) ?? '';
   if (!isConnectorProviderName(provider) && !isTokenProviderName(provider)) {
-    console.error('Usage: gbrain connectors logout <chatgpt|claude|fireflies|slack> [--account NAME]');
+    console.error('Usage: gbrain connectors logout <chatgpt|claude|fireflies|slack|x> [--account NAME]');
     setCliExitVerdict(1);
     return;
   }

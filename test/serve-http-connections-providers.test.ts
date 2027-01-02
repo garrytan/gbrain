@@ -93,7 +93,7 @@ describe('GET /admin/api/v1/connections providers', () => {
       expect(rows.google).toMatchObject({ input: 'oauth2', can_test: true });
       expect(rows.imessage).toMatchObject({ can_test: false });
       expect(Object.keys((await list('?provider=voyage')).rows)).toEqual(['voyage']);
-      expect(Object.keys((await list('?store=connector')).rows).sort()).toEqual(['chatgpt', 'claude', 'fireflies', 'imessage', 'slack']);
+      expect(Object.keys((await list('?store=connector')).rows).sort()).toEqual(['chatgpt', 'claude', 'fireflies', 'imessage', 'slack', 'x']);
     });
   });
 

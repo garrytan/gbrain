@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 376481,
-    "stdoutSha256": "a57d4202dc0829ca3fed0fed0b3326e9fc0e2f5f5cffd71976ccb4dfa7d312af",
+    "stdoutBytes": 377945,
+    "stdoutSha256": "2026186bea11f5ce368160f8a4247d80e3e8f6de88cb294fef4b96a6dcecd99f",
     "toolNames": [
       "remember",
       "entity",
@@ -92,6 +92,7 @@
       "log_ingest",
       "get_ingest_log",
       "get_usage",
+      "x_search",
       "file_list",
       "file_upload",
       "file_url",
@@ -4764,6 +4765,50 @@
           "type": "object"
         },
         "scope": "admin"
+      },
+      {
+        "description": "Search public posts on X (Twitter) live, newest first. Use it for what people say there now; posts already collected are found with query. Each call costs the brain's owner money at X (about $0.005 a post and $0.01 an author), and saves nothing. The answer says what was spent this month.",
+        "idempotent": true,
+        "local_only": false,
+        "mutating": false,
+        "name": "x_search",
+        "parameters": {
+          "cursor": "string?",
+          "limit": "number?",
+          "query": "string",
+          "since": "string?",
+          "until": "string?"
+        },
+        "required_scopes": [],
+        "schema": {
+          "properties": {
+            "cursor": {
+              "description": "next_cursor of the last answer, with the same query.",
+              "type": "string"
+            },
+            "limit": {
+              "description": "Most posts, 10 to 100 (default 20).",
+              "type": "number"
+            },
+            "query": {
+              "description": "Words, or X operators: from:alice_example, to:, \"exact words\", -is:retweet, lang:en, OR.",
+              "type": "string"
+            },
+            "since": {
+              "description": "From this day or time (UTC). Older than 7 days needs archive access at X.",
+              "type": "string"
+            },
+            "until": {
+              "description": "Up to this day, or before this time (UTC).",
+              "type": "string"
+            }
+          },
+          "required": [
+            "query"
+          ],
+          "type": "object"
+        },
+        "scope": "write"
       },
       {
         "description": "List files stored in the brain's file storage, optionally for one page. Use when finding attachments before file_url. Needs admin scope and the local stdio server.",

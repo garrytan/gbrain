@@ -1137,7 +1137,8 @@
     "writer_transfer_conflict",
     "writer_transfer_required",
     "writer_upgrade_required",
-    "wrong_account_consented"
+    "wrong_account_consented",
+    "x_limit_reached"
   ],
   "normalizer": "error-codes-v1"
 }

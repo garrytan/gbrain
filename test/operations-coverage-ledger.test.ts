@@ -237,6 +237,7 @@ const LEDGER: Record<string, string> = {
   watch_write_request: 'test/wakeshift-pr2.serial.test.ts',
   watch_cron: 'test/wakeshift-pr2.serial.test.ts',
   accept_wakeshift_terms: 'test/wakeshift-pr2.serial.test.ts',
+  x_search: 'test/x-search.test.ts',
   pause_job: 'test/jobs-lifecycle-ops.test.ts',
   resume_job: 'test/jobs-lifecycle-ops.test.ts',
   replay_job: 'test/jobs-lifecycle-ops.test.ts',

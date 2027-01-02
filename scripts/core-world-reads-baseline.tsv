@@ -1362,6 +1362,7 @@ src/core/workspace-push.ts	spawn_import	1	W7: process-wide effects move to src/c
 src/core/write-through.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/write-through.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/wsl-paths.ts	fs_import	1	W7: filesystem boundary moves to the local app
+src/core/x/usage.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/zombie-reap.ts	process_global	1	W7: process-wide effects move to src/cli
 src/core/setup/skill-resolver-config.ts	fs_import	1	GBRA-377 PR B skill-resolver lane: setup writes and reads harness settings files, GBRAIN_HOME/config.json and the skill index directly (no brain or engine is opened); stays
 src/core/setup/skill-resolver-hook.ts	fs_import	1	GBRA-377 PR B skill-resolver lane: setup writes and reads harness settings files, GBRAIN_HOME/config.json and the skill index directly (no brain or engine is opened); stays

@@ -214,7 +214,10 @@ function docsRecipe(marker: string, role: string): string {
   afterAll(async () => {
     if (!engine) return;
     for (const role of [SCOPED, BYPASS]) {
-      await engine.executeRaw(`DROP OWNED BY ${role}`).catch(() => undefined);
+      // Autovacuum may be analyzing the same tables, and Postgres then ends one of the two as a deadlock (40P01).
+      for (let left = 5; ; left--) {
+        try { await engine.executeRaw(`DROP OWNED BY ${role}`); break; } catch (error) { if ((error as { code?: string }).code !== '40P01' || !left) throw error; }
+      }
       await engine.executeRaw(`DROP ROLE IF EXISTS ${role}`);
     }
   });

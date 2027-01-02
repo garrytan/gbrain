@@ -50,6 +50,8 @@ const REFUSED_OPS = [
   'reveal_secret',
   // paying with the owner's saved card is asked for by the owner's agents, never by an enforced member
   'request_purchase', 'purchase_status',
+  // searching X spends the owner's money
+  'x_search',
   // hidden operations: no CLI path reaches them (their CLI names are CLI-only commands or gbrain call)
   'advisor', 'code_blast', 'code_callees', 'code_callers', 'code_def', 'code_flow', 'code_refs', 'find_anomalies',
   'find_experts', 'find_orphans', 'get_recent_salience', 'sources_list', 'sources_resolve_path', 'sources_status', 'think',

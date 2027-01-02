@@ -62,6 +62,7 @@ import { isConfigTruthy } from '../config.ts';
 import { matchingCloseBracket } from '../llm-json.ts';
 import { TAKE_KIND_VALUES } from '../takes-fence.ts';
 import { publicBody } from '../mentions/aliases.ts';
+import { withoutXNumbers } from '../x/numbers.ts';
 import { readTypedPage } from '../transcripts/pasted-turns.ts';
 import { attributionChecksEnabled } from './attribution-checks.ts';
 import { downgradeAssistantOnlyHolders } from './propose-takes-attribution.ts';
@@ -398,7 +399,7 @@ export function proposalKey(pageBody: string): string {
       text = trimmedBefore + trimmedAfter;
     }
   }
-  const clean = publicBody(text).trim();
+  const clean = withoutXNumbers(publicBody(text)).trim();
   const codeAt = unclosedCodeFenceStart(clean);
   if (codeAt > 0) {
     return contentHash(`${clean.slice(0, codeAt).replace(/\n+$/, '')}\n\n${clean.slice(codeAt)}`);

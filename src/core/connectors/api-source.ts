@@ -349,6 +349,17 @@ async function stagePrivateRemoval(
   batch.removals.push({ relPath, filePath, expectedFileSha: disk.sha, commitMessage });
 }
 
+/**
+ * Whether the page says what was read from it before, to the same readers. Without what the brain and its owner added,
+ * which the save keeps: a page stays private when it was.
+ */
+export function isReadAlready(stored: Page, markdown: string, relPath: string): boolean {
+  // A table above a code block nobody closed leaves its heading and empty lines.
+  const textOf = (body: string) => withoutOwnText(stripManagedFencesForExtraction(body.replace(/\r\n?/g, '\n'))).split('\n').filter(line => line.trim() && !/^## (?:Facts|Takes)\s*$/.test(line)).join('\n');
+  const shown = parseMarkdown(markdown, relPath);
+  return textOf(stored.compiled_truth) === textOf(shown.compiled_truth) && (isPrivacyDerivationPrivate(stored) || !isPrivacyDerivationPrivate(shown));
+}
+
 /** Publishes one page in the source's record mode; counts it and retires the facts of a changed page. */
 export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: ConnectorPage): Promise<'added' | 'modified' | 'unchanged'> {
   const { engine, sourceId, managed, summary } = ctx;
@@ -359,13 +370,6 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   let created: boolean;
   let retire: OwedRetirement | undefined;
   let keepsFacts = false;
-  /** Without what the brain and its owner added, which the save keeps: a page stays private when it was. */
-  const isReadAlready = (stored: Page) => {
-    // A table above a code block nobody closed leaves its heading and empty lines.
-    const textOf = (body: string) => withoutOwnText(stripManagedFencesForExtraction(body.replace(/\r\n?/g, '\n'))).split('\n').filter(line => line.trim() && !/^## (?:Facts|Takes)\s*$/.test(line)).join('\n');
-    const shown = parseMarkdown(page.markdown, relPath);
-    return textOf(stored.compiled_truth) === textOf(shown.compiled_truth) && (isPrivacyDerivationPrivate(stored) || !isPrivacyDerivationPrivate(shown));
-  };
   const purged = managed ? null : await purgedPageOfItem(engine, sourceId, markdown, slug);
   if (purged) {
     process.stderr.write(`[${ctx.tag}] ${purgedItemSkipped(sourceId, slug, purged, ctx.tag, false)}\n`);
@@ -376,7 +380,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
     const before = page.factsFollowText ? await managed.page(slug) : null;
     const result = await managed.importMarkdown(relPath, markdown);
     status = result.status; created = result.created;
-    keepsFacts = !!before && isReadAlready(before);
+    keepsFacts = !!before && isReadAlready(before, page.markdown, relPath);
     summary.chunksCreated += result.chunks;
   } else if (ctx.stagedGit) {
     const existing = await storedConnectorPage(engine, sourceId, slug, `${ctx.tag} staged connector publish`);
@@ -477,7 +481,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
     if (ctx.tag !== 'published-works') ({ markdown, content_author } = await renderWithOwnText(engine, ctx.tag as ConnectorKind, sourceId, slug, relPath, existing, markdown, leftFor));
     const isPrivate = isPrivacyDerivationPrivate(parseMarkdown(markdown, relPath));
     // What a stopped run still owes the page is settled with this save: later it would withdraw the facts of a text that isn't read again.
-    keepsFacts = !!page.factsFollowText && !!existing && isReadAlready(existing) && !(ctx.owed && await isPageOwedFactsSql(engine, existing.id));
+    keepsFacts = !!page.factsFollowText && !!existing && isReadAlready(existing, page.markdown, relPath) && !(ctx.owed && await isPageOwedFactsSql(engine, existing.id));
     if (ctx.record === 'git') {
       const root = await gitCheckoutOf(ctx.dir);
       if (!root || !ctx.dir) throw connectorBindingMissing(ctx.label, sourceId);

@@ -11,6 +11,7 @@ export type Collectors = Readonly<Record<string, ListedCollector>>;
 
 export const COLLECTORS: Collectors = {
   slack: { everyMinutes: 15, load: async () => (await import('../slack/collector.ts')).slackCollector },
+  x: { everyMinutes: 30, load: async () => (await import('../x/index.ts')).xCollector },
   // The server receives and saves them; this saves what it left when it doesn't run.
   whatsapp: { everyMinutes: 30, load: async () => (await import('../messages/source.ts')).messageCollector('whatsapp') },
 };

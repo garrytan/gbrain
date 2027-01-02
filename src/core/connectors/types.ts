@@ -27,9 +27,9 @@ import type { ConnectorClient } from './client.ts';
 /** Providers with a live connector in v1. Perplexity stays manual-only (no adapter). */
 export type ConnectorProviderName = 'chatgpt' | 'claude';
 
-/** API-token providers that back a source kind (`meetings`, `slack`), captured with `gbrain connectors auth <p> --token -`. */
-export type TokenProviderName = 'fireflies' | 'slack';
-export const TOKEN_PROVIDER_NAMES: readonly TokenProviderName[] = ['fireflies', 'slack'];
+/** API-token providers that back a source kind (`meetings`, `slack`, `x`), captured with `gbrain connectors auth <p> --token -`. */
+export type TokenProviderName = 'fireflies' | 'slack' | 'x';
+export const TOKEN_PROVIDER_NAMES: readonly TokenProviderName[] = ['fireflies', 'slack', 'x'];
 export function isTokenProviderName(name: string): name is TokenProviderName { return (TOKEN_PROVIDER_NAMES as readonly string[]).includes(name); }
 
 /** A token that a local helper app issues (the GBrain Helper's loopback token for `imessage`): saved by setup, never through `connectors auth`. */

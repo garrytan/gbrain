@@ -41,6 +41,7 @@ const REVIEWED: Record<string, { count: number; why: string }> = {
   'src/commands/migrate-takes.ts': { count: 1, why: 'engine migration retry: a page the earlier run copied into the trash of the target and the source has purged since' },
   'src/core/persistence/source-lifecycle.ts': { count: 1, why: 'managed remove/purge retire batches (#7702/#8905): the whole source is being removed under its topology locks, and the final transaction deletes its row and bindings, ending the incarnation every deletion marker (op_checkpoints, keyed on source, incarnation and origin, with no cascade) is scoped to; the single-transaction cascade these batches split wrote no markers either, and a page an interrupted run left behind is re-imported at worst until the rerun finishes the removal' },
   'src/core/engine-sql/topology-store.ts': { count: 1, why: 'the source-lifecycle topology store removes a whole retiring source under its topology locks, then scrubs captured page images; as with source-lifecycle.ts, this ends the incarnation rather than deleting one origin that must receive an origin-deleted marker' },
+  'src/core/x/collect.ts': { count: 3, why: 'CollectorRun.deletePage of connectors/saving.ts, not the engine: the store deletes through deleteConnectorPage (saving-brain.ts), which hides the page or hands it to the coordinator' },
 };
 
 function scan(pattern: RegExp): Map<string, number[]> {

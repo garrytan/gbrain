@@ -28,7 +28,7 @@ import type { Page } from '../types.ts';
 import { addSource } from '../sources-ops.ts';
 import { slugifyPath } from '../sync.ts';
 import {
-  afterConnectorPublish, afterStoppedConnectorRun, connectorOwedFacts, deleteConnectorPage, publishConnectorPage, recordRateLimit,
+  afterConnectorPublish, afterStoppedConnectorRun, connectorOwedFacts, deleteConnectorPage, isReadAlready, publishConnectorPage, recordRateLimit,
   type ConnectorPublishCtx, type PublishSummary,
 } from './api-source.ts';
 import { ConnectorAccessDeniedError, ConnectorAuthError } from './client.ts';
@@ -174,9 +174,15 @@ export class BrainCollectorStore implements CollectorStore {
   }
 }
 
-export async function readState(engine: BrainEngine, { id, incarnation }: Pick<SourceRow, 'id' | 'incarnation'>): Promise<State> {
+export async function readState(engine: Pick<BrainEngine, 'executeRaw'>, { id, incarnation }: Pick<SourceRow, 'id' | 'incarnation'>): Promise<State> {
   const [row] = await engine.executeRaw<{ completed_keys: State[] }>('SELECT completed_keys FROM op_checkpoints WHERE op=$1 AND fingerprint=$2', [COLLECTOR_STATE_OP, connectorStateKey(id, incarnation)]);
   return row?.completed_keys?.[0] ?? { version: 1, source_id: id, incarnation, aside: [], last_run: null, last_good_at: null };
+}
+
+/** For `gbrain sources status`. */
+export async function collectorStateView(engine: Pick<BrainEngine, 'executeRaw'>, source: Pick<SourceRow, 'id' | 'incarnation'>) {
+  const { last_run, aside } = await readState(engine, source);
+  return { last_run, missing: aside.map(({ item, code, message }) => ({ item, code, message })) };
 }
 
 export const writeState = (tx: Pick<BrainEngine, 'executeRaw'>, state: State) => tx.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES($1,$2,$3::text::jsonb)
@@ -190,9 +196,9 @@ export const collectorPagesWithoutHeader = (engine: BrainEngine, sourceId: strin
 /** The path a page was saved with, whose letters can be larger than its slug's. */
 const pathOf = ({ slug, source_path }: { slug: string; source_path: string | null }) => source_path && slugifyPath(source_path) === slug ? source_path : `${slug}.md`;
 
-/** A page whose item is gone at its service: its title and day. What somebody wrote on it is put back when it is saved. */
+/** A page of which the service has nothing any more: its title and day. What somebody wrote on it is put back when it is saved. */
 const withoutItsItem = (page: Page, service: string): Page => ({ ...page, frontmatter: page.frontmatter.date === undefined ? {} : { date: page.frontmatter.date },
-  compiled_truth: `# ${page.title}\n\nThis was deleted at ${service}. What was added to this page stays.`, timeline: '' });
+  compiled_truth: `# ${page.title}\n\nThis was deleted at ${service}, or is on another page now. What was added to this page stays.`, timeline: '' });
 
 /** One run over one account, whose lock is held. */
 class BrainRun {
@@ -422,6 +428,7 @@ class BrainRun {
       if (managed) {
         const failed = this.aside.get(page.item)?.requestId;
         if (failed) await writeHeldRetryPointer(engine, id, failed);
+        const before = there ? await managed.page(slug) : null;
         const done = await managed.importMarkdown(path, markdown, page.item, there?.headless && (async () => (await this.withoutHeader(page.item)).some(known => known.slug === slug)));
         if (done.purged) { this.forget(page.item); return { status: 'removed_by_owner' }; }
         if (done.status === 'imported') {
@@ -430,12 +437,12 @@ class BrainRun {
           if (done.created) summary.added++;
           else {
             summary.modified++;
-            summary.factsRetired += (await retireFactsFromPage(engine, { sourceId: id, slug, reason: retireReason, managed: true })).retired;
+            if (!before || !isReadAlready(before, markdown, path)) summary.factsRetired += (await retireFactsFromPage(engine, { sourceId: id, slug, reason: retireReason, managed: true })).retired;
           }
         }
         if (done.pending) this.open.set(page.item, { slug, writeId: done.writeId!, part: page.part });
         saved = { status: done.pending ? 'pending' : done.status === 'imported' ? 'saved' : 'unchanged', slug };
-      } else saved = { status: await publishConnectorPage(this.ctx, { relPath: path, markdown, commitMessage: '', privateMessage: '', retireReason }) === 'unchanged' ? 'unchanged' : 'saved', slug };
+      } else saved = { status: await publishConnectorPage(this.ctx, { relPath: path, markdown, commitMessage: '', privateMessage: '', retireReason, factsFollowText: true }) === 'unchanged' ? 'unchanged' : 'saved', slug };
       if (saved.status !== 'pending') { this.forget(page.item); result[saved.status as 'saved' | 'unchanged']++; }
       return saved;
     });

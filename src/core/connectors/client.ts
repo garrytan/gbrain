@@ -84,11 +84,14 @@ export class ConnectorCredentialFormatError extends Error {
 /** #7483: a request that failed before any response. The message carries the error's code, never the runtime's text. */
 export class ConnectorNetworkError extends Error {
   readonly code = 'network';
+  /** No connection was made, so the service got nothing and did nothing. */
+  readonly isUnsent: boolean;
   constructor(pathOrUrl: string, cause: unknown) {
     const c = cause as { code?: unknown; name?: unknown };
     const reason = typeof c?.code === 'string' && /^[A-Z][A-Z0-9_]*$/.test(c.code) ? c.code : typeof c?.name === 'string' ? c.name : 'Error';
     super(`connector: request to ${pathOrUrl} failed (${reason})`);
     this.name = 'ConnectorNetworkError';
+    this.isUnsent = ['EAI_AGAIN', 'ENOTFOUND', 'ECONNREFUSED', 'ENETUNREACH', 'EHOSTUNREACH'].includes(reason);
   }
 }
 
@@ -157,6 +160,11 @@ export interface ConnectorClientOpts {
    * it throws the client's typed error for it, or returns to accept the body.
    */
   validate?: (body: unknown, pathOrUrl: string) => void;
+  /**
+   * Sees every answer of status 400 to 499 first, for an API that says in its body why it refused: it throws the
+   * client's typed error for it, or returns to leave the answer to the rules for every service.
+   */
+  refused?: (res: Response, bodyText: string, pathOrUrl: string) => void;
   /** Test seam. Default global fetch. */
   fetchImpl?: ConnectorFetch;
   /** Injectable sleep so Retry-After tests don't wall-clock. Default setTimeout. */
@@ -204,6 +212,7 @@ export class ConnectorClient {
   private readonly requestTimeoutMs?: number;
   private readonly maxResponseBytes?: number;
   private readonly validate?: (body: unknown, pathOrUrl: string) => void;
+  private readonly refused?: (res: Response, bodyText: string, pathOrUrl: string) => void;
   private lastRequestAt = 0;
 
   constructor(opts: ConnectorClientOpts) {
@@ -222,6 +231,7 @@ export class ConnectorClient {
     this.requestTimeoutMs = opts.requestTimeoutMs;
     this.maxResponseBytes = opts.maxResponseBytes;
     this.validate = opts.validate;
+    this.refused = opts.refused;
   }
 
   /** Resolve a relative path (or absolute same-origin URL) to a full URL, off-origin refused. */
@@ -335,6 +345,7 @@ export class ConnectorClient {
         if ((e as { name?: unknown })?.name === 'AbortError') throw e;
         throw new ConnectorNetworkError(pathOrUrl, e);
       }
+      if (res.status >= 400 && res.status < 500) this.refused?.(res, bodyText, pathOrUrl);
       const c = classifyResponse(res, bodyText, this.now());
 
       if (c.kind === 'ok') {
