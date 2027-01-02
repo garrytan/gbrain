@@ -64,23 +64,29 @@ function heldLines(lines: string[]): Held[] {
 }
 
 /**
- * `table`: the lines of GBrain's own tables, which are kept by themselves. `hidden`: the lines of one that has anything but
- * rows and comments in it, or that never ends. Other readers don't see what stands there, so it can't go back in the open.
+ * `table`: the lines of GBrain's own tables, which are kept by themselves. `hidden`: from the first mark of a kind to its
+ * last, or to the end of the page if they don't come in pairs, once one of them is no such table. Other readers don't see
+ * what stands there, so it can't go back in the open.
  */
 function tablesOf(lines: string[], code: boolean[]): { table: boolean[]; hidden: boolean[] } {
   const table = new Array<boolean>(lines.length).fill(false), hidden = [...table];
   const isRow = (text: string) => !text || text.startsWith('|') || (COMMENT.test(text) && timelineSentinelKind(text) !== 'marker');
-  let from = -1, kind = '';
-  for (const [i, line] of lines.entries()) for (const [token, name, side] of line.matchAll(TABLE_MARK)) {
-    if (!kind) { if (side === 'begin') [from, kind] = [i, name!]; continue; }
-    if (name !== kind || side !== 'end') return { table, hidden: hidden.fill(true, from) };
-    if (code[i] && !code[from]) continue;
-    const isClean = !code[i] && line.trim() === token && lines[from]!.trim() === token.replace(':end', ':begin')
-      && lines.slice(from, i + 1).every((each, at) => !code[from + at] && isRow(each.trim()));
-    (isClean ? table : hidden).fill(true, from, i + 1);
-    kind = '';
+  const marks = lines.flatMap((line, at) => [...line.matchAll(TABLE_MARK)]
+    .map(([token, kind, side]) => ({ at, kind, ends: side === 'end', alone: !code[at] && line.trim() === token, clean: false })));
+  for (const [i, end] of marks.entries()) {
+    const begin = marks[i - 1];
+    if (!begin?.alone || begin.ends || !end.alone || !end.ends || begin.kind !== end.kind) continue;
+    if (!lines.slice(begin.at, end.at).every((line, n) => !code[begin.at + n] && isRow(line.trim()))) continue;
+    begin.clean = end.clean = true;
+    table.fill(true, begin.at, end.at + 1);
   }
-  return { table, hidden: kind ? hidden.fill(true, from) : hidden };
+  for (const all of Map.groupBy(marks, mark => mark.kind).values()) {
+    const broken = all.filter(mark => !mark.clean), inCode = broken.every(mark => code[mark.at]), its = inCode ? broken : all;
+    if (!broken.length) continue;
+    const isPaired = its.length % 2 === 0 && its.every((mark, i) => mark.ends === (i % 2 === 1) && (inCode || mark.alone));
+    hidden.fill(true, its[0]!.at, isPaired ? its.at(-1)!.at + 1 : lines.length);
+  }
+  return { table, hidden };
 }
 
 /** `code`: it stands in a code block, or could. */
@@ -104,6 +110,8 @@ function outlineOf(lines: string[], code: boolean[], marks: number[]): Outline {
     listed = true;
   };
   const close = (to: number) => { if (section) { section.to = to; section.entries = section.stored || (listed && section.dated); } };
+  // Entries may stand above every heading.
+  if (!marks.includes(0)) open('', true, 0);
   for (const [i, line] of lines.entries()) {
     if (marks.includes(i)) { close(i); open(TIMELINE, false, i); continue; }
     const heading = code[i] ? null : HEADING.exec(line.trimEnd());
@@ -160,7 +168,7 @@ const wasText = (section: Section): boolean => isText(section) || (section.dated
 /**
  * Does the new text bring a Timeline of its own, so that it counts as it is? With a mark it does. A mark that could stand
  * in an example does only if the old one could too. A `---` counts only above the heading the old one has, with entries if
- * that had some. If the same heading stands above the old mark too, it needs a line of the one below, and if the old one
+ * that had some, and never if entries stand above the old mark. If the same heading stands above the old mark too, it needs a line of the one below, and if the old one
  * has a mark further down it never counts: then the `---` is a rule in the page's text.
  */
 function bringsItsOwn(was: Outline, now: Outline): boolean {
@@ -169,7 +177,7 @@ function bringsItsOwn(was: Outline, now: Outline): boolean {
   const old = was.sections.find(section => section.from === stood), mine = now.sections.find(section => section.from === mark);
   const has = new Set(mine?.said.map(line => line.key)), isHis = ({ said }: Section) => said.length ? said.some(line => has.has(line.key)) : !has.size;
   if (timelineSentinelKind(now.lines[mark]!.trim()) === 'dash') {
-    if (was.marks.length !== 1 || !old?.named || old.name !== mine?.name || (isText(mine) && was.sections.some(section => section.below && !wasText(section)))) return false;
+    if (was.marks.length !== 1 || !old?.named || old.name !== mine?.name || was.sections.some(section => isKept(section) && !wasText(section) && (!section.below || isText(mine)))) return false;
     const above = was.sections.filter(({ below, name }) => !below && name === mine.name);
     if (above.some(isHis) || (above.length && has.size && !isHis(old))) return false;
   }
@@ -253,7 +261,8 @@ export function leftOut(page: StoredText, body: string): LeftOut {
   const before = [textIn(was.said, false), textIn(was.said, true)], after = [textIn(now.said, false), textIn(now.said, true)], back = new Set<Section>();
   const byName = (outline: Outline) => Map.groupBy(outline.sections, section => section.name), old = byName(was), sent = byName(now);
   for (const name of new Set(kept.map(section => section.name))) for (const section of cameBack(old.get(name)!, sent.get(name) ?? [])) back.add(section);
-  const isSent = (section: Section) => back.has(section) || section.said.every(({ text, code }) => (after[+code]!.get(text) ?? 0) >= before[+code]!.get(text)!);
+  // An entry above every heading may have moved into the Timeline, where it stood too.
+  const isSent = (section: Section) => back.has(section) || section.said.every(({ text, code }) => (after[+code]!.get(text) ?? 0) >= (section.name ? before[+code]!.get(text)! : 1));
   const left = kept.filter(section => !isSent(section));
   const isHidden = ({ from, to, joined }: Section): boolean => was.hidden.slice(from, to).includes(true) || (joined !== undefined && isHidden(joined));
   return { ...said, left: left.map(section => textOf(was, section)), own: false, hidden: left.some(isHidden) };

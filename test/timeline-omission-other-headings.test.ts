@@ -422,10 +422,15 @@ describe('a rewrite that leaves the Timeline out (#13759, #13658)', () => {
     const { engine, sourceId } = page.local as { engine: BrainEngine; sourceId: string };
     const text = async () => { const { compiled_truth, timeline } = (await engine.readPageSnapshot(slug, { sourceId }))!.page; return `${compiled_truth}\n\n${timeline}`; };
     const says = (part: string) => part.split('\n').filter(line => line.trim());
+    let hidden = 0;
     for (const example of examples.filter(each => each.left.length)) {
       const revision = (await engine.readPageSnapshot(slug, { sourceId }))!.revision;
       expect(await page.put(page.local, `${head}Empty.\n\n## Timeline\n\n## History\n`, { force: undefined, expected_revision: revision })).toBe('saved');
-      expect(await page.put(page.local, head + example.page)).toBe('saved');
+      const seeded = await page.put(page.local, head + example.page);
+      // Most broken tables can only come in with a file; a save refuses the page itself.
+      if (example.hidden && seeded === 'invalid_params') continue;
+      expect([example.name, seeded]).toEqual([example.name, 'saved']);
+      hidden += Number(example.hidden ?? false);
       const stored = await text();
       expect([example.name, await page.put(page.remote, head + example.sent)]).toEqual([example.name, 'timeline_rows_would_be_removed']);
       expect(await text()).toBe(stored);
@@ -441,6 +446,7 @@ describe('a rewrite that leaves the Timeline out (#13759, #13658)', () => {
         for (const line of example.left.flatMap(says)) expect([example.name, line, saved.filter(each => each === line).length]).toEqual([example.name, line, `${example.sent}\n${example.left.join('\n')}`.split('\n').filter(each => each === line).length]);
       }
     }
+    expect(hidden).toBeGreaterThan(0);
   }), 240_000);
 
   test('an example in a code block that was cut off is no Timeline', () => onPage(`${head}Widgets.${TIMELINE}`, async page => {

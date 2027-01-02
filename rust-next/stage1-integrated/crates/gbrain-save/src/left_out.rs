@@ -127,34 +127,35 @@ fn table_marks(line: &str) -> Vec<(&str, bool, &str)> {
     };
     line.match_indices("<!--- gbrain:").filter_map(mark).collect()
 }
-/// The lines of GBrain's own tables, which are kept by themselves. And the lines of one that has anything but rows and comments in it, or that never
-/// ends. Other readers don't see what stands there, so it can't go back in the open.
+/// The lines of GBrain's own tables, which are kept by themselves. And what is hidden: from the first mark of a kind to its last, or to the end of the
+/// page if they don't come in pairs, once one of them is no such table. Other readers don't see what stands there, so it can't go back in the open.
 fn tables_of(all: &[&str], code: &[bool]) -> (Vec<bool>, Vec<bool>) {
     let (mut table, mut hidden) = (vec![false; all.len()], vec![false; all.len()]);
     let is_row = |line: &str| line.is_empty() || line.starts_with('|') || is_comment(line) && !is_timeline_mark(line);
-    let mut open: Option<(usize, &str)> = None;
-    for (i, line) in all.iter().enumerate() {
-        for (kind, is_end, mark) in table_marks(line) {
-            let Some((from, its)) = open else {
-                open = (!is_end).then_some((i, kind));
-                continue;
-            };
-            if its != kind || !is_end {
-                hidden[from..].fill(true);
-                return (table, hidden);
-            }
-            if code[i] && !code[from] {
-                continue;
-            }
-            let is_clean =
-                trim(line) == mark && trim(all[from]) == mark.replace(":end", ":begin") && (from..=i).all(|at| !code[at] && is_row(trim(all[at])));
-            let lines = if is_clean { &mut table } else { &mut hidden };
-            lines[from..=i].fill(true);
-            open = None;
+    let in_line = |(at, line): (usize, &&'_ str)| {
+        let alone = |mark: &str| !code[at] && trim(line) == mark;
+        table_marks(line).into_iter().map(|(kind, ends, mark)| (at, kind.to_owned(), ends, alone(mark))).collect::<Vec<_>>()
+    };
+    let marks: Vec<_> = all.iter().enumerate().flat_map(in_line).collect();
+    let mut clean = vec![false; marks.len()];
+    for i in 1..marks.len() {
+        let ((from, its, begin_ends, begin_alone), (to, kind, ends, alone)) = (&marks[i - 1], &marks[i]);
+        let is_pair = *begin_alone && !begin_ends && *alone && *ends && its == kind;
+        if is_pair && (*from..*to).all(|at| !code[at] && is_row(trim(all[at]))) {
+            clean[i - 1..=i].fill(true);
+            table[*from..=*to].fill(true);
         }
     }
-    if let Some((from, _)) = open {
-        hidden[from..].fill(true);
+    for kind in ["facts", "takes", "links"] {
+        let all_its = || (0..marks.len()).filter(|i| marks[*i].1 == kind);
+        let in_code = all_its().filter(|i| !clean[*i]).all(|i| code[marks[i].0]);
+        let its: Vec<_> = all_its().filter(|i| !in_code || !clean[*i]).map(|i| &marks[i]).collect();
+        if let [first, .., last] | [first @ last] = &its[..]
+            && !all_its().all(|i| clean[i])
+        {
+            let is_paired = its.len() % 2 == 0 && its.iter().enumerate().all(|(n, mark)| mark.2 == (n % 2 == 1) && (in_code || mark.3));
+            hidden[first.0..if is_paired { last.0 + 1 } else { all.len() }].fill(true);
+        }
     }
     (table, hidden)
 }
@@ -255,7 +256,7 @@ fn outline<'a>(all: Vec<&'a str>, code: &[bool], marks: Vec<usize>) -> Outline<'
     let (held, (table, hidden)) = (held_lines(&all), tables_of(&all, code));
     let (mut sections, mut said): (Vec<Section>, Vec<(String, bool)>) = (Vec::new(), Vec::new());
     // Nothing but dated lines so far.
-    let mut is_list = false;
+    let mut is_list = true;
     let end = |sections: &mut Vec<Section>, to: usize, is_list: bool| {
         if let Some(last) = sections.last_mut() {
             last.to = to;
@@ -272,6 +273,10 @@ fn outline<'a>(all: Vec<&'a str>, code: &[bool], marks: Vec<usize>) -> Outline<'
         to: all.len(),
         ..Section::default()
     };
+    // Entries may stand above every heading.
+    if !marks.contains(&0) {
+        sections.push(open(String::new(), true, 0));
+    }
     for (i, line) in all.iter().enumerate() {
         if marks.contains(&i) {
             end(&mut sections, i, is_list);
@@ -350,7 +355,8 @@ fn keys(section: &Section) -> HashSet<&str> {
 }
 
 /// Does the new text bring a timeline of its own, so that it counts as it is? With a mark it does. A mark that could stand in an example does only if the
-/// old one could too. A `---` counts only above the heading that the old one has, with entries if that had some. If the same heading stands above the old
+/// old one could too. A `---` counts only above the heading that the old one has, with entries if that had some, and never if entries stand above the old
+/// mark. If the same heading stands above the old
 /// mark too, it needs a line of the one below, and if the old one has a mark further down it never counts: then the `---` is a rule in the page's text.
 fn brings_its_own(was: &Outline, now: &Outline) -> bool {
     let Some((mark, mine)) = now.marks.first().and_then(|m| Some((*m, now.sections.iter().find(|s| s.from == *m)?))) else {
@@ -363,7 +369,7 @@ fn brings_its_own(was: &Outline, now: &Outline) -> bool {
     };
     if trim(now.lines[mark]) == "---" {
         let old = was.sections.iter().find(|s| Some(s.from) == stood).filter(|old| old.is_named && old.name == mine.name);
-        let has_entries = mine.is_text() && was.sections.iter().any(|s| s.is_below && !s.was_text());
+        let has_entries = was.sections.iter().any(|s| s.is_kept() && !s.was_text() && (!s.is_below || mine.is_text()));
         let Some(old) = old.filter(|_| was.marks.len() == 1 && !has_entries) else {
             return false;
         };
@@ -491,9 +497,11 @@ pub fn left_out(page: &str, new: &str, named: Option<&str>) -> LeftOut {
         count
     };
     let (before, after) = (count(&was.said), count(&now.said));
-    let came = |l: &Said| {
+    // An entry above every heading may have moved into the timeline, where it stood too.
+    let came = |l: &Said, is_above_all: bool| {
         let line = (l.text.clone(), l.is_code);
-        after.get(&line) >= before.get(&line)
+        let least = if is_above_all { 1 } else { before[&line] };
+        after.get(&line).is_some_and(|n| *n >= least)
     };
     fn by_name(all: &[Section]) -> HashMap<&str, Vec<&Section>> {
         let mut out: HashMap<&str, Vec<&Section>> = HashMap::new();
@@ -510,7 +518,7 @@ pub fn left_out(page: &str, new: &str, named: Option<&str>) -> LeftOut {
         back.extend(came_back(all, sent.get(name).map_or(&[], |s| s)).into_iter().map(|i| all[i].from));
     }
     let is_named = |s: &Section| named.is_some_and(|n| s.name.trim_start_matches('#').trim() == n);
-    let is_sent = |s: &Section| back.contains(&s.from) || is_named(s) || s.said.iter().all(came);
+    let is_sent = |s: &Section| back.contains(&s.from) || is_named(s) || s.said.iter().all(|l| came(l, s.name.is_empty()));
     let left: Vec<&Section> = kept.into_iter().filter(|s| !is_sent(s)).collect();
     let is_first = left.first().is_some_and(|s| was.marks.first() == Some(&s.from));
     let is_hidden = |s: &&Section| [Some((s.from, s.to)), s.joined].into_iter().flatten().any(|(from, to)| was.hidden[from..to].contains(&true));

@@ -409,6 +409,15 @@ mod tests {
         let new = format!("y\n\n{}\n## Timeline\n\n{DAYS}", takes(end));
         assert_eq!(with_timeline_of(&old(""), &new, None).unwrap_err().code, "timeline_rows_would_be_removed");
         assert!(with_timeline_of(&old(end), &new, None).unwrap().unwrap().contains("## Visits"));
+        // A row that quotes the mark, and a mark that stands alone above a section.
+        let (table, last) = (facts(ROW), "<!--- gbrain:facts:end -->");
+        let quoted = table.replace(last, &format!("| 2 | It ends with `{last}` | fact | 1.0 | private | medium | | | chat |\n\n## Visits\n\nTwice, in spring.\n\n## End\n{last}"));
+        let stray = format!("{last}\n\n## Visits\n\nTwice, in spring.\n\n## Facts\n\n{table}");
+        for hidden in [quoted, stray] {
+            let old = format!("x\n\n<!-- timeline -->\n\n## Timeline\n\n{DAYS}\n{hidden}\n");
+            let new = format!("y\n\n## Timeline\n\n{DAYS}\n## Facts\n\n{table}\n");
+            assert_eq!(with_timeline_of(&old, &new, None).unwrap_err().code, "timeline_rows_would_be_removed", "{old}");
+        }
     }
 
     #[test]

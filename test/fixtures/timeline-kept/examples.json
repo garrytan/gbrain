@@ -510,7 +510,7 @@
   },
   {
     "name": "a section inside a table of GBrain",
-    "page": "# A\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n\n<!--- gbrain:facts:begin -->\n| # | claim |\n## Visits\n- 2026-02-02: Came by\n## End\n<!--- gbrain:facts:end -->\n",
+    "page": "# A\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n\n<!--- gbrain:links:begin -->\n| to |\n|--|\n## Visits\n- 2026-02-02: Came by\n## End\n<!--- gbrain:links:end -->\n",
     "sent": "# B\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n\n## Visits\n\nNew plans.\n",
     "left": [
       "## Visits\n- 2026-02-02: Came by"
@@ -584,5 +584,79 @@
       "## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n\n<!--- gbrain:links:begin -->\n| to |\n|--|\n| notes/old |\n### 2026-02-02 — Comment\n| notes/older |\n<!--- gbrain:links:end -->"
     ],
     "hidden": true
+  },
+  {
+    "name": "a row of a table of GBrain quotes the mark that ends it",
+    "page": "# A\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n\n## Takes\n\n<!--- gbrain:takes:begin -->\n| # | claim | kind | who | weight | since |\n|--|--|--|--|--|--|\n| 1 | It ends with `<!--- gbrain:takes:end -->` | take | world | 0.5 | 2026-01-01 |\n\n## Notes\n\nUndecided.\n",
+    "sent": "# B\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n\n## Takes\n\n<!--- gbrain:takes:begin -->\n| # | claim | kind | who | weight | since |\n|--|--|--|--|--|--|\n| 1 | It rains | take | world | 0.5 | 2026-01-01 |\n<!--- gbrain:takes:end -->\n",
+    "left": [
+      "## Notes\n\nUndecided."
+    ],
+    "hidden": true
+  },
+  {
+    "name": "a section between a stray mark and a table of GBrain",
+    "page": "# A\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n\n<!--- gbrain:takes:end -->\n\n## Notes\n\nUndecided.\n\n## Takes\n\n<!--- gbrain:takes:begin -->\n| # | claim | kind | who | weight | since |\n|--|--|--|--|--|--|\n| 1 | It rains | take | world | 0.5 | 2026-01-01 |\n<!--- gbrain:takes:end -->\n",
+    "sent": "# B\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n",
+    "left": [
+      "## Notes\n\nUndecided."
+    ],
+    "hidden": true
+  },
+  {
+    "name": "an example of a table of GBrain in a code block above the Timeline",
+    "page": "# A\n\n```md\n<!--- gbrain:takes:begin -->\n| # | claim | kind | who | weight | since |\n|--|--|--|--|--|--|\n<!--- gbrain:takes:end -->\n```\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n",
+    "sent": "# B\n",
+    "left": [
+      "## Timeline\n\n- **2026-08-01** | meeting — Signed the contract"
+    ]
+  },
+  {
+    "name": "a rule above the words of the Timeline, with a dated History above the mark",
+    "page": "# A\n\n## History\n\n- **2019-03-04** | archive — Opened the first office\n\n<!-- timeline -->\n\n## Timeline\n\nSpring plans.\n",
+    "sent": "# B\n\n---\n\n## Timeline\n\nWinter plans.\n",
+    "left": [
+      "## History\n\n- **2019-03-04** | archive — Opened the first office"
+    ]
+  },
+  {
+    "name": "a rule above the entries of the Timeline, with a dated History above the mark",
+    "page": "# A\n\n## History\n\n- **2019-03-04** | archive — Opened the first office\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n- **2026-08-05** | call — Chose a vendor\n",
+    "sent": "# B\n\n---\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n- **2026-08-05** | call — Chose a vendor\n",
+    "left": [
+      "## History\n\n- **2019-03-04** | archive — Opened the first office"
+    ]
+  },
+  {
+    "name": "entries above every heading",
+    "page": "- **2026-08-01** | meeting — Signed the contract\n- **2026-08-05** | call — Chose a vendor\n",
+    "sent": "Summary only.\n",
+    "left": [
+      "- **2026-08-01** | meeting — Signed the contract\n- **2026-08-05** | call — Chose a vendor"
+    ]
+  },
+  {
+    "name": "entries above every heading came back with one more",
+    "page": "- **2026-08-01** | meeting — Signed the contract\n- **2026-08-05** | call — Chose a vendor\n",
+    "sent": "- **2019-03-04** | archive — Opened the first office\n- **2026-08-01** | meeting — Signed the contract\n- **2026-08-05** | call — Chose a vendor\n",
+    "left": []
+  },
+  {
+    "name": "entries above every heading came below one",
+    "page": "- **2026-08-01** | meeting — Signed the contract\n- **2026-08-05** | call — Chose a vendor\n",
+    "sent": "# A\n\n- **2026-08-01** | meeting — Signed the contract\n- **2026-08-05** | call — Chose a vendor\n",
+    "left": []
+  },
+  {
+    "name": "words above every heading",
+    "page": "Spring plans.\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n",
+    "sent": "Winter plans.\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n",
+    "left": []
+  },
+  {
+    "name": "an entry that stood above every heading too moved into the Timeline",
+    "page": "Text.\n- **2026-08-01** | meeting — Signed the contract\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n- **2026-08-05** | call — Chose a vendor\n",
+    "sent": "Text.\n\n## Timeline\n\n- **2026-08-01** | meeting — Signed the contract\n- **2026-08-05** | call — Chose a vendor\n",
+    "left": []
   }
 ]
